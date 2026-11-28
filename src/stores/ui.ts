@@ -20,6 +20,7 @@ export type ViewName =
   | "smart"
   | "replay"
   | "heard"
+  | "songdna"
   | "soundslike"
   | "check"
   | "loose"

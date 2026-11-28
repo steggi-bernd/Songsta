@@ -7,6 +7,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { LogOut, RefreshCw, Search, Server } from "lucide-react";
 import { TrackList } from "../components/TrackList";
+import { LibraryAudioAnalysis } from "../components/PassageIndex";
 import { EmptyState, SearchClear } from "../components/primitives";
 import { matchesQuery, subsonicToTrack } from "../lib/libraryTracks";
 import { announceRemoteLibraryChange } from "../stores/catalog";
@@ -193,6 +194,7 @@ export function SubsonicView() {
         </div>
       </div>
 
+      <LibraryAudioAnalysis source="ss" />
       {refreshing && !lib?.tracks.length ? (
         <div className="flex items-center gap-3 text-[13px] text-ink-dim">
           <span className="w-4 h-4 rounded-full border-2 border-ink-hi/15 border-t-accent animate-spin" />{T("Loading the server's library…")}</div>

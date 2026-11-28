@@ -7,7 +7,9 @@
  */
 import { create } from "zustand";
 import type { AlbumGenreEntry } from "../../electron/album-genres";
-import { useCatalog } from "../stores/catalog";
+import { songKey, useCatalog, versionsOf } from "../stores/catalog";
+import { useGenreEdits } from "../stores/genreEdits";
+import { buildGenreProfiles, classifyGenre, genreTerm, profileNames, type GenreProfile } from "./genreProfile";
 import { useSettings } from "../stores/settings";
 import type { Track } from "../types";
 import { albumKeyOf } from "./libraryCore";
@@ -46,12 +48,13 @@ export function voteAlbumGenres(tags: Map<string, number>, songs: number, entry:
 }
 
 interface AlbumGenresState {
+  profiles: Map<string, GenreProfile>;
   known: Record<string, AlbumGenreEntry>;
   /** album key → its voted genres, where the databases knew it */
   voted: Map<string, string[]>;
 }
 
-export const useAlbumGenres = create<AlbumGenresState>(() => ({ known: {}, voted: new Map() }));
+export const useAlbumGenres = create<AlbumGenresState>(() => ({ known: {}, voted: new Map(), profiles: new Map() }));
 
 /** The votes for the catalogue's albums, from what the databases said. */
 function votesFor(tracks: Track[], known: Record<string, AlbumGenreEntry>): Map<string, string[]> {
@@ -73,13 +76,12 @@ function votesFor(tracks: Track[], known: Record<string, AlbumGenreEntry>): Map<
   return out;
 }
 
-/**
- * A song's genres as the library shows them: its album's vote where there is one, else its own tags
- * (lib/genres.ts). Read by the genre pages, Klingt wie, smart playlists and Replay.
- */
+/** Per-recording evidence shared by genre pages, Sounds Like, smart playlists and Replay. */
+export function genreProfileOf(t: Track, profiles = useAlbumGenres.getState().profiles): GenreProfile {
+  return profiles.get(t.id) ?? profiles.get(songKey(t.id)) ?? classifyGenre(t.genre);
+}
 export function genresOfTrack(t: Track): string[] {
-  const key = albumKeyOf(t);
-  return (key && useAlbumGenres.getState().voted.get(key)) || splitGenres(t.genre);
+  return profileNames(genreProfileOf(t));
 }
 
 /**
@@ -90,7 +92,20 @@ export function watchAlbumGenres(): () => void {
   let asked = false;
   const revote = (): void => {
     const { known } = useAlbumGenres.getState();
-    useAlbumGenres.setState({ voted: useSettings.getState().albumGenresOnline ? votesFor(useCatalog.getState().tracks, known) : new Map() });
+    const tracks = useCatalog.getState().tracks;
+    const online = useSettings.getState().albumGenresOnline && serviceOn("musicbrainz");
+    const profiles = buildGenreProfiles(tracks, online ? known : {});
+    const edits = useGenreEdits.getState().genres;
+    for (const t of tracks) {
+      const ids = edits[t.id] ?? versionsOf(t).map(v => edits[v.id]).find(Boolean);
+      if (!Array.isArray(ids)) continue;
+      const ranked = ids.flatMap(id => {
+        const node = typeof id === "string" && genreTerm(id);
+        return node ? [{ id: node.id, name: node.name, score: 1, evidence: [{ source: "user" as const, raw: node.name, weight: 1 }] }] : [];
+      });
+      if (ranked.length) profiles.set(t.id, { ranked, unmapped: profiles.get(t.id)?.unmapped ?? [] });
+    }
+    useAlbumGenres.setState({ voted: online ? votesFor(tracks, known) : new Map(), profiles });
   };
   const read = async (): Promise<void> => {
     const known = (await window.bytune?.albumGenresKnown().catch(() => null)) ?? {};
@@ -110,6 +125,7 @@ export function watchAlbumGenres(): () => void {
   };
   void read().then(() => ask());
   const offAnswers = window.bytune?.onAlbumGenres(() => void read());
+  const offEdits = useGenreEdits.subscribe(revote);
   const offCatalog = useCatalog.subscribe((s, prev) => {
     if (s.tracks === prev.tracks) return;
     revote();
@@ -125,6 +141,7 @@ export function watchAlbumGenres(): () => void {
   });
   return () => {
     offAnswers?.();
+    offEdits();
     offCatalog();
     offSettings();
   };

@@ -12,9 +12,11 @@ interface SeekBarProps {
   showRemaining?: boolean;
   /** the player-bar variant (kept for callers; every seek bar is the slim line now) */
   thin?: boolean;
+  /** stretches of the song marked on the line, in seconds (Song DNA's shared passages) */
+  marks?: { from: number; length: number; color: string }[];
 }
 
-export function SeekBar({ large = false, showRemaining = false }: SeekBarProps) {
+export function SeekBar({ large = false, showRemaining = false, marks }: SeekBarProps) {
   const position = usePlayer((s) => s.position);
   const duration = usePlayer((s) => s.duration);
   const buffered = usePlayer((s) => s.buffered);
@@ -46,6 +48,7 @@ export function SeekBar({ large = false, showRemaining = false }: SeekBarProps) 
         step={max > 0 ? 5 / max : 0.01}
         valueText={`${fmtTime(shown)} of ${fmtTime(duration)}`}
         disabled={max <= 0}
+        marks={max > 0 ? marks?.map((m) => ({ at: m.from / max, len: m.length / max, color: m.color })) : undefined}
       />
       <span className={`shrink-0 tabular-nums ${label}`}>
         {showRemaining ? `-${fmtTime(Math.max(0, duration - shown))}` : fmtTime(duration)}

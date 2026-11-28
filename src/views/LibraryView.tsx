@@ -50,13 +50,14 @@ function LibraryPlaylistCard({ playlist }: { playlist: Playlist }) {
   const navigate = useUI((s) => s.navigate);
   const openContextMenu = useUI((s) => s.openContextMenu);
   const togglePin = useLibrary((s) => s.togglePinPlaylist);
-  // Local playlists drag into sidebar folders to file them there.
+  // Local playlists drag into sidebar folders to file them there, and into the queue with all their songs.
   const drag = useDrag({
     playlist: {
       id: playlist.id,
       title: playlist.name,
       thumb: playlist.cover ?? (playlist.tracks[0]?.thumb || undefined),
     },
+    tracks: playlist.tracks,
   });
   const covers: string[] = [];
   const seen = new Set<string>();

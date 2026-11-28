@@ -43,9 +43,9 @@ function completeAll(): void {
     const rows = rowsOf(recovered.entries, catalog.tracks, { verdicts: imp.verdicts, picks: imp.picks });
     const { tracks, done, added } = completePlaylist(playlist.tracks, rows, new Set(recovered.added), songKey);
     if (done.length) useSpotifyImport.getState().noteRecoveredAdded(id, done);
-    if (!added) continue;
+    if (tracks === playlist.tracks) continue;
     lib.setPlaylistTracks(id, tracks);
-    useUI.getState().toast(T("Added {added} {value} to “{name}”, in Spotify's order", { added, value: added === 1 ? T("song") : T("songs"), name: playlist.name }), "success");
+    if (added) useUI.getState().toast(T("Added {added} {value} to “{name}”, in Spotify's order", { added, value: added === 1 ? T("song") : T("songs"), name: playlist.name }), "success");
   }
   completeLiked();
 }
@@ -81,15 +81,20 @@ export function watchRecoveredPlaylists(): () => void {
     }, 1200);
   };
   const stopCatalog = useCatalog.subscribe((s, prev) => {
-    if (s.loaded && (s.tracks.length !== prev.tracks.length || !prev.loaded)) soon();
+    if (s.loaded && (!prev.loaded || s.tracks.length !== prev.tracks.length || s.tracks.some((t, i) => {
+      const before = prev.tracks[i];
+      return !before || t.id !== before.id || t.title !== before.title || t.artist !== before.artist || t.album !== before.album || t.duration !== before.duration;
+    }))) soon();
   });
   const stopImport = useSpotifyImport.subscribe((s, prev) => {
     if (s.verdicts !== prev.verdicts || s.picks !== prev.picks || s.recovered !== prev.recovered) soon();
   });
+  const stopHydration = [useLibrary.persist.onFinishHydration(soon), useSpotifyImport.persist.onFinishHydration(soon)];
   soon();
   return () => {
     stopCatalog();
     stopImport();
+    stopHydration.forEach(stop => stop());
     if (timer !== null) window.clearTimeout(timer);
   };
 }

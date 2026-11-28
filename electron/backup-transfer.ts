@@ -84,6 +84,7 @@ export const SETTINGS_KEYS = new Set([
   "rightRailWidth",
   "corners",
   "accent",
+  "appIcon",
   "nowPlayingLook",
   "homeWithLibrary",
   "libraryField",

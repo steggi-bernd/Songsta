@@ -1,7 +1,7 @@
 /**
  * Where a library song plays from. A song found in several places is tried
- * in its playback order (lib/duplicates.ts): the local file first, then the
- * servers' streams. Server copies whose server is known to be away right now
+ * in its playback order (lib/duplicates.ts): best quality first, preferring
+ * a local file at equal quality. Server copies known to be away right now
  * are skipped up front — an unanswered stream would only fail after a
  * network timeout — while local copies are always tried, because the main
  * process checks the file itself and answers at once.
@@ -35,7 +35,8 @@ export async function resolveLibrarySource(track: Track, exclude?: ReadonlySet<s
     if (url) return { url, version: track };
   }
   for (const version of playableVersions(track, exclude)) {
-    const url = await bridge.localTrackUrl(version.id);
+    // An unreachable server or a missing file must not prevent trying another copy.
+    const url = await bridge.localTrackUrl(version.id).catch(() => null);
     if (url) return { url, version };
   }
   return null;

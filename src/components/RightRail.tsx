@@ -11,14 +11,14 @@
  * underline treatment, X returns to details). Lyrics live in the centre pane
  * (see LyricsCenter.tsx), not here.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Music2, Split, X } from "lucide-react";
 import { usePlayer } from "../stores/player";
 import { useUI } from "../stores/ui";
 import { useAvailabilityCheck } from "../stores/availability";
 import { Artwork, EqBars, IconBtn } from "./primitives";
 import { handRows } from "../lib/queueSections";
-import { draggedTrack, dragHasQueueRow, dragHasTrack, readQueueIndex, readTrack, useDrag } from "../lib/dnd";
+import { draggedCollection, draggedTrack, dragHasCollection, dragHasQueueRow, dragHasTrack, readQueueIndex, readTrack, useDrag } from "../lib/dnd";
 import { branchOffAfterDrop } from "../lib/trackActions";
 import { fmtTime } from "../lib/format";
 import { useArtistAbout } from "../lib/artistAbout";
@@ -31,6 +31,8 @@ import { useSettings } from "../stores/settings";
 import { soundOf, useSound } from "../stores/sound";
 import { keyLabel } from "../lib/soundMatch";
 import type { Track } from "../types";
+import { Strand } from "./SongStrand";
+import { DNA_COLORS, useSongDna } from "../stores/songDna";
 import { upgradeArtwork } from "../lib/artwork";
 import { usePlayingFrom } from "../lib/recentlyPlayed";
 import { songKey } from "../stores/catalog";
@@ -161,10 +163,16 @@ function useQueueDrop(tail: () => number) {
     const to = from < insertAt ? insertAt - 1 : insertAt;
     if (to !== from && to > index) moveInQueue(from, to);
   };
-  /** A queue row moves; a song from elsewhere is added (its drag allows copying only). */
-  const accepts = (e: React.DragEvent): boolean => dragHasQueueRow(e) || dragHasTrack(e);
+  /** A queue row moves; a song from elsewhere is added (its drag allows copying only), and so is a whole album or playlist. */
+  const accepts = (e: React.DragEvent): boolean => dragHasQueueRow(e) || dragHasTrack(e) || dragHasCollection(e);
   const dropSong = (e: React.DragEvent, insertAt: number): void => {
     setDrop(null);
+    const collection = dragHasCollection(e) ? draggedCollection() : null;
+    if (collection) {
+      usePlayer.getState().insertInQueue(collection.tracks, insertAt);
+      useUI.getState().toast(T("Added “{title}” to the queue", { title: collection.title }), "info", 4600);
+      return;
+    }
     const track = readTrack(e);
     if (!track) return;
     usePlayer.getState().insertInQueue([track], insertAt);
@@ -457,8 +465,8 @@ function PlayingFrom({ track }: { track: Track }) {
   );
 }
 
-/** The moving cover over the still one in the panel: it plays and pauses with the music, and fades in once it can play. */
-function RailCanvas({ url }: { url: string }) {
+/** The moving cover in the panel: it plays and pauses with the music, and fades in once it can play. */
+function RailCanvas({ url, style }: { url: string; style?: React.CSSProperties }) {
   const playing = usePlayer((s) => s.playing);
   const video = useRef<HTMLVideoElement>(null);
   const [ready, setReady] = useState(false);
@@ -481,8 +489,57 @@ function RailCanvas({ url }: { url: string }) {
       playsInline
       autoPlay={playing}
       onCanPlay={() => setReady(true)}
-      className={`absolute inset-0 w-full h-full object-cover rounded-xl transition-opacity duration-500 ${ready ? "opacity-100" : "opacity-0"}`}
+      style={style}
+      className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-500 ${ready ? "opacity-100" : "opacity-0"}`}
     />
+  );
+}
+
+/**
+ * The moving cover's shape, width over height, once the clip has told it (a look at its first bytes
+ * only); null until then, and when it can't be read. Tidal's clips are square, the community's mostly
+ * upright, as on Spotify.
+ */
+function useVideoShape(url: string | null): number | null {
+  const [shape, setShape] = useState<{ url: string; ratio: number } | null>(null);
+  useEffect(() => {
+    if (!url) return;
+    const probe = document.createElement("video");
+    probe.preload = "metadata";
+    probe.muted = true;
+    const told = (): void => {
+      if (probe.videoWidth > 0 && probe.videoHeight > 0) setShape({ url, ratio: probe.videoWidth / probe.videoHeight });
+    };
+    probe.addEventListener("loadedmetadata", told, { once: true });
+    probe.src = url;
+    return () => {
+      probe.removeEventListener("loadedmetadata", told);
+      probe.removeAttribute("src");
+      probe.load();
+    };
+  }, [url]);
+  return url && shape?.url === url ? shape.ratio : null;
+}
+
+/**
+ * Settings → Animated cover art, as on Spotify (the user's wish, 2026-11-23): the clip fills the top of
+ * the panel instead of the square, as tall as its own shape (an upright one nearly the whole panel, a
+ * wide one only the top), and fades out downwards behind the song's name, which stands over its foot.
+ * It lies behind the scrolling column, from edge to edge of the panel: inside it, the scrollbar's room
+ * left a strip on each side (the user saw it, 2026-11-27). As the column scrolls, it goes up with it.
+ * Its height comes from the panel's width (100cqw of the body around it) and the clip's shape, at
+ * least room for the names, at most most of the window.
+ */
+const canvasHeight = (ratio: number): string => `clamp(280px, calc(100cqw / ${ratio.toFixed(4)}), min(78vh, 720px))`;
+
+function CanvasLayer({ url, ratio, layer }: { url: string; ratio: number; layer: React.RefObject<HTMLDivElement> }) {
+  return (
+    <div ref={layer} aria-hidden className="pointer-events-none absolute inset-x-0 top-0 overflow-hidden rounded-t-2xl will-change-transform" style={{ height: canvasHeight(ratio) }}>
+      <RailCanvas url={url} style={{ maskImage: "linear-gradient(180deg, #000 0%, #000 50%, transparent 100%)", WebkitMaskImage: "linear-gradient(180deg, #000 0%, #000 50%, transparent 100%)" }} />
+      {/* A shade at the top for "Playing from", a darker one behind the name at the foot. */}
+      <span className="absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/60 to-transparent" />
+      <span className="absolute inset-x-0 bottom-0 h-[55%] bg-gradient-to-t from-black/70 via-black/30 to-transparent" />
+    </div>
   );
 }
 
@@ -491,6 +548,16 @@ function DetailsBody() {
   const navigate = useUI((s) => s.navigate);
   const detailsDrag = useDrag({ track: track ?? { id: "", title: "", artist: "", duration: 0, thumb: "" } });
   const canvasUrl = useCanvas(track);
+  const canvasShape = useVideoShape(canvasUrl);
+  const canvas = canvasUrl && canvasShape ? { url: canvasUrl, ratio: canvasShape } : null;
+  const layer = useRef<HTMLDivElement>(null);
+  const column = useRef<HTMLDivElement>(null);
+  /** The moving cover behind the column goes up as far as the column has scrolled. */
+  const follow = (): void => {
+    if (layer.current && column.current) layer.current.style.transform = `translateY(${-column.current.scrollTop}px)`;
+  };
+  // A new clip starts where the column stands, not at its top.
+  useLayoutEffect(follow, [canvas?.url, canvas?.ratio]);
 
   if (!track) {
     return (
@@ -511,28 +578,9 @@ function DetailsBody() {
     if (album) navigate({ name: "album", param: album });
   };
 
-  return (
-    <div className="flex-1 min-h-0 overflow-y-auto scroll-center px-3 py-3 space-y-3">
-      <PlayingFrom track={track} />
-      {/* Full-width square artwork, Spotify-panel style — everything scrolls.
-          The cover + title block is a drag source: drop it on a sidebar
-          playlist. The whole header (art, title, artist) shares one drag
-          origin so every pixel behaves the same. */}
-      <div {...detailsDrag.props} className={detailsDrag.dragging ? "opacity-40" : ""}>
-        <div className="relative">
-          <Artwork
-            key={track.id}
-            src={track.thumb}
-            className="w-full aspect-square rounded-xl shadow-elev animate-art-in"
-            iconClassName="w-10 h-10"
-            alt=""
-          />
-          {/* Settings → Animated cover art: the moving cover over the still one, which stays beneath if the clip stalls. */}
-          {canvasUrl && <RailCanvas url={canvasUrl} />}
-        </div>
-
-        {/* Title + artist directly under the art, as in the player bar: the
-            title opens the album, each credited artist their own page. */}
+  // Title + artist under the art, as in the player bar (or over the moving cover's foot): the title
+  // opens the album, each credited artist their own page.
+  const names = (
         <div className="px-0.5 mt-2.5 animate-meta-in" key={`rrmeta-${track.id}`}>
           <div className="text-[24px] font-extrabold tracking-[-0.5px] text-ink-hi leading-tight">
             {album ? (
@@ -556,11 +604,37 @@ function DetailsBody() {
             {isLibraryTrack(track) ? <ArtistLinks artist={track.artist} className="hover:text-ink-hi" /> : track.artist}
           </div>
         </div>
-      </div>
+  );
+
+  return (
+    <div className="relative flex-1 min-h-0 flex flex-col" style={{ containerType: "inline-size" }}>
+      {canvas && <CanvasLayer url={canvas.url} ratio={canvas.ratio} layer={layer} />}
+      <div ref={column} onScroll={canvas ? follow : undefined} className="relative flex-1 min-h-0 overflow-y-auto scroll-center px-3 py-3 space-y-3">
+      {/* The cover (or the moving one) and the names are one drag source: drop it on a sidebar
+          playlist. The whole head shares one drag origin so every pixel behaves the same. */}
+      {canvas ? (
+        // Room over the moving cover behind: "Playing from" at its top, the names at its foot.
+        <div {...detailsDrag.props} className={`relative -mt-3 ${detailsDrag.dragging ? "opacity-40" : ""}`} style={{ height: canvasHeight(canvas.ratio) }}>
+          <div className="absolute top-3 inset-x-0">
+            <PlayingFrom track={track} />
+          </div>
+          <div className="absolute bottom-3 inset-x-0">{names}</div>
+        </div>
+      ) : (
+        <>
+          <PlayingFrom track={track} />
+          {/* Full-width square artwork, Spotify-panel style — everything scrolls. */}
+          <div {...detailsDrag.props} className={detailsDrag.dragging ? "opacity-40" : ""}>
+            <Artwork key={track.id} src={track.thumb} className="w-full aspect-square rounded-xl shadow-elev animate-art-in" iconClassName="w-10 h-10" alt="" />
+            {names}
+          </div>
+        </>
+      )}
 
       <NextUpCard />
       <AboutSongCard track={track} />
       <AboutArtistCard track={track} />
+      </div>
     </div>
   );
 }
@@ -629,6 +703,40 @@ function NextUpCard() {
   );
 }
 
+/**
+ * Song DNA in short (mockup A, the user's pick of 2026-11-27): the playing song as a line with the passages
+ * it shares, where the music is now, and the way to the page. Shows once the player has asked (PlayerBar).
+ */
+function DnaStrand({ track }: { track: Track }) {
+  const dna = useSongDna((s) => s.entries[track.id]);
+  const strong = dna?.relatives.filter((r) => !r.weak) ?? [];
+  if (!strong.length) return null;
+  const seconds = Math.max(track.duration, 1);
+  return (
+    <div className="mt-3">
+      <Strand
+        track={track}
+        seconds={seconds}
+        height={22}
+        spans={strong.flatMap((r, i) => r.passages.map((p) => ({ from: p.a, length: p.length, color: DNA_COLORS[i % DNA_COLORS.length] })))}
+      >
+        <DnaPlayhead seconds={seconds} />
+      </Strand>
+      <button
+        onClick={() => useUI.getState().navigate({ name: "songdna", param: track.id })}
+        className="mt-2.5 h-7 px-3 rounded-full bg-accent/[0.14] text-accent text-[12px] font-bold hover:bg-accent/[0.24] transition-colors whitespace-nowrap"
+      >
+        {T("Song DNA · {count}", { count: strong.length })} →
+      </button>
+    </div>
+  );
+}
+
+function DnaPlayhead({ seconds }: { seconds: number }) {
+  const at = usePlayer((s) => Math.round((s.position / seconds) * 400) / 4);
+  return <span aria-hidden className="pointer-events-none absolute -top-1 h-[30px] w-[2px] rounded-full bg-ink-hi" style={{ left: `${Math.min(100, at)}%` }} />;
+}
+
 const CLAMP_5 = { display: "-webkit-box", WebkitLineClamp: 5, WebkitBoxOrient: "vertical", overflow: "hidden" } as const;
 
 /**
@@ -688,6 +796,7 @@ function AboutSongCard({ track }: { track: Track }) {
           </button>
         </dl>
       )}
+      <DnaStrand track={track} />
       {info?.description && (
         <p className="mt-2.5 text-[13px] leading-relaxed text-ink-hi/70 whitespace-pre-line" style={open ? undefined : CLAMP_5}>
           {info.description}

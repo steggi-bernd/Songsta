@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { KeyRound, LogOut, RefreshCw, Search, Server } from "lucide-react";
 import { TrackList } from "../components/TrackList";
+import { LibraryAudioAnalysis } from "../components/PassageIndex";
 import { EmptyState, SearchClear } from "../components/primitives";
 import { jellyfinToTrack, matchesQuery } from "../lib/libraryTracks";
 import { announceRemoteLibraryChange } from "../stores/catalog";
@@ -262,6 +263,7 @@ export function JellyfinView() {
         </div>
       </div>
 
+      <LibraryAudioAnalysis source="jf" />
       {/* Two ways to the same server: the direct one at home, and one from anywhere for a laptop out of the house. */}
       <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 rounded-xl bg-ink-hi/[0.04] px-4 py-3 text-[13px] animate-slide-up">
         <span className="text-ink-dim">{T("Address at home")}</span>

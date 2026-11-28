@@ -266,3 +266,24 @@ test("a song already there under another copy counts as there", () => {
   assert.equal(added, 0);
   assert.deepEqual(done, [key("b")]);
 });
+
+test("a previously imported song's vanished ID is replaced in place, without re-adding removed songs", () => {
+  const old = { ...songOf("jf:old-mp3"), title: "A", album: "Album", codec: "mp3" };
+  const replacement = { ...old, id: "jf:new-flac", codec: "flac" };
+  const row = { ...rowOf("a"), track: replacement };
+  const current = [songOf("own"), old, songOf("last")];
+  const result = completePlaylist(current, [row, rowOf("removed")], new Set([key("a"), key("removed")]), same);
+  assert.deepEqual(result.tracks.map(t => t.id), ["own", "jf:new-flac", "last"]);
+  assert.equal(result.added, 0);
+  assert.equal(result.replaced, 1);
+  assert.equal(current[1], old, "the input array is untouched");
+  assert.equal(completePlaylist([songOf("own")], [row], new Set([key("a")]), same).tracks.length, 1);
+});
+
+test("Spotify finds a soundtrack song after title attribution and artist separators changed", () => {
+  const entry = { title: "Rain (from The Suicide Squad)", artists: ["grandson", "Jessie Reyez"], album: "Rain (from The Suicide Squad)", durationMs: 236040 };
+  const track = { id: "jf:rain", title: "Rain", artist: "grandson & Jessie Reyez", album: "The Suicide Squad (Original Motion Picture Soundtrack)", duration: 236, thumb: "" };
+  const [row] = matchEntries([entry], [track]);
+  assert.equal(row.kind, "match");
+  assert.equal(row.track.id, track.id);
+});

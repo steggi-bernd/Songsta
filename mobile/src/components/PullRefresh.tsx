@@ -9,8 +9,8 @@
  *
  * Android gives a drag on a list to the list before JavaScript sees it, so there's no gesture to catch:
  * the list starts scrolled a little way down, past a room of its own at the top (ROOM). Pulling at the
- * top scrolls into that room, and how far in is the pull. A fling never runs into it: it stops at the
- * page's real top.
+ * top scrolls into that room, and how far in is the pull. A fling never runs into it: it stops dead at
+ * the page's real top.
  *
  * Let go, and the page snaps up like a rubber band and stops right under the lines (the user's wish,
  * 2026-11-22). That move is a spring stepped here frame by frame: Android's own animated scroll starts
@@ -110,6 +110,17 @@ export function PullRefreshScroll({
    * to drew it one frame from a stale scroll place, and the lines blinked as the finger let go.
    */
   const loading = useRef(new Animated.Value(0)).current;
+  /**
+   * 1 from a finger's drag until the page is back at its top, else 0: the pull's lines show for a pull
+   * only. A fling that dips into the room for a moment before it's stopped shows none (2026-11-23).
+   */
+  const hand = useRef(new Animated.Value(0)).current;
+  const handOn = useRef(false);
+  const setHand = (on: boolean): void => {
+    if (handOn.current === on) return;
+    handOn.current = on;
+    hand.setValue(on ? 1 : 0);
+  };
   const moves = useRef<Animated.CompositeAnimation | null>(null);
   /** the snap's next frame, while it runs */
   const snapFrame = useRef<number | null>(null);
@@ -138,13 +149,13 @@ export function PullRefreshScroll({
       scales: WAVES.map((wave, i) => {
         const flowing = clock.interpolate({ inputRange: SAMPLE_AT, outputRange: wave.map((v) => (LOAD_MAX * v * LOAD_SHAPE[i]) / SHAPE[i]) });
         const visualizer = Animated.add(before, Animated.multiply(flowing, mix));
-        return Animated.add(Animated.multiply(grow, pulling), Animated.multiply(visualizer, loading));
+        return Animated.add(Animated.multiply(Animated.multiply(grow, pulling), hand), Animated.multiply(visualizer, loading));
       }),
-      opacity: Animated.add(Animated.multiply(lit, pulling), Animated.multiply(glow, loading)),
-      halo: Animated.multiply(halo, pulling),
+      opacity: Animated.add(Animated.multiply(Animated.multiply(lit, pulling), hand), Animated.multiply(glow, loading)),
+      halo: Animated.multiply(Animated.multiply(halo, pulling), hand),
       shift: Animated.multiply(follow, loading),
     };
-  }, [clock, handover, mix, grow, lit, glow, halo, follow, loading]);
+  }, [clock, handover, mix, grow, lit, glow, halo, follow, loading, hand]);
   /** the length a pull to here gives the lines */
   const grownAt = (offset: number): number => Math.max(0, Math.min(1, (ROOM - offset) / ROOM));
 
@@ -251,7 +262,10 @@ export function PullRefreshScroll({
         listener: (e: NativeSyntheticEvent<NativeScrollEvent>) => {
           const now = e.nativeEvent.contentOffset.y;
           at.current = now;
-          if (now >= ROOM - 0.5) settling.current = false;
+          if (now >= ROOM - 0.5) {
+            settling.current = false;
+            if (!dragging.current && !loadingRef.current) setHand(false);
+          }
           const room = now < ROOM - 2;
           if (room !== inRoomRef.current) {
             inRoomRef.current = room;
@@ -264,8 +278,11 @@ export function PullRefreshScroll({
               if (nowArmed && !loadingRef.current) feel("tick");
             }
           } else if (!loadingRef.current && !settling.current && now < ROOM - 1) {
-            // A fling that would run on into the room stops at the page's top.
-            settle(ROOM);
+            // A fling that would run on into the room stops dead at the page's top, as a list does at its
+            // end: only a pull of the finger goes on into it (the user's wish, 2026-11-23). The way back
+            // used to be animated, and the page swung a little way into the pull first. scrollTo stops
+            // the fling (React Native aborts it before it moves).
+            list.current?.scrollTo({ y: ROOM, animated: false });
           }
         },
       }),
@@ -301,6 +318,7 @@ export function PullRefreshScroll({
         onScrollBeginDrag={() => {
           stopSnap();
           dragging.current = true;
+          setHand(true);
           settling.current = false;
         }}
         onScrollEndDrag={(e) => {

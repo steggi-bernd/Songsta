@@ -190,6 +190,7 @@ export async function resetAppData(): Promise<void> {
         "listen-sync",
         "album-genres",
         "key-edits",
+        "genre-edits",
       ]);
       // Enumerate after draining so every ownership archive is accounted for.
       for (const f of fs.readdirSync(dir)) {

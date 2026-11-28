@@ -11,7 +11,8 @@
     <!-- ByTune loads no third-party native plugins; leave library validation on -->
     <key>com.apple.security.cs.disable-library-validation</key>
     <false/>
-    <!-- No camera / microphone / Apple Events: ByTune needs none of them -->
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
     <!-- User-selected folders (Downloads, Music, Desktop, Documents) are
          granted by macOS TCC at pick time via the native open panel; no
          static entitlement is wanted or needed. -->

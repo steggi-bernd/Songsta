@@ -17,6 +17,9 @@ import type { Listen, MomentScore } from "./listens";
 import type { LyricMatch } from "./lyrics-index";
 import type { SoundFacts } from "./sound-analysis";
 import type { SoundStatus } from "./sound-library";
+import type { PassageMode } from "./passage-analysis";
+import type { AcousticGenre } from "./acoustic-genre";
+import type { PassageResults, PassageSource, PassageStatus } from "./passage-worker";
 
 // The PiP window loads this same preload but its scope requests are rejected
 // by design (main-window-only handler) — an eager invoke there would leave an
@@ -93,6 +96,9 @@ const api = {
   },
   getCanvas: (q: { title: string; artist: string; album?: string }) =>
     ipcRenderer.invoke("canvas:get", q),
+  /** The app's icon drawn in the accent colour (PNG data URLs by size), or null for the standard one. */
+  setAppIcon: (icon: { key: string; pictures: { size: number; data: string }[] } | null): Promise<boolean> =>
+    ipcRenderer.invoke("app-icon:set", icon),
 
   // Discord status (optional): the song playing now on the user's Discord profile
   discordConfigure: (enabled: boolean, clientId: string) =>
@@ -114,6 +120,12 @@ const api = {
   searchLyrics: (query: string) => ipcRenderer.invoke("lyrics:search", query) as Promise<LyricMatch[]>,
   /** the sound analysis: its progress, its results by song id, the Settings switch, and word when more are measured */
   soundStatus: () => ipcRenderer.invoke("sound:status") as Promise<SoundStatus>,
+  passageStatus: (source: PassageSource = "local") => ipcRenderer.invoke("passages:status", source) as Promise<PassageStatus>,
+  songDna: (id: string) => ipcRenderer.invoke("passages:dna", id) as Promise<import("./song-dna").DnaResult>,
+  acousticGenre: (id: string) => ipcRenderer.invoke("passages:genre", id) as Promise<AcousticGenre | null>,
+  scanPassages: (source: PassageSource = "local") => ipcRenderer.invoke("passages:scan", source) as Promise<PassageStatus>,
+  stopPassages: (source: PassageSource = "local") => ipcRenderer.invoke("passages:stop", source) as Promise<void>,
+  similarPassages: (id: string, seconds: number, mode: PassageMode) => ipcRenderer.invoke("passages:similar", id, seconds, mode) as Promise<PassageResults>,
   soundFacts: () => ipcRenderer.invoke("sound:facts") as Promise<Record<string, SoundFacts>>,
   /** a short low-rate stretch of a server song (from startSeconds on), for measuring it here */
   soundExcerpt: (id: string, startSeconds: number) => ipcRenderer.invoke("sound:excerpt", id, startSeconds) as Promise<Uint8Array | number | null>,

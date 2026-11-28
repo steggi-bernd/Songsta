@@ -20,6 +20,7 @@ import * as persist from "./persist";
 import { openSecret, sealSecret } from "./secrets";
 import { normalizeServer } from "./jellyfin";
 import { isoDate } from "./release-date";
+import { joinGenreFields } from "../src/lib/genres";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -39,6 +40,7 @@ export interface SubsonicTrack {
   /** "ss:<songId>" — the id prefix routes playback to this module */
   id: string;
   songId: string;
+  fileSize?: number;
   title: string;
   artist: string;
   album: string;
@@ -98,6 +100,11 @@ interface Config {
 function readConfig(): Config | null {
   const raw = persist.readData(CONFIG_STORE) as Config | null;
   return raw && typeof raw.server === "string" && raw.auth ? raw : null;
+}
+
+export function analysisScope(): string | null {
+  const cfg = readConfig();
+  return cfg ? crypto.createHash("sha256").update(JSON.stringify([cfg.server, cfg.userName])).digest("hex") : null;
 }
 
 /** The server's address: your own server, always reachable (net-gate.ts). */
@@ -225,6 +232,7 @@ function toTrack(s: any): SubsonicTrack | null {
   return {
     id: `ss:${s.id}`,
     songId: String(s.id),
+    fileSize: num(s.size),
     title: bounded(s.title) || "Unknown title",
     artist: bounded(s.displayArtist) || bounded(s.artist) || "Unknown artist",
     album: bounded(s.album) || "Unknown album",
@@ -234,7 +242,7 @@ function toTrack(s: any): SubsonicTrack | null {
     trackNo: num(s.track),
     discNo: num(s.discNumber),
     year: num(s.year),
-    genre: bounded(s.genre) || bounded(s.genres?.[0]?.name) || undefined,
+    genre: joinGenreFields([s.genre, ...(Array.isArray(s.genres) ? s.genres.slice(0, 31).map((g: { name?: string } | null) => g?.name) : [])]),
     art: s.coverArt ? artUrl(String(s.coverArt)) : undefined,
     addedAt: s.created ? Date.parse(s.created) || undefined : undefined,
     suffix,
@@ -394,16 +402,17 @@ export async function scrobble(songId: string, submission: boolean, at?: Date): 
 }
 
 /** Upstream audio for one song, honouring the media element's Range header. */
-export async function fetchStream(songId: string, range: string | undefined): Promise<Response> {
+export async function fetchStream(songId: string, range: string | undefined, scope?: string, signal?: AbortSignal): Promise<Response> {
   const s = session();
   if (!s || !SONG_ID.test(songId)) return new Response(null, { status: 404 });
-  const suffix = readLibrary().tracks.find((t) => t.songId === songId)?.suffix ?? "";
+  if (scope && scope !== analysisScope()) return new Response(null, { status: 409 });
+  const suffix = scope ? "" : readLibrary().tracks.find((t) => t.songId === songId)?.suffix ?? "";
   const params: Record<string, string> = SERVER_TRANSCODE.has(suffix)
     ? { id: songId, format: "mp3", maxBitRate: "320", estimateContentLength: "true" }
     : { id: songId, format: "raw" };
   const headers: Record<string, string> = {};
   if (range) headers.Range = range;
-  return fetch(`${s.cfg.server}/rest/stream.view?${query(s.auth.user, s.auth.salt, s.auth.token, params)}`, { headers });
+  return fetch(`${s.cfg.server}/rest/stream.view?${query(s.auth.user, s.auth.salt, s.auth.token, params)}`, { headers, signal });
 }
 
 /**

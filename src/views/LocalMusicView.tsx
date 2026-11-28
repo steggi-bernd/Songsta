@@ -23,12 +23,14 @@ import {
   User,
 } from "lucide-react";
 import { TrackList } from "../components/TrackList";
+import { LibraryAudioAnalysis } from "../components/PassageIndex";
 import { albumKeyOf, albumRoute, artistRoute, leadArtist, localToTrack, splitCredits } from "../lib/libraryTracks";
 import { Artwork, EmptyState, Pills, SearchClear } from "../components/primitives";
 import { isUnderPath } from "../../electron/local-paths";
 import { useSettings } from "../stores/settings";
 import { useUI } from "../stores/ui";
 import { importPurchase } from "../lib/archiveImport";
+import { countText, songCountStatus } from "../lib/counts";
 import type { FolderStatus, LocalFolderEntry, LocalTrack } from "../../electron/local-library";
 import type { Track } from "../types";
 import { T } from "../lib/i18n";
@@ -307,6 +309,7 @@ export function LocalMusicView() {
           </div>
         </div>
 
+        <LibraryAudioAnalysis source="local" />
         {scanning && (
           <div className="flex items-center gap-3 text-[13px] text-ink-dim">
             <span className="w-4 h-4 rounded-full border-2 border-ink-hi/15 border-t-accent animate-spin" />{T("Reading tags and artwork…")}</div>
@@ -322,7 +325,7 @@ export function LocalMusicView() {
             </span>
             <span className="min-w-0 flex-1">
               <span className="block text-[14.5px] font-semibold text-ink-hi truncate">{T("All songs")}</span>
-              <span className="block text-[12.5px] text-ink-dim truncate">{T("Everything imported · {count} song{value}", { count: lib.tracks.length, value: lib.tracks.length === 1 ? "" : "s" })}
+              <span className="block text-[12.5px] text-ink-dim truncate">{songCountStatus("all", lib.tracks.length)}
               </span>
             </span>
           </button>
@@ -353,7 +356,7 @@ export function LocalMusicView() {
                     className={`block text-[12.5px] truncate mt-0.5 ${gone ? "text-amber-400/90" : "text-ink-dim"}`}
                     title={f.path}
                   >
-                    {gone ? T("Folder missing — check the drive, or remove it from Songsta") : T("{count} song{value} · {path}", { count, value: count === 1 ? "" : "s", path: f.path })}
+                    {gone ? T("Folder missing — check the drive, or remove it from Songsta") : `${countText(count, "song")} · ${f.path}`}
                   </span>
                 </span>
                 <span className="flex items-center gap-1 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
@@ -533,7 +536,7 @@ export function LocalMusicView() {
               <div className="mt-2.5">
                 <div className="text-[15px] font-semibold text-ink-hi truncate leading-snug">{a.name}</div>
                 <div className="text-[13px] text-ink-dim truncate mt-0.5">
-                  {T("{artist} · {count} song{value}", { artist: a.artist, count: a.count, value: a.count === 1 ? "" : "s" })}
+                  {`${a.artist} · ${countText(a.count, "song")}`}
                 </div>
               </div>
             </button>
@@ -559,7 +562,7 @@ export function LocalMusicView() {
               <span className="min-w-0 flex-1">
                 <span className="block text-[14px] font-semibold text-ink-hi truncate">{a.name}</span>
                 <span className="block text-[12.5px] text-ink-dim">
-                  {T("{count} song{value}", { count: a.count, value: a.count === 1 ? "" : "s" })}
+                  {countText(a.count, "song")}
                 </span>
               </span>
             </button>

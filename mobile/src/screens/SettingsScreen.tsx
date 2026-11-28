@@ -12,7 +12,7 @@ import type { Leveling, QualityMode } from "../quality";
 import { NameDialog } from "../components/PlaylistSheets";
 import { PullDownToClose } from "../components/PullDownToClose";
 import { Chip } from "../components/ui";
-import { currentLanguage, NET_SERVICES, plural, SYNC_UPDATE_COMMAND, type SyncStatus } from "../shared";
+import { textLocale, NET_SERVICES, plural, SYNC_UPDATE_COMMAND, type SyncStatus } from "../shared";
 import { backupSummary, type BackupProblem, type PhoneBackup } from "../backup";
 import { exportBackup, pickBackup, restoreBackup } from "../phoneBackup";
 import { useConnection } from "../stores/connection";
@@ -136,7 +136,7 @@ const BACKUP_PROBLEM: Record<BackupProblem | "unreadable", string> = {
 
 function dayOf(at: number): string {
   try {
-    return new Date(at).toLocaleDateString(currentLanguage() === "de" ? "de-DE" : "en-GB", { day: "numeric", month: "long", year: "numeric" });
+    return new Date(at).toLocaleDateString(textLocale(), { day: "numeric", month: "long", year: "numeric" });
   } catch {
     return new Date(at).toISOString().slice(0, 10);
   }

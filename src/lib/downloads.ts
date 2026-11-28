@@ -6,6 +6,7 @@ import type { Track } from "../types";
 import { requireBridge } from "./bridge";
 import { staleDownloadIds } from "./download-reconcile";
 import { T } from "./i18n";
+import { countText, songCountStatus } from "./counts";
 
 export function getDownload(id: string): DownloadItem | undefined {
   return useLibrary.getState().downloads[id];
@@ -164,7 +165,7 @@ function scheduleOfflineScan(): void {
       .scanLibrary(useSettings.getState().filterNonMusicAudio)
       .then((lib) => {
         window.dispatchEvent(new CustomEvent("bytune:local-library-updated", { detail: lib }));
-        useUI.getState().toast(T("{n} song{value} ready offline", { n, value: n === 1 ? "" : "s" }), "success");
+        useUI.getState().toast(songCountStatus("ready", n), "success");
       })
       .catch(() => undefined);
   }, 800);
@@ -175,7 +176,7 @@ export function downloadForOffline(tracks: Track[]): number {
   const wanted = tracks.filter((t) => SERVER_SONG.test(t.id) && getDownload(t.id)?.status !== "done");
   for (const t of wanted) void startDownload(t);
   if (wanted.length) {
-    useUI.getState().toast(T("Downloading {count} song{value} for offline listening", { count: wanted.length, value: wanted.length === 1 ? "" : "s" }), "info");
+    useUI.getState().toast(T("Downloading {count}", { count: countText(wanted.length, "song") }), "info");
   }
   return wanted.length;
 }

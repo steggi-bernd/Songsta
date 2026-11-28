@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, useMemo } from "react";
 import { useLibraryIndex } from "../lib/catalogIndex";
-import { Divider, ROW_INSET, SettingsGroup, SettingsRow, Switch, TEXT_INSET } from "../components/SettingsChrome";
+import { Chevron, Divider, ROW_INSET, SettingsGroup, SettingsRow, Switch, TEXT_INSET } from "../components/SettingsChrome";
 import {
   Activity,
   AppWindow,
@@ -61,8 +61,10 @@ import {
 import {
   useSettings,
   type Accent,
+  type AppIconLook,
   type Corners,
 } from "../stores/settings";
+import { iconUrlFor } from "../lib/appIcon";
 import { installUpdate, lookNow, openReleasePage, startUpdate, useAppUpdate, useNewerVersion } from "../lib/newVersionWatch";
 import { isLinux, isMac, isWindows } from "../lib/platform";
 import { ParametricEqEditor } from "../components/ParametricEqEditor";
@@ -669,6 +671,22 @@ const ACCENT_PICKED: Record<Accent, string> = {
   white: "fill-white/25 text-white",
 };
 
+const APP_ICON_LABEL: Record<AppIconLook, string> = {
+  standard: T("Standard"),
+  logo: T("Logo in the accent colour"),
+  tile: T("Background in the accent colour"),
+};
+
+/** The app icon's looks, the current one checked. */
+function appIconMenu(current: AppIconLook, onPick: (look: AppIconLook) => void): MenuItem[] {
+  return (Object.keys(APP_ICON_LABEL) as AppIconLook[]).map((look) => ({
+    label: APP_ICON_LABEL[look],
+    icon: Check,
+    iconClassName: look === current ? "text-accent" : "opacity-0",
+    action: () => onPick(look),
+  }));
+}
+
 /** The accent presets, each a dot of its colour; the current one is checked. */
 function accentMenu(current: Accent, onPick: (a: Accent) => void): MenuItem[] {
   return (Object.keys(ACCENT_LABEL) as Accent[]).map((a) => ({
@@ -795,7 +813,7 @@ function LanguageRow() {
           aria-label={T("Language")}
           value={choice}
           onChange={(e) => pick(e.target.value as LanguageChoice)}
-          className="h-9 rounded-lg bg-ink-hi/[0.08] px-3 text-[13px] font-semibold text-ink-hi outline-none"
+          className="language-select h-9 rounded-lg bg-ink-hi/[0.08] px-3 text-[13px] font-semibold text-ink-hi outline-none"
         >
           <option value="auto">{T("Automatic")}</option>
           {LANGUAGES.map((l) => (
@@ -1414,6 +1432,21 @@ export function SettingsView() {
           value={ACCENT_LABEL[s.accent]}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => toggleDropdownAt(e, accentMenu(s.accent, s.setAccent))}
+        />
+        <Divider />
+        <SettingsRow
+          icon={AppWindow}
+          title={T("App icon")}
+          subtitle={T("The logo or its background in the accent colour, so Songsta stands out in the taskbar")}
+          trailing={
+            <>
+              <span className="text-[14px] text-ink-dim">{APP_ICON_LABEL[s.appIcon]}</span>
+              <img src={iconUrlFor(s.appIcon, s.accent)} alt="" className="w-7 h-7 shrink-0 ml-1.5" />
+              <Chevron />
+            </>
+          }
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => toggleDropdownAt(e, appIconMenu(s.appIcon, s.setAppIcon))}
         />
         <Divider />
         <SettingsRow

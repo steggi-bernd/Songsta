@@ -77,6 +77,8 @@ interface SpotifyImportState {
   setVerdicts(keys: string[], verdict: "same" | "different"): void;
   pick(key: string, trackId: string | null): void;
   noteLiked(ids: string[]): void;
+  /** Keep manual picks and imported-like membership attached to a replaced recording. */
+  replaceTrackIds(swaps: ReadonlyMap<string, string>): void;
   /** forget the file; the decisions stay for the next export */
   reset(): void;
 }
@@ -198,6 +200,15 @@ export const useSpotifyImport = create<SpotifyImportState>()(
         // later drops out of the export goes below the import, never on top as
         // a like made here — however many adds later that happens.
         set((s) => ({ likedIds: [...new Set([...s.likedIds, ...ids])] }));
+      },
+
+      replaceTrackIds(swaps) {
+        const s = get();
+        const likedIds = [...new Set(s.likedIds.map(id => swaps.get(id) ?? id))];
+        const picks = Object.fromEntries(Object.entries(s.picks).map(([key, id]) => [key, swaps.get(id) ?? id]));
+        if (likedIds.length === s.likedIds.length && likedIds.every((id, i) => id === s.likedIds[i]) &&
+          Object.keys(picks).every(key => picks[key] === s.picks[key])) return;
+        set({ likedIds, picks });
       },
 
       reset() {

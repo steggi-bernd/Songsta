@@ -4,7 +4,8 @@
  * genre, how it sounded (hi-res, lossless, lossy) and where it came from (your server, your folders),
  * and the pulse day by day. Pure, for tests.
  */
-import { splitGenres } from "../../src/lib/genres";
+import { classifyGenre, creditGenres } from "../../src/lib/genreProfile";
+import { comebacksOf, newFacesOf, type Comeback, type NewFace, type PeriodArtist, type PeriodSong } from "../../src/lib/replayStories";
 import type { PhoneListen, ReplayTop } from "./stores/listens";
 
 /** What the library knows about a song, by its id (this phone's library; the computer's songs where the ids match). */
@@ -25,6 +26,10 @@ export interface StoryFacts {
   genreTotal: number;
   formats: { hires: number; lossless: number; lossy: number };
   sources: { local: number; jf: number; ss: number };
+  /** songs back after a long pause (src/lib/replayStories.ts) */
+  comebacks: Comeback[];
+  /** artists heard for the first time in the period */
+  newFaces: NewFace[];
 }
 
 const LOSSLESS = /FLAC|ALAC|WAV|AIFF|APE|WV|DSD|PCM/;
@@ -55,13 +60,38 @@ export function storyFacts(listens: readonly PhoneListen[], from: number, to: nu
     else if (l.id.startsWith("local:")) sources.local += l.ms;
     const facts = lookup(l.id);
     if (!facts) continue;
-    const genre = splitGenres(facts.genre)[0];
-    if (genre) genres.set(genre, (genres.get(genre) ?? 0) + l.ms);
+    creditGenres(genres, classifyGenre(facts.genre), l.ms);
     const name = (facts.codec ?? "").toUpperCase();
     const lossless = facts.lossless || LOSSLESS.test(name);
     if (lossless && ((facts.bitsPerSample ?? 16) > 16 || (facts.sampleRate ?? 44100) > 48000)) formats.hires += l.ms;
     else if (lossless) formats.lossless += l.ms;
     else if (name) formats.lossy += l.ms;
+  }
+  // What came before the period: when each song was last heard, which artists were, how far back it's kept.
+  let keptSince: number | undefined;
+  const lastBefore = new Map<string, number>();
+  const artistsBefore = new Set<string>();
+  const songs = new Map<string, PeriodSong>();
+  const artists = new Map<string, PeriodArtist>();
+  for (const l of listens) {
+    if (keptSince === undefined || l.at < keptSince) keptSince = l.at;
+    const key = (l.artist ?? "").trim().toLowerCase();
+    if (l.at < from) {
+      if ((lastBefore.get(l.id) ?? -Infinity) < l.at) lastBefore.set(l.id, l.at);
+      if (key) artistsBefore.add(key);
+      continue;
+    }
+    if (l.at >= to) continue;
+    const song = songs.get(l.id) ?? { id: l.id, title: l.title, artist: l.artist, thumb: l.thumb ?? "", ms: 0, plays: 0 };
+    song.ms += l.ms;
+    song.plays += 1;
+    if (!song.thumb && l.thumb) song.thumb = l.thumb;
+    songs.set(l.id, song);
+    if (key) {
+      const artist = artists.get(key) ?? { key, name: l.artist, ms: 0 };
+      artist.ms += l.ms;
+      artists.set(key, artist);
+    }
   }
   const freshList = [...fresh.values()].sort((a, b) => b.plays - a.plays || b.ms - a.ms);
   const genreList = [...genres.entries()].sort((a, b) => b[1] - a[1]);
@@ -72,6 +102,8 @@ export function storyFacts(listens: readonly PhoneListen[], from: number, to: nu
     genreTotal: genreList.reduce((sum, [, ms]) => sum + ms, 0),
     formats,
     sources,
+    comebacks: comebacksOf([...songs.values()], (id) => lastBefore.get(id), from, keptSince),
+    newFaces: newFacesOf([...artists.values()], (key) => artistsBefore.has(key), from, keptSince),
   };
 }
 

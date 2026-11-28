@@ -7,6 +7,7 @@ import { useMemo } from "react";
 import { useAlbumEdits } from "../stores/albumEdits";
 import { useAlbumsSeen } from "../stores/albumsSeen";
 import { useAlbumGenres } from "./albumGenres";
+import type { GenreProfile } from "./genreProfile";
 import { songKey, useCatalog } from "../stores/catalog";
 import { useLibrary } from "../stores/library";
 import type { Track } from "../types";
@@ -91,14 +92,14 @@ export function watchAlbumsSeen(): () => void {
   };
 }
 
-let genresMemo: { tracks: Track[]; voted: Map<string, string[]>; genres: LibGenre[] } | null = null;
+let genresMemo: { tracks: Track[]; profiles: Map<string, GenreProfile>; genres: LibGenre[] } | null = null;
 
 /** The library's genres, built once per catalogue load (and vote: lib/albumGenres.ts) and shared (Explore, genre pages). */
 export function useLibraryGenres(): LibGenre[] {
   const tracks = useCatalog((s) => s.tracks);
-  const voted = useAlbumGenres((s) => s.voted);
+  const profiles = useAlbumGenres((s) => s.profiles);
   return useMemo(() => {
-    if (!genresMemo || genresMemo.tracks !== tracks || genresMemo.voted !== voted) genresMemo = { tracks, voted, genres: buildGenres(tracks, (key) => voted.get(key)) };
+    if (!genresMemo || genresMemo.tracks !== tracks || genresMemo.profiles !== profiles) genresMemo = { tracks, profiles, genres: buildGenres(tracks, profiles) };
     return genresMemo.genres;
-  }, [tracks, voted]);
+  }, [tracks, profiles]);
 }

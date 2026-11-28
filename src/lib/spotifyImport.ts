@@ -24,8 +24,9 @@
  */
 import type { Track } from "../types";
 import { foldTag, titleKey } from "./duplicates";
-import { splitCredits } from "./libraryTracks";
+import { creditedArtists, splitCredits } from "./libraryTracks";
 import { T } from "./i18n";
+import { recordingIndex, recordingTitle, replacementRecording } from "./recordingMatch";
 
 export interface SpotifyEntry {
   title: string;
@@ -346,24 +347,36 @@ export function mergeImportedPlaylist(current: Track[], incoming: Track[], keyOf
  * the rest was arranged since. `done` are the export's songs already dealt
  * with: one of those not in the list was taken out by hand and stays out.
  * Songs still to check wait for the user's word.
+ * A retained song under a replaced ID is updated in place, even if its Spotify
+ * entry is already done; a song actually removed from the list remains removed.
  */
 export function completePlaylist(
   current: Track[],
   rows: ImportRow[],
   done: ReadonlySet<string>,
   keyOf: (id: string) => string
-): { tracks: Track[]; done: string[]; added: number } {
+): { tracks: Track[]; done: string[]; added: number; replaced: number } {
   const tracks = [...current];
+  const currentRecordings = recordingIndex(current);
   const nowDone: string[] = [];
   let added = 0;
+  let replaced = 0;
   let before: string | null = null;
   for (const row of rows) {
     if (row.kind !== "match" || !row.track) continue;
     const key = entryKey(row.entry);
     const song = keyOf(row.track.id);
-    const held = tracks.some((t) => keyOf(t.id) === song);
+    let at = tracks.findIndex((t) => keyOf(t.id) === song);
+    if (at < 0) {
+      const old = replacementRecording(row.track, currentRecordings);
+      if (old) at = tracks.findIndex(t => t.id === old.id);
+    }
     if (!done.has(key)) nowDone.push(key);
-    if (held) {
+    if (at >= 0) {
+      if (tracks[at].id !== row.track.id) {
+        tracks[at] = row.track;
+        replaced++;
+      }
       before = song;
     } else if (!done.has(key)) {
       const after = before === null ? -1 : tracks.findIndex((t) => keyOf(t.id) === before);
@@ -372,7 +385,7 @@ export function completePlaylist(
       added++;
     }
   }
-  return { tracks: added ? tracks : current, done: nowDone, added };
+  return { tracks: added || replaced ? tracks : current, done: nowDone, added, replaced };
 }
 
 /* ------------------------------------------------------------- matching */
@@ -381,7 +394,7 @@ export function completePlaylist(
 const REMASTER =
   /\s*(?:-\s*|[([]\s*)(?:\d{4}\s+)?(?:digital(?:ly)?\s+)?remaster(?:ed)?(?:\s+(?:version|edition))?(?:\s+\d{4})?\s*[)\]]?\s*$/i;
 
-const exactTitle = (title: string): string => titleKey(title.replace(REMASTER, ""));
+const exactTitle = (title: string): string => recordingTitle(title.replace(REMASTER, ""));
 
 /** The title without any " - …" tail or (…)/[…] part: "Song - Radio Edit" → "song". */
 function looseTitle(title: string): string {
@@ -408,7 +421,7 @@ export function matchEntries(entries: SpotifyEntry[], library: Track[]): ImportR
   const libraryArtists = (t: Track): Set<string> => {
     let set = artistsOf.get(t);
     if (!set) {
-      set = new Set([...splitCredits(t.artist), ...splitCredits(t.albumArtist ?? "")].map(artistKey).filter(Boolean));
+      set = new Set(creditedArtists(t).map(artistKey).filter(Boolean));
       artistsOf.set(t, set);
     }
     return set;

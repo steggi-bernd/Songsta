@@ -98,6 +98,11 @@ function readConfig(): Config | null {
   return raw && typeof raw.server === "string" && raw.token ? raw : null;
 }
 
+export function analysisScope(): string | null {
+  const cfg = readConfig();
+  return cfg ? crypto.createHash("sha256").update(JSON.stringify([cfg.serverId || cfg.home || cfg.server, cfg.userId])).digest("hex") : null;
+}
+
 function deviceId(): string {
   return readConfig()?.deviceId ?? crypto.randomUUID();
 }
@@ -509,13 +514,15 @@ function streamPath(itemId: string, deviceId: string): string {
 }
 
 /** Upstream audio for one item, honouring the media element's Range header. */
-export async function fetchStream(itemId: string, range: string | undefined): Promise<Response> {
+export async function fetchStream(itemId: string, range: string | undefined, scope?: string, signal?: AbortSignal): Promise<Response> {
   const cfg = readConfig();
   const token = openSecret(cfg?.token);
   if (!cfg || !token || !/^[a-f0-9-]{32,36}$/i.test(itemId)) return new Response(null, { status: 404 });
   const headers: Record<string, string> = { Authorization: authHeader(token, cfg.deviceId) };
   if (range) headers.Range = range;
-  return fetch(`${cfg.server}${streamPath(itemId, cfg.deviceId)}`, { headers });
+  if (scope && scope !== analysisScope()) return new Response(null, { status: 409 });
+  const url = scope ? `/Audio/${itemId}/stream?static=true` : streamPath(itemId, cfg.deviceId);
+  return fetch(`${cfg.server}${url}`, { headers, signal });
 }
 
 /**

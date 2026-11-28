@@ -2,8 +2,8 @@
  * Duplicate songs across the library sources: the same recording found as a
  * local file and on Jellyfin/Navidrome — or twice in one source, like a FLAC
  * and an MP3 copy — becomes ONE catalogue song. Its versions stay known, in
- * the order playback tries them: local files first (best quality first),
- * then the servers' streams (best quality first).
+ * the order playback tries them: best quality first, with a local file
+ * preferred at equal quality. Unreachable copies fall back to the next one.
  *
  * Two tracks are the same song when title and lead artist match after
  * folding (case, accents, punctuation, "feat." credits), the albums agree
@@ -82,16 +82,16 @@ export function qualityScore(t: Track): number {
     (lossless ? 1e9 : 0) +
     (t.bitsPerSample ?? 0) * 1e7 +
     Math.min(t.sampleRate ?? 0, 1e7) +
-    Math.min((t.bitrate ?? 0) / 1000, 9999) / 1e4
+    (lossless ? 0 : Math.min((t.bitrate ?? 0) / 1000, 9999) / 1e4)
   );
 }
 
-/** Playback order of a song's versions: local before streams, better before worse. */
+/** Best quality first; prefer a local file when the quality is the same. */
 export function compareVersions(a: Track, b: Track): number {
-  const rank = (t: Track): number => SOURCE_RANK[t.source ?? "local"] ?? 3;
+  const rank = (t: Track): number => SOURCE_RANK[t.source ?? (t.id.startsWith("jf:") ? "jellyfin" : t.id.startsWith("ss:") ? "subsonic" : "local")] ?? 3;
   const localA = rank(a) === 0 ? 0 : 1;
   const localB = rank(b) === 0 ? 0 : 1;
-  return localA - localB || qualityScore(b) - qualityScore(a) || rank(a) - rank(b);
+  return qualityScore(b) - qualityScore(a) || localA - localB || rank(a) - rank(b);
 }
 
 /**

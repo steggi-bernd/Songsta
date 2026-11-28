@@ -1,6 +1,6 @@
 /**
  * The notes, as on the phone (the user's pick from the mockups, "Hinweise A", 2026-11-17): a calm dark
- * card in the middle of the page, just above the player. The text, at most one action in the accent,
+ * card in the middle of the window, just above the player. The text, at most one action in the accent,
  * and a thin bar only where a real deadline runs (a device switching off). A green, red or amber dot
  * says success, a problem or a warning; nothing glows. A newer note pushes the older ones behind it,
  * smaller; pointing at the stack fans it out and holds the notes' own countdowns.
@@ -15,14 +15,19 @@ const DOT: Record<Toast["kind"], string | null> = { info: null, success: "#34d39
 const PEEK = 9;
 const GAP = 8;
 
-/** The middle of the page and its foot: the notes stand there, whatever the side panels take. */
+/**
+ * The middle of the window, just above the player (the page's foot): the notes stand there. Centred on
+ * the window, not on the page between the side panels, which put them off-centre when a panel was
+ * folded away (the user's wish, 2026-11-23).
+ */
 function usePageSpot(): { x: number; bottom: number } {
   const [spot, setSpot] = useState(() => ({ x: window.innerWidth / 2, bottom: 110 }));
   useEffect(() => {
     const main = document.querySelector("main");
     const measure = (): void => {
       const r = main?.getBoundingClientRect();
-      const next = r && r.width > 0 ? { x: Math.round(r.left + r.width / 2), bottom: Math.max(16, Math.round(window.innerHeight - r.bottom + 18)) } : { x: Math.round(window.innerWidth / 2), bottom: 110 };
+      const x = Math.round(window.innerWidth / 2);
+      const next = r && r.width > 0 ? { x, bottom: Math.max(16, Math.round(window.innerHeight - r.bottom + 18)) } : { x, bottom: 110 };
       setSpot((old) => (old.x === next.x && old.bottom === next.bottom ? old : next));
     };
     measure();

@@ -39,11 +39,11 @@ const jf = (over = {}) => ({
 
 /* ------------------------------------------------------------ duplicates */
 
-test("a local file and its Jellyfin copy become one song that plays the local file first", () => {
+test("a local file and its Jellyfin copy become one song that plays the better file first", () => {
   const { tracks, versions } = mergeDuplicates([local(), jf()]);
   assert.equal(tracks.length, 1);
-  assert.equal(tracks[0].id, "local:a");
-  assert.deepEqual(versions.get("jf:1").map((v) => v.id), ["local:a", "jf:1"]);
+  assert.equal(tracks[0].id, "jf:1");
+  assert.deepEqual(versions.get("jf:1").map((v) => v.id), ["jf:1", "local:a"]);
   assert.equal(versions.get("local:a"), versions.get("jf:1"), "every version id finds the same group");
 });
 
@@ -74,15 +74,15 @@ test("without an album on one side, only a matching length ties two copies", () 
   assert.equal(mergeDuplicates([local({ duration: 0 }), jf({ album: "Unknown album", duration: 0 })]).tracks.length, 2);
 });
 
-test("among local copies the lossless one plays first; every local copy plays before a stream", () => {
+test("quality precedes location, with local copies available as fallbacks", () => {
   const mp3 = local({ id: "local:mp3", codec: "MPEG 1 Layer 3", lossless: false, bitrate: 320000, bitsPerSample: undefined, localPath: "E:\\a.mp3" });
   const flac = local({ id: "local:flac" });
   const { versions } = mergeDuplicates([mp3, jf(), flac]);
-  assert.deepEqual(versions.get("jf:1").map((v) => v.id), ["local:flac", "local:mp3", "jf:1"]);
+  assert.deepEqual(versions.get("jf:1").map((v) => v.id), ["jf:1", "local:flac", "local:mp3"]);
 });
 
 test("the merged song keeps its first version's album identity and fills other gaps", () => {
-  const { tracks } = mergeDuplicates([local({ year: undefined }), jf({ albumArtist: "Someone Else", year: 1999 })]);
+  const { tracks } = mergeDuplicates([local({ year: undefined }), jf({ albumArtist: "Someone Else", year: 1999, bitsPerSample: 16, sampleRate: 44100 })]);
   assert.equal(tracks[0].albumArtist, undefined, "album grouping never borrows from another copy");
   assert.equal(tracks[0].year, 1999);
 });
@@ -92,7 +92,7 @@ test("songs without duplicates pass through untouched, in order", () => {
   const b = jf({ id: "jf:y", title: "B" });
   const c = local({ id: "local:z", title: "C" });
   const merged = mergeDuplicates([a, b, c, jf({ id: "jf:x", title: "A", duration: 200 })]);
-  assert.deepEqual(merged.tracks.map((t) => t.id), ["local:x", "jf:y", "local:z"]);
+  assert.deepEqual(merged.tracks.map((t) => t.id), ["jf:x", "jf:y", "local:z"]);
 });
 
 /* ------------------------------------------------------------ queues */

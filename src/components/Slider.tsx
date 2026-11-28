@@ -37,6 +37,8 @@ interface SliderProps {
   size?: "bar" | "mini";
   disabled?: boolean;
   className?: string;
+  /** stretches marked on the line (0..1), e.g. Song DNA's shared passages on the seek bar */
+  marks?: { at: number; len: number; color: string }[];
 }
 
 const clamp01 = (v: number): number => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
@@ -54,6 +56,7 @@ export function Slider({
   size = "bar",
   disabled = false,
   className = "",
+  marks,
 }: SliderProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const fillRef = useRef<HTMLDivElement | null>(null);
@@ -208,6 +211,13 @@ export function Slider({
           />
         )}
         <div ref={fillRef} className="absolute inset-y-0 left-0 rounded-full bg-white" />
+        {marks?.map((m, i) => (
+          <div
+            key={i}
+            className="pointer-events-none absolute top-1/2 h-[6px] -translate-y-1/2 rounded-full opacity-90"
+            style={{ left: `${clamp01(m.at) * 100}%`, width: `${Math.max(0.5, clamp01(m.len) * 100)}%`, background: m.color }}
+          />
+        ))}
       </div>
       <div
         ref={thumbRef}

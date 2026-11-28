@@ -98,7 +98,7 @@ function fft(re: Float64Array, im: Float64Array): void {
 }
 
 /** Magnitudes of one Hann-windowed frame (size/2 bins) into `out`. */
-function frameMagnitudes(samples: Float32Array, start: number, window: Float64Array, re: Float64Array, im: Float64Array, out: Float64Array): void {
+export function frameMagnitudes(samples: Float32Array, start: number, window: Float64Array, re: Float64Array, im: Float64Array, out: Float64Array): void {
   const size = window.length;
   for (let i = 0; i < size; i++) {
     const s = start + i < samples.length ? samples[start + i] : 0;
@@ -109,7 +109,7 @@ function frameMagnitudes(samples: Float32Array, start: number, window: Float64Ar
   for (let k = 0; k < size / 2; k++) out[k] = Math.hypot(re[k], im[k]);
 }
 
-function hann(size: number): Float64Array {
+export function hann(size: number): Float64Array {
   const w = new Float64Array(size);
   for (let i = 0; i < size; i++) w[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (size - 1));
   return w;

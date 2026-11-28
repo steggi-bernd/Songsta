@@ -23,13 +23,13 @@ test("new to you: the songs first played in the period, most played first; one h
 
 test("genres, formats and sources, by time listened", () => {
   const facts = {
-    "jf:a": { genre: "Rock; Indie", codec: "FLAC", bitsPerSample: 24, sampleRate: 96000 },
+    "jf:a": { genre: "Rock; Indie Rock", codec: "FLAC", bitsPerSample: 24, sampleRate: 96000 },
     "jf:b": { genre: "Jazz", codec: "FLAC", bitsPerSample: 16, sampleRate: 44100 },
     "local:c": { genre: "Rock", codec: "MPEG 1 Layer 3" },
   };
   const listens = [l("jf:a", 1, 300_000), l("jf:b", 2, 100_000), l("local:c", 3, 200_000), l("ss:d", 4, 50_000)];
   const f = storyFacts(listens, T0, T0 + 30 * DAY, (id) => facts[id]);
-  assert.deepEqual(Array.from(f.genres, ([g, ms]) => [g, ms]), [["Rock", 500_000], ["Jazz", 100_000]], "a song's first genre counts");
+  assert.deepEqual(Array.from(f.genres, ([g, ms]) => [g, ms]), [["Rock", 350_000], ["Indie Rock", 150_000], ["Jazz", 100_000]]);
   assert.equal(f.genreTotal, 600_000);
   assert.deepEqual({ ...f.formats }, { hires: 300_000, lossless: 100_000, lossy: 200_000 });
   assert.deepEqual({ ...f.sources }, { local: 200_000, jf: 400_000, ss: 50_000 });
@@ -77,4 +77,22 @@ test("the pulse of a year goes by month; of all of it, the last twelve months", 
   assert.equal(all.length, 12);
   assert.equal(new Date(all[0].at).getMonth(), 11, "from last December on");
   assert.equal(pulseRows([], "all", now).length, 1, "nothing played: this month alone");
+});
+
+test("the phone tells a song back after a long pause and an artist heard for the first time (2026-11-27)", () => {
+  const listens = [
+    { id: "old", at: T0 - 300 * DAY, ms: 200_000, title: "Old", artist: "Band" },
+    { id: "back", at: T0 - 120 * DAY, ms: 200_000, title: "Back", artist: "Band" },
+    { id: "back", at: T0 + 2 * DAY, ms: 200_000, title: "Back", artist: "Band" },
+    { id: "soon", at: T0 - 20 * DAY, ms: 200_000, title: "Soon", artist: "Band" },
+    { id: "soon", at: T0 + 3 * DAY, ms: 200_000, title: "Soon", artist: "Band" },
+    { id: "n1", at: T0 + 4 * DAY, ms: 200_000, title: "N1", artist: "Newcomer" },
+    { id: "n2", at: T0 + 5 * DAY, ms: 400_000, title: "N2", artist: "Newcomer" },
+  ];
+  const f = storyFacts(listens, T0, T0 + 30 * DAY, () => undefined);
+  assert.deepEqual(f.comebacks.map((c) => [c.id, c.days]), [["back", 120]]);
+  assert.deepEqual(f.newFaces.map((a) => [a.name, a.rank]), [["Newcomer", 1]]);
+  // A phone with only this month's listens knows nothing of before: nothing back, nobody new.
+  const fresh = storyFacts(listens.filter((x) => x.at >= T0), T0, T0 + 30 * DAY, () => undefined);
+  assert.deepEqual([fresh.comebacks.length, fresh.newFaces.length], [0, 0]);
 });

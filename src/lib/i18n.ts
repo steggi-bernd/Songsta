@@ -2,29 +2,38 @@
  * The interface's languages, for the computer and the phone. The English text is
  * the key: `T("Add to queue")`, with `{placeholders}` for what's in it. What a
  * language doesn't have yet shows in English. Another language is another file
- * in src/locales and a line below. Changing the language takes a reload: texts
+ * in src/locales and registration below. Changing the language takes a reload: texts
  * are also read when modules load.
  */
 import { de } from "../locales/de";
+import { en } from "../locales/en";
+import { es } from "../locales/es";
+import { fr } from "../locales/fr";
+import { it } from "../locales/it";
+import { ja } from "../locales/ja";
+import { ptBR } from "../locales/pt-BR";
+import { ru } from "../locales/ru";
+import { zh } from "../locales/zh";
 
-export type Language = "en" | "de";
+export type Language = "en" | "de" | "es" | "fr" | "it" | "ja" | "pt-BR" | "ru" | "zh-Hans";
 /** What can be chosen: "auto" follows the system. */
 export type LanguageChoice = Language | "auto";
 
 export const LANGUAGES: { id: Language; name: string }[] = [
   { id: "en", name: "English" },
   { id: "de", name: "Deutsch" },
+  { id: "es", name: "Español" },
+  { id: "fr", name: "Français" },
+  { id: "it", name: "Italiano" },
+  { id: "ja", name: "日本語" },
+  { id: "pt-BR", name: "Português (Brasil)" },
+  { id: "ru", name: "Русский" },
+  { id: "zh-Hans", name: "中文（简体）" },
 ];
 
-/** English only needs its own words for the few texts whose key isn't the text itself. */
-const en: Record<string, string> = {
-  "swipe.queue": "Add to queue",
-  "swipe.undo": "Undo branch",
-  "swipe.branch": "Branch off",
-  "swipe.mute": "Mute song",
-  "swipe.unmute": "Play again",
-};
-const TABLES: Record<Language, Record<string, string>> = { en, de };
+const TABLES: Record<Language, Record<string, string>> = { en, de, es, fr, it, ja, "pt-BR": ptBR, ru, "zh-Hans": zh };
+
+export const isLanguage = (value: unknown): value is Language => LANGUAGES.some((language) => language.id === value);
 
 let table: Record<string, string> = en;
 let current: Language = "en";
@@ -38,23 +47,36 @@ export const currentLanguage = (): Language => current;
  */
 export function textLocale(): string {
   const system = typeof navigator !== "undefined" ? navigator.language || "" : "";
-  return system.toLowerCase().startsWith(current) ? system : current;
+  const normalized = system.replace(/_/g, "-");
+  const base = current.split("-")[0];
+  return normalized.toLowerCase().split("-")[0] === base && languageOf(normalized) === current
+    ? normalized
+    : current;
 }
 
 /** The language a system's locale means, English if we don't have it. */
 export function languageOf(locale: string | null | undefined): Language {
-  const code = (locale ?? "").toLowerCase().slice(0, 2);
-  return LANGUAGES.some((l) => l.id === code) ? (code as Language) : "en";
+  const parts = (locale ?? "").replace(/_/g, "-").toLowerCase().split("-");
+  const [code] = parts;
+  // Only Brazilian Portuguese is translated. An unspecified Portuguese locale uses this variant.
+  if (code === "pt") return parts.length === 1 || parts[1] === "br" ? "pt-BR" : "en";
+  // A Traditional Chinese system must not silently receive Simplified Chinese.
+  if (code === "zh") {
+    if (parts.includes("hant")) return "en";
+    return parts.includes("hans") || parts.includes("cn") || parts.includes("sg") ? "zh-Hans" : "en";
+  }
+  return isLanguage(code) ? code : "en";
 }
 
 export function setLanguage(language: Language): void {
-  current = language;
-  table = TABLES[language];
+  current = isLanguage(language) ? language : "en";
+  table = TABLES[current];
+  if (typeof document !== "undefined") document.documentElement.lang = current;
 }
 
 /** A text of the interface in the language chosen. */
 export function T(text: string, values?: Record<string, string | number | null | undefined>): string {
-  const found = table[text] ?? text;
+  const found = table[text] ?? en[text] ?? text;
   if (!values) return found;
   return found.replace(/\{(\w+)\}/g, (all, name: string) => {
     const value = values[name];
@@ -69,7 +91,7 @@ const STORED = "songsta.language";
 export function storedLanguageChoice(): LanguageChoice {
   try {
     const value = localStorage.getItem(STORED);
-    return value === "en" || value === "de" ? value : "auto";
+    return isLanguage(value) ? value : "auto";
   } catch {
     return "auto";
   }

@@ -45,6 +45,7 @@ test("actual main reset IPC clears files and stops the real stats timer", async 
         if (name === "./listens") return loaded.listens;
         if (name === "./data-transition") return loaded.transition;
         if (name === "./downloads") return { resetDownloads: async () => {}, addDownloadListener() {} };
+        if (name === "./passage-library") return loaded.passages;
         if (name === "./local-library") return { resetLocalLibrary: async () => {} };
         if (name === "./pip") return { registerPipIpc() {}, isTrustedSender: () => true, restrictNavigation() {}, rendererUrl: () => "http://127.0.0.1:5173/" };
         if (name === "./album-genres") return { albumGenresKnown: () => ({}), askAlbumGenres: () => 0, stopAlbumGenres() {}, onAlbumGenres() {} };
@@ -63,6 +64,10 @@ test("actual main reset IPC clears files and stops the real stats timer", async 
     loaded.listens = await load("listens");
     loaded.stats = await load("stats");
     loaded.transition = await load("data-transition");
+    loaded.passages = await load("passage-library");
+    const passageFile = path.join(dir, "analysis-cache", "passages-v1.sqlite");
+    fs.mkdirSync(path.dirname(passageFile));
+    fs.writeFileSync(passageFile, "derived audio descriptors");
     const main = await load("main", "\nexport { registerIpc };\n");
     main.registerIpc();
     const invoke = (name, ...args) => handlers.get(name)({}, ...args);
@@ -75,6 +80,7 @@ test("actual main reset IPC clears files and stops the real stats timer", async 
     const audio = path.join(dir, "downloaded.mp3");
     fs.writeFileSync(audio, "original audio");
     await handlers.get("app:resetData")();
+    assert.equal(fs.existsSync(passageFile), false);
     await new Promise((resolve) => setTimeout(resolve, 5_150));
     for (const name of ["listening-signals", "artist-meta-cache", "library"]) assert.equal(loaded.persist.readData(name), null);
     assert.equal(loaded.stats.summary("month").totalMs, 0);

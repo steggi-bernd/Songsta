@@ -12,7 +12,7 @@ const OLD_NAME = "ByTune Local";
 const appData = app.getPath("appData");
 const folder = app.getPath("userData");
 // A profile set by hand (the test launchers) has nothing to do with the old folder.
-if (path.resolve(folder) === path.resolve(appData, app.getName())) {
+if (path.resolve(folder) === path.resolve(appData, "Songsta")) {
   const used = carryOverData(path.join(appData, OLD_NAME), folder);
   if (used !== folder) app.setPath("userData", used);
 }

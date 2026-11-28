@@ -27,6 +27,8 @@ function normalizeForMatch(s: string): string {
   return s
     .toLowerCase()
     .replace(/\(.*?\)|\[.*?]/g, " ")
+    // "Song - Remastered 2011", "Album - Single", "Song - Radio Edit": the version, not the name.
+    .replace(/\s+[-–]\s+[^-–]*\b(remaster(ed)?|version|edit|mix|mono|stereo|live|single|ep|deluxe|bonus|edition|anniversary)\b.*$/, "")
     .replace(/\b(feat|ft|featuring|with)\b.*$/, "")
     .replace(/[^a-z0-9 ]+/g, " ")
     .replace(/\s+/g, " ")
@@ -104,15 +106,22 @@ async function communityCanvas(title: string, artist: string, album?: string): P
   const wantTitle = normalizeForMatch(title);
   const wantArtist = normalizeForMatch(artist);
   const wantAlbum = album ? normalizeForMatch(album) : null;
-  const hit = index.find((e) => {
-    const song = normalizeForMatch(e.song);
+  const artistOk = (e: CommunityEntry): boolean => {
     const credited = normalizeForMatch(e.artist);
-    const listed = normalizeForMatch(e.album);
-    const titleOk = song !== "" && (wantTitle.includes(song) || song.includes(wantTitle));
-    const artistOk = credited !== "" && (wantArtist.includes(credited) || credited.includes(wantArtist));
-    const albumOk = listed === "" || !wantAlbum || listed === wantAlbum;
-    return titleOk && artistOk && albumOk;
-  });
+    return credited !== "" && (wantArtist.includes(credited) || credited.includes(wantArtist));
+  };
+  const hit =
+    index.find((e) => {
+      const song = normalizeForMatch(e.song);
+      const listed = normalizeForMatch(e.album);
+      const titleOk = song !== "" && (wantTitle.includes(song) || song.includes(wantTitle));
+      const albumOk = listed === "" || !wantAlbum || listed === wantAlbum;
+      return titleOk && artistOk(e) && albumOk;
+    }) ??
+    // A file whose album is named otherwise than the index has it (a deluxe edition, a compilation, a
+    // file bought later where the old one had no album at all): the same title and artist will do,
+    // the title exactly. Without this a song lost its moving cover once its file named its album.
+    (wantAlbum ? index.find((e) => normalizeForMatch(e.song) === wantTitle && wantTitle !== "" && artistOk(e)) : undefined);
   return hit ? { url: hit.url, source: "community" } : null;
 }
 

@@ -25,8 +25,8 @@
  *  - while another device has the music: a "Playing on …" strip above the
  *    bar, tinted in the accent colour, with *Play here* to bring it back
  */
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Check, Heart, ListMusic, ListPlus, Loader2, Smartphone, Speaker } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { AudioLines, ArrowLeftRight, Check, Heart, ListMusic, ListPlus, Loader2, Smartphone, Speaker } from "lucide-react";
 import {
   SpCheck,
   SpCoverNote,
@@ -58,6 +58,8 @@ import { useDrag } from "../lib/dnd";
 import { isLibraryTrack } from "../lib/libraryTracks";
 import { ArtistLinks } from "./ArtistLinks";
 import { describePlayback, formatLine } from "../lib/playbackFormat";
+import { getPlaybackPosition } from "../lib/audio";
+import { DNA_COLORS, changeOver, dnaKnows, loadDna, passageHere, useSongDna, type DnaEntry } from "../stores/songDna";
 import { otherDevices, useHomeSync } from "../lib/homeSync";
 import { stopCasting, useCast, useVolumeTarget } from "../lib/cast";
 import { useDeviceNames } from "../stores/deviceNames";
@@ -122,7 +124,7 @@ function linkProps(go: () => void) {
  * Title and artists, Spotify's way: the title opens the album, each credited
  * artist their own page (the cover opens the Now Playing view).
  */
-function TrackMeta({ track }: { track: Track | null }) {
+function TrackMeta({ track, dna }: { track: Track | null; dna?: DnaEntry }) {
   const navigate = useUI((s) => s.navigate);
   if (!track) {
     return (
@@ -152,8 +154,38 @@ function TrackMeta({ track }: { track: Track | null }) {
       <span className="block truncate text-[12px] leading-[17px] text-[#b3b3b3]">
         {library ? <ArtistLinks artist={track.artist} className="hover:text-white" /> : track.artist}
       </span>
-      <PlaybackFormatLine track={track} />
+      {dna ? <PassageLine dna={dna} fallback={<PlaybackFormatLine track={track} />} /> : <PlaybackFormatLine track={track} />}
     </div>
+  );
+}
+
+/**
+ * While the playing song is in a passage it shares with another (Song DNA), the line under the artist says
+ * which, and a click changes over into that song at the same spot (the user's pick of 2026-11-27, mockup B).
+ */
+function PassageLine({ dna, fallback }: { dna: DnaEntry; fallback: React.ReactNode }) {
+  // Only entering or leaving a passage renders: the key, not every position.
+  const key = usePlayer((s) => {
+    const here = passageHere(dna, s.position);
+    return here ? `${here.relative.id}|${here.passage.a}` : null;
+  });
+  const here = key ? passageHere(dna, usePlayer.getState().position) : null;
+  const other = useCatalog((s) => (here ? s.byId.get(here.relative.id) : undefined));
+  if (!here || !other) return <>{fallback}</>;
+  return (
+    <button
+      key={key ?? ""}
+      onClick={() => {
+        const now = passageHere(dna, getPlaybackPosition());
+        changeOver(other, now && now.relative.id === here.relative.id ? now.there : here.there);
+      }}
+      title={T("Change over to {title} at the same spot", { title: other.title })}
+      className="mt-0.5 flex max-w-full items-center gap-1.5 truncate text-[11.5px] font-bold leading-[16px] hover:underline animate-fade-in"
+      style={{ color: here.color }}
+    >
+      <ArrowLeftRight className="h-3 w-3 shrink-0" />
+      <span className="truncate">{T("Sounds like {title} here", { title: other.title })}</span>
+    </button>
   );
 }
 
@@ -258,6 +290,20 @@ function DevicesButton() {
 
 export function PlayerBar() {
   const track = usePlayer((s) => s.queue[s.index] ?? null);
+  // Song DNA for the song on, once it has played a little: marks on the seek bar, the passage line.
+  const dna = useSongDna((s) => (track ? s.entries[track.id] : undefined));
+  const heard = usePlayer((s) => s.position >= 8);
+  useEffect(() => {
+    if (track && heard && !dna && dnaKnows(track.id)) void loadDna(track.id).catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [track?.id, heard, dna]);
+  const dnaMarks = useMemo(
+    () =>
+      (dna?.relatives.filter((r) => !r.weak) ?? []).flatMap((r, i) =>
+        r.passages.map((p) => ({ from: p.a, length: p.length, color: DNA_COLORS[i % DNA_COLORS.length] }))
+      ),
+    [dna]
+  );
   const playing = usePlayer((s) => s.playing);
   const buffering = usePlayer((s) => s.buffering);
   const shuffle = usePlayer((s) => s.shuffle);
@@ -417,7 +463,7 @@ export function PlayerBar() {
               </div>
             )}
           </button>
-          <TrackMeta track={track} />
+          <TrackMeta track={track} dna={dna} />
           {track && (
             <button
               ref={addToPlaylistRef}
@@ -483,11 +529,14 @@ export function PlayerBar() {
               </TransportButton>
             </div>
           </div>
-          <SeekBar thin />
+          <SeekBar thin marks={dnaMarks} />
         </div>
 
         {/* Right — lyrics, queue, volume, miniplayer, fullscreen. */}
         <div className="flex items-center justify-end">
+          <BarButton onClick={() => useUI.getState().navigate({ name: "songdna", param: track?.id })} title={T("Song DNA")}>
+            <AudioLines size={16} />
+          </BarButton>
           <BarButton onClick={toggleLyrics} title={T("Lyrics")} active={lyricsCenter}>
             <SpLyrics />
           </BarButton>

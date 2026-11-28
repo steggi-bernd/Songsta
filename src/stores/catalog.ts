@@ -17,6 +17,7 @@ import type { JellyfinStatus } from "../../electron/jellyfin";
 import type { SubsonicStatus } from "../../electron/subsonic";
 import { applyAlbumLooks, applyAlbumMerges, applyArtistAliases, applySongEdits } from "../lib/albumEdits";
 import { mergeDuplicates } from "../lib/duplicates";
+import { recordingIndex, replacementRecording } from "../lib/recordingMatch";
 import { loadAllLibraryTracks } from "../lib/libraryTracks";
 import { relistOnce } from "../lib/serverRelist";
 import { useAlbumEdits } from "./albumEdits";
@@ -134,9 +135,22 @@ useAlbumEdits.subscribe((s, prev) => {
  * only once (the catalogue's copy of it, when listed: a queue entry saved by
  * an older version lacks the newer fields).
  */
+let matchedBase: Track[] | null = null;
+let recordings = new Map<string, Track[]>();
 export function versionsOf(track: Track): Track[] {
   const s = useCatalog.getState();
-  return s.versions.get(track.id) ?? [s.byId.get(track.id) ?? track];
+  const known = s.versions.get(track.id);
+  if (known) return known;
+  const exact = s.byId.get(track.id);
+  if (exact) return [exact];
+  // Old saved queue/playlist entries survive rescans and restarts. A vanished ID
+  // must still find the recording and all of its currently known copies.
+  if (matchedBase !== s.base) {
+    matchedBase = s.base;
+    recordings = recordingIndex(s.base);
+  }
+  const replacement = replacementRecording(track, recordings);
+  return replacement ? s.versions.get(replacement.id) ?? [s.byId.get(replacement.id) ?? replacement] : [track];
 }
 
 /** One key per song: every copy of a merged song answers with the same key. */

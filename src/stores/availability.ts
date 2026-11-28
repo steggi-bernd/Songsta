@@ -11,7 +11,7 @@
 import { useMemo } from "react";
 import { create } from "zustand";
 import { isUnderPath } from "../../electron/local-paths";
-import { CATALOG_EVENTS, useCatalog } from "./catalog";
+import { CATALOG_EVENTS, useCatalog, versionsOf } from "./catalog";
 import type { Track } from "../types";
 
 interface AvailabilityState {
@@ -88,9 +88,22 @@ export function versionAvailable(v: Track, s: Pick<AvailabilityState, "offlineFo
   }
 }
 
+/**
+ * Songs in the lists whose file is gone from a music folder that's there, with nothing to stand in
+ * (lib/relinkSongs.ts): they can't play, so they show greyed out instead of failing when played.
+ */
+let goneSongs: ReadonlySet<string> = new Set();
+export function setGoneSongs(ids: ReadonlySet<string>): void {
+  const same = ids.size === goneSongs.size && [...ids].every((id) => goneSongs.has(id));
+  if (same) return;
+  goneSongs = ids;
+  useAvailability.setState((s) => ({ version: s.version + 1 }));
+}
+
 /** A song can play when any of its versions can. */
 export function trackAvailable(track: Track, s = useAvailability.getState()): boolean {
-  const versions = useCatalog.getState().versions.get(track.id) ?? [track];
+  const versions = versionsOf(track);
+  if (goneSongs.has(track.id) && versions.every(v => v.id === track.id)) return false;
   return versions.some((v) => versionAvailable(v, s));
 }
 

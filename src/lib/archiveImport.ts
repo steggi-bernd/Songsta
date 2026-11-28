@@ -10,6 +10,7 @@ import { useSettings } from "../stores/settings";
 import { useUI } from "../stores/ui";
 import { ipcErrorText } from "./ipcError";
 import { T } from "./i18n";
+import { songCountStatus } from "./counts";
 
 /**
  * Where a bought album may go: the folders the user picked. Not the
@@ -57,7 +58,7 @@ export async function importPurchase(zipPath?: string, at?: { x: number; y: numb
       const scanned = await bridge.scanLibrary(useSettings.getState().filterNonMusicAudio);
       window.dispatchEvent(new CustomEvent("bytune:local-library-updated", { detail: scanned }));
       const album = res.folder.split(/[\\/]/).pop();
-      ui.toast(T("Added {songs} song{value} — \"{album}\" in {name}", { songs: res.songs, value: res.songs === 1 ? "" : "s", album, name: folder.name }), "success");
+      ui.toast(songCountStatus("imported", res.songs, { album, name: folder.name }), "success");
     } catch (err) {
       ui.toast(ipcErrorText(err, T("Couldn't import that archive")), "error");
     }

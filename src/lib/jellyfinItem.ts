@@ -7,11 +7,13 @@ import { isoDate } from "../../electron/release-date";
 import type { Track } from "../types";
 import { withRoutes } from "./libraryCore";
 import { T } from "./i18n";
+import { joinGenreFields } from "./genres";
 
 export interface JellyfinTrack {
   /** "jf:<itemId>" — the id prefix routes playback to this module */
   id: string;
   itemId: string;
+  audioRevision?: string;
   title: string;
   artist: string;
   album: string;
@@ -51,6 +53,7 @@ export function jellyfinItemToTrack(item: any, artUrl: (itemId: string, tag: str
   return {
     id: `jf:${item.Id}`,
     itemId: String(item.Id),
+    audioRevision: bounded(item.Etag || item.DateModified) || undefined,
     title: bounded(item.Name) || T("Unknown title"),
     artist: bounded(artists.join(", ")) || bounded(item.AlbumArtist) || "Unknown artist",
     album: bounded(item.Album) || "Unknown album",
@@ -60,7 +63,7 @@ export function jellyfinItemToTrack(item: any, artUrl: (itemId: string, tag: str
     discNo: typeof item.ParentIndexNumber === "number" ? item.ParentIndexNumber : undefined,
     year: typeof item.ProductionYear === "number" ? item.ProductionYear : undefined,
     date: isoDate(item.PremiereDate),
-    genre: Array.isArray(item.Genres) && typeof item.Genres[0] === "string" ? item.Genres[0] : undefined,
+    genre: joinGenreFields(item.Genres),
     art,
     addedAt: item.DateCreated ? Date.parse(item.DateCreated) || undefined : undefined,
     albumArtist: bounded(item.AlbumArtist) || undefined,

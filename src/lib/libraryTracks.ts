@@ -88,8 +88,13 @@ export function isLibraryTrack(track: Track): boolean {
   );
 }
 
+/** The music folders as the local library was last read, null while it couldn't be (lib/relinkSongs.ts asks). */
+let readFolders: string[] | null = null;
+export const localFoldersRead = (): string[] | null => readFolders;
+
 export async function loadLocalTracks(): Promise<Track[]> {
-  const lib = (await window.bytune?.localLibrary().catch(() => null)) as { tracks?: LocalTrack[] } | null;
+  const lib = (await window.bytune?.localLibrary().catch(() => null)) as { tracks?: LocalTrack[]; folders?: { path?: string }[] } | null;
+  readFolders = lib ? (lib.folders ?? []).map((f) => f.path ?? "").filter(Boolean) : null;
   return (lib?.tracks ?? []).map(localToTrack);
 }
 

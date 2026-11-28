@@ -75,6 +75,7 @@ export function trackMenuItems(track: Track, from?: TrackSource): MenuItem[] {
   const liked = lib.isLiked(track.id);
 
   const items: MenuItem[] = [
+    { label: T("Song DNA"), icon: Disc3, action: () => useUI.getState().navigate({ name: "songdna", param: track.id }) },
     {
       label: T("Play now"),
       icon: Play,

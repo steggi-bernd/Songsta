@@ -480,6 +480,7 @@ export function SoundsLikeView({ id }: { id?: string }) {
         )}
       </section>
 
+
       {!seedFacts && !analysisStarted ? (
         // Never started: the start is right here (the first run measures the whole library).
         <div className="mt-10 max-w-[720px]">

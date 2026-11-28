@@ -2,6 +2,19 @@
 ; logo and name stay where they are and a thin white bar takes the button's place. Then the app
 ; opens with its first-start pages. An update (the app's own, silent or not) skips the first page.
 
+; Only the main app owns the Songsta startup entry.
+!if "${APP_ID}" == "com.bytune.local"
+!macro customUnInstall
+  ${ifNot} ${isUpdated}
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Songsta"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "Songsta"
+  ${endIf}
+!macroend
+!endif
+
+; electron-builder auto-loads this file for assisted installers too. Those pages need
+; their own frame and navigation buttons throughout the entire wizard.
+!ifdef ONE_CLICK
 ; The hook below replaces the template's own, which brings these along otherwise.
 !include "getProcessInfo.nsh"
 Var pid
@@ -324,15 +337,6 @@ Function songstaOwnProgress
 FunctionEnd
 !endif
 
-; Taken out for good, not for an update: Songsta's entry among the startup apps goes with it
-; (electron/startup.ts writes it under this name).
-!macro customUnInstall
-  ${ifNot} ${isUpdated}
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Songsta"
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "Songsta"
-  ${endIf}
-!macroend
-
 ; After that small box went up and before anything else happens.
 !macro customCheckAppRunning
   !ifndef BUILD_UNINSTALLER
@@ -371,3 +375,4 @@ FunctionEnd
     LangString songstaWhere ${LANG_GERMAN} "Wohin soll Songsta?"
   !endif
 !macroend
+!endif ; ONE_CLICK

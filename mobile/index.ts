@@ -3,13 +3,16 @@ import { File, Paths } from 'expo-file-system';
 import { createElement, useEffect, useState, type ComponentType } from 'react';
 import { I18nManager } from 'react-native';
 
-import { languageOf, setLanguage, type LanguageChoice } from '../src/lib/i18n';
+import { isLanguage, languageOf, setLanguage, type LanguageChoice } from '../src/lib/i18n';
 
 /** The language before any other code loads: some texts are read as modules load. */
 function chosenLanguage(): LanguageChoice {
   try {
     const file = new File(Paths.document, 'settings.json');
-    if (file.exists) return JSON.parse(file.textSync()).language ?? 'auto';
+    if (file.exists) {
+      const value: unknown = JSON.parse(file.textSync()).language;
+      return isLanguage(value) ? value : 'auto';
+    }
   } catch {
     /* as the system has it */
   }

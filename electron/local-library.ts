@@ -20,6 +20,7 @@
 import { app } from "electron";
 import * as crypto from "crypto";
 import * as fs from "fs";
+import { joinGenreFields } from "../src/lib/genres";
 import * as path from "path";
 import * as persist from "./persist";
 import { titleFromFile } from "./file-title";
@@ -77,14 +78,10 @@ export interface ReplayGainTags {
 }
 
 /** Bump when the scan reads new fields: unchanged files are then re-read once. */
-const SCAN_VERSION = 5;
+const SCAN_VERSION = 6;
 
-/**
- * A record that needs no new read: this scan's, or one of the previous
- * scan's that has an album — 5 only reads an untagged file's name better
- * (electron/file-title.ts), so just the songs without an album are read again.
- */
-const isCurrent = (t: LocalTrack): boolean => t.v === SCAN_VERSION || (t.v === 4 && t.album !== "Unknown album");
+// Older scans retained only the first genre tag, including on fully tagged albums.
+const isCurrent = (t: LocalTrack): boolean => t.v === SCAN_VERSION;
 
 /** ReplayGain from the tags; Opus files carry R128 gains (Q7.8 dB, −23 LUFS) instead. */
 function readReplayGain(meta: import("music-metadata").IAudioMetadata): ReplayGainTags | undefined {
@@ -648,7 +645,7 @@ export async function scanLibrary(
         artist: bounded(c.artist?.trim()) || bounded(c.albumartist?.trim()) || track.artist,
         // A schema re-read keeps what open metadata filled in for an unchanged file.
         album: album || (unchanged ? prev?.album : undefined) || track.album,
-        genre: bounded(c.genre?.[0]),
+        genre: joinGenreFields(c.genre),
         codec: bounded(meta.format.codec),
         duration: parsedDuration(meta.format.duration),
         year: num(c.year) ?? num(c.originalyear),

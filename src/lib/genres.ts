@@ -11,6 +11,14 @@
  * Pure, one copy for the desktop and the phone.
  */
 
+/** Multi-valued audio metadata, retaining every supplied spelling for classification. */
+export function joinGenreFields(fields: unknown): string | undefined {
+  if (!Array.isArray(fields)) return undefined;
+  const names = fields.slice(0, 32).filter((v): v is string => typeof v === "string")
+    .map(s => s.slice(0, 200).trim()).filter(Boolean);
+  return [...new Set(names)].join("; ") || undefined;
+}
+
 /** Names with a slash in them that are one genre. */
 const WHOLE = ["singer/songwriter", "r&b/soul", "hip-hop/rap", "hip hop/rap", "rap/hip-hop", "dance/electronic", "electronic/dance", "christian/gospel", "children's music/kids", "new age/meditation", "reggae/dancehall"];
 const WHOLE_KEYS = new Set(WHOLE.map((w) => w.replace(/\s+/g, "")));

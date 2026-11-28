@@ -10,11 +10,11 @@
  * a raster that fills the width evenly. While a list runs alphabetically an
  * A–Z rail jumps through it; albums sorted by release turn into a timeline.
  */
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, DiscAlbum, LayoutGrid, List, Play, Search, Shuffle, User, X } from "lucide-react";
 import { AlbumTile, ArtistTile, CoverCollage, GenreTile, playCollection, useArtistPhoto, useSeen } from "../components/LibraryCards";
-import { DropLine, GroupButton, GroupCard, GroupCover, useExploreGroups, type ExploreGroupsUi } from "../components/ExploreGroups";
-import { AzRail, azFirsts } from "../components/AzRail";
+import { CoverStack, DrawerSlot, DropLine, GroupButton, GroupCard, GroupDrawer, useDrawerLinger, useExploreGroups, type ExploreGroupsUi } from "../components/ExploreGroups";
+import { AzRail, azFirsts, azLetter } from "../components/AzRail";
 import { YearTimeline } from "../components/YearTimeline";
 import { albumListKey } from "../lib/keptLists";
 import { arrangeGroups, artistGroupKey, genreGroupKey, type Arranged, type Group } from "../lib/libraryGroups";
@@ -112,7 +112,8 @@ function Table<T>({
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const shown = columns.filter((c) => !c.from || width >= c.from);
+  // The column the list is sorted by always shows, however narrow: "New on the wall" opens it sorted by date added.
+  const shown = columns.filter((c) => !c.from || width >= c.from || c.key === sort.by);
   return (
     <div ref={ref} role="table" aria-label={label}>
       <div role="row" className="flex items-center gap-4 px-3 pb-2.5 mb-1 border-b border-ink-hi/[0.06] text-[10.5px] font-semibold uppercase tracking-[0.14em] text-ink-ghost">
@@ -151,7 +152,7 @@ function Table<T>({
                 isOpen ? "bg-ink-hi/[0.035]" : ""
               } ${groups.ui.groupLook(group)}`}
             >
-              <GroupCover covers={members.map(groups.cover)} round={groups.round} className="w-10 h-10 rounded-md shrink-0" />
+              <CoverStack covers={members.map(groups.cover)} round={groups.round} className="w-11" />
               <div role="cell" className="min-w-0 flex-1 flex items-baseline gap-3">
                 <span className="text-[15px] font-semibold text-ink-hi truncate">{group.name}</span>
                 <span className="text-[13.5px] text-ink-dim truncate">{groups.line(members.length)}</span>
@@ -226,42 +227,175 @@ const RASTER = { gridTemplateColumns: "repeat(auto-fill, minmax(168px, 1fr))" } 
 
 /** The tiles, with the groups standing among them; an open group shows what's in it right under it, across the page. */
 function Tiles<T>({ entries, tile, groups, az }: { entries: Arranged<T>[]; tile: (row: T) => ReactNode; groups: TabGroups<T>; az?: Map<string, string> | null }) {
-  const cell = (r: T, inGroup?: string) => {
+  const grid = useRef<HTMLDivElement | null>(null);
+  /** how many tiles a row holds, as the grid lays them out (0 until measured) */
+  const [columns, setColumns] = useState(0);
+  useLayoutEffect(() => {
+    const el = grid.current;
+    if (!el) return;
+    const measure = (): void => setColumns(getComputedStyle(el).gridTemplateColumns.split(" ").filter(Boolean).length || 1);
+    measure();
+    const seen = new ResizeObserver(measure);
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, []);
+  /** `at`: its place in an open group's drawer, where the tiles rise in one after the other. */
+  const cell = (r: T, inGroup?: string, at?: number) => {
     const key = groups.keyOf(r);
     return (
-      <div key={`${inGroup ?? ""}:${key}`} data-az={az?.get(key)} {...groups.ui.itemProps(key, inGroup)} className={`relative min-w-0 rounded-xl ${groups.ui.look(key)}`}>
+      <div
+        key={`${inGroup ?? ""}:${key}`}
+        data-az={az?.get(key)}
+        {...groups.ui.itemProps(key, inGroup)}
+        className={`relative min-w-0 rounded-xl ${inGroup === undefined ? "mb-2" : ""} ${at !== undefined ? "animate-drawer-item" : ""} ${groups.ui.look(key)}`}
+        style={at !== undefined ? { animationDelay: `${Math.min(at, 12) * 35}ms` } : undefined}
+      >
         <DropLine at={groups.ui.lineAt(key)} across />
         {tile(r)}
       </div>
     );
   };
+  // An open group's drawer comes out under the whole row its card stands in, not right after the card: the
+  // tiles after it keep their places, and opening or closing only moves what's below (right after the card,
+  // they were pushed into the next row and jumped back up as it closed: the user felt the jolt, 2026-11-27).
+  const nodes: ReactNode[] = [];
+  let col = 0;
+  let waiting: ReactNode[] = [];
+  const endRow = (): void => {
+    nodes.push(...waiting);
+    waiting = [];
+    col = 0;
+  };
+  for (const e of entries) {
+    if ("entry" in e) nodes.push(cell(e.entry));
+    else {
+      const { group, members } = e;
+      const isOpen = groups.forceOpen || groups.ui.isOpen(group.id);
+      nodes.push(
+        <div key={`group:${group.id}`} className="min-w-0 mb-2">
+          <GroupCard
+            group={group}
+            covers={members.map(groups.cover)}
+            line={groups.line(members.length)}
+            open={isOpen}
+            ui={groups.ui}
+            songs={() => groups.songs(group)}
+            round={groups.round}
+          />
+        </div>
+      );
+      waiting.push(<TilesDrawer key={`drawer:${group.id}`} group={group} members={members} open={isOpen} groups={groups} cell={cell} />);
+    }
+    col++;
+    if (columns > 0 && col >= columns) endRow();
+  }
+  endRow();
+  // The room under each row is the tiles' own margin, not the grid's gap: a drawer shrunk to nothing then
+  // takes no room at all, and taking it away moves nothing (a gap stayed until it was gone, a last jolt).
   return (
-    <div className="grid gap-y-2 -mx-2" style={RASTER}>
-      {entries.map((e) => {
-        if ("entry" in e) return cell(e.entry);
-        const { group, members } = e;
-        const isOpen = groups.forceOpen || groups.ui.isOpen(group.id);
-        return (
-          <Fragment key={`group:${group.id}`}>
-            <GroupCard
-              group={group}
-              covers={members.map(groups.cover)}
-              line={groups.line(members.length)}
-              open={isOpen}
-              ui={groups.ui}
-              songs={() => groups.songs(group)}
-              round={groups.round}
-            />
-            {isOpen && (
-              <div className="col-span-full px-2">
-                <div className="grid gap-y-2 rounded-2xl bg-ink-hi/[0.035] py-1" style={RASTER}>
-                  {members.map((m) => cell(m, group.id))}
-                </div>
-              </div>
-            )}
-          </Fragment>
-        );
-      })}
+    <div ref={grid} className="grid -mx-2" style={RASTER}>
+      {nodes}
+    </div>
+  );
+}
+
+/**
+ * An open group's drawer among the tiles: it slides out when opened and back in when closed, and while
+ * something is dragged that isn't in it yet, a free place waits at its end.
+ */
+function TilesDrawer<T>({ group, members, open, groups, cell }: { group: Group; members: T[]; open: boolean; groups: TabGroups<T>; cell: (r: T, inGroup?: string, at?: number) => ReactNode }) {
+  const { shown, closing } = useDrawerLinger(open);
+  // Its room grows from nothing as it opens and shrinks back as it closes, so what comes after it moves
+  // along instead of jumping (a grid row from 0fr to 1fr: the height it needs, however tall).
+  const [grown, setGrown] = useState(false);
+  useEffect(() => {
+    if (!shown) {
+      setGrown(false);
+      return undefined;
+    }
+    const frame = requestAnimationFrame(() => setGrown(true));
+    return () => cancelAnimationFrame(frame);
+  }, [shown]);
+  if (!shown) return null;
+  return (
+    <div
+      className="col-span-full grid"
+      style={{ gridTemplateRows: grown && !closing ? "1fr" : "0fr", transition: "grid-template-rows 260ms cubic-bezier(0.22, 1, 0.36, 1)" }}
+    >
+      {/* No padding on the part that's cut off: padding kept the shrunk drawer a few pixels tall. */}
+      <div className="min-h-0 overflow-hidden">
+        <div className="px-2 pt-3 pb-3">
+          <GroupDrawer group={group} ui={groups.ui} line={groups.line(members.length)} songs={() => groups.songs(group)} round={groups.round} covers={members.map(groups.cover)} closing={closing}>
+            <div className="grid gap-y-2" style={RASTER}>
+              {members.map((m, i) => cell(m, group.id, i))}
+              {!closing && groups.ui.canTake(group) && <DrawerSlot active={groups.ui.bandLook(group) !== ""} />}
+            </div>
+          </GroupDrawer>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The tiles sorted A–Z, as the release timeline runs but downwards (the user's wish, 2026-11-23): a
+ * line on the left with a dot for each letter, the letter large and upright over the first row of
+ * what files under it, its lower part behind the covers. A group stands under its first one's letter.
+ */
+function LetterTimeline<T>({
+  entries,
+  tile,
+  groups,
+  letterOf,
+  placeOf,
+  unit,
+}: {
+  entries: Arranged<T>[];
+  tile: (row: T) => ReactNode;
+  groups: TabGroups<T>;
+  letterOf: (row: T) => string;
+  /** a row's place in the sorted list: a group stands where its first one in that list would */
+  placeOf: (row: T) => number;
+  unit: (n: number) => string;
+}) {
+  const sections = useMemo(() => {
+    const out: { letter: string; entries: Arranged<T>[]; count: number }[] = [];
+    for (const e of entries) {
+      const first = "entry" in e ? e.entry : e.members.reduce((a, b) => (placeOf(b) < placeOf(a) ? b : a), e.members[0]);
+      const letter = first !== undefined ? letterOf(first) : "#";
+      const count = "entry" in e ? 1 : e.members.length;
+      const last = out.at(-1);
+      if (last && last.letter === letter) {
+        last.entries.push(e);
+        last.count += count;
+      } else out.push({ letter, entries: [e], count });
+    }
+    return out;
+  }, [entries, letterOf, placeOf]);
+  return (
+    <div className="relative">
+      <span aria-hidden className="absolute left-[15px] top-12 bottom-6 w-[2px] rounded-full bg-gradient-to-b from-ink-hi/[0.04] via-ink-hi/[0.22] to-ink-hi/[0.04]" />
+      {sections.map((s) => (
+        <section key={s.letter} data-az={s.letter} className="relative pl-12 pb-5">
+          <h2 className="sr-only">{s.letter}</h2>
+          <span aria-hidden className="absolute left-[9px] top-[52px] z-[2] w-3.5 h-3.5 rounded-full border-[3px] border-surface bg-accent" />
+          <div aria-hidden className="flex items-end gap-4 h-[104px] -mb-11 select-none pointer-events-none">
+            <span
+              // The gradient paints only inside the letter's own box: room around it, or a wide letter
+              // (W, M) lost its right edge (the user saw it, 2026-11-27). The margins take the room back.
+              className="inline-block font-display font-black leading-[0.8] text-transparent bg-clip-text bg-gradient-to-b from-ink-hi/[0.34] via-ink-hi/[0.14] to-ink-hi/[0.03] pl-[0.06em] pr-[0.22em] pt-[0.04em] pb-[0.1em] -ml-[0.06em] -mr-[0.22em]"
+              // Upright since 2026-11-27 (the user's wish): slanted it read as a sticker.
+              style={{ fontSize: 150 }}
+            >
+              {s.letter}
+            </span>
+            <span className="pb-[52px] text-[12px] font-semibold text-ink-dim whitespace-nowrap">{unit(s.count)}</span>
+          </div>
+          <div className="relative z-[1]">
+            <Tiles entries={s.entries} tile={tile} groups={groups} />
+          </div>
+        </section>
+      ))}
     </div>
   );
 }
@@ -446,7 +580,34 @@ export function ExploreView() {
     if (tab === "artists") return azFirsts(shownArtists.filter((r) => !folded.has(artistKeyOf(r))), artistKeyOf, (r) => r.artist.name);
     return azFirsts(shownGenres.filter((r) => !folded.has(genreKeyOf(r))), genreKeyOf, (r) => r.genre.name);
   })();
-  const railLetters = az && shown >= 20 ? new Set(az.values()) : null;
+  // Tiles sorted A–Z stand under their letters, on a timeline that runs down.
+  const byLetter = layout === "grid" && az !== null;
+  // There the rail offers the timeline's letters: a folded group stands under its earliest one's letter,
+  // which the first rows (az) leave out while the group is folded.
+  const sectionLetters = (() => {
+    if (!byLetter) return null;
+    const out = new Set<string>();
+    const add = <R,>(rows: R[], keyOf: (r: R) => string, letterOf: (r: R) => string): void => {
+      const place = new Map(rows.map((r, i) => [keyOf(r), i]));
+      const at = (r: R): number => place.get(keyOf(r)) ?? Number.MAX_SAFE_INTEGER;
+      for (const e of arrangeGroups(ui.groups, rows, keyOf)) {
+        const first = "entry" in e ? e.entry : e.members.reduce((a, b) => (at(b) < at(a) ? b : a), e.members[0]);
+        if (first !== undefined) out.add(letterOf(first));
+      }
+    };
+    if (tab === "albums") add(shownAlbums, albumKeyOf, (r) => azLetter(sort.by === "artist" ? r.album.artist : r.album.title));
+    else if (tab === "artists") add(shownArtists, artistKeyOf, (r) => azLetter(r.artist.name));
+    else add(shownGenres, genreKeyOf, (r) => azLetter(r.genre.name));
+    return out;
+  })();
+  const railLetters = az && shown >= 20 ? sectionLetters ?? new Set(az.values()) : null;
+  const unit = (n: number): string => (tab === "albums" ? plural(n, T("album"), T("albums")) : tab === "artists" ? plural(n, T("artist"), T("artists")) : plural(n, T("genre"), T("genres")));
+  const tiles = <R,>(rows: R[], keyOf: (row: R) => string, groups: TabGroups<R>, tile: (row: R) => ReactNode, letterOf: (row: R) => string): ReactNode => {
+    const entries = arrangeGroups(ui.groups, rows, keyOf);
+    if (!byLetter) return <Tiles az={az} entries={entries} groups={groups} tile={tile} />;
+    const place = new Map(rows.map((r, i) => [keyOf(r), i]));
+    return <LetterTimeline entries={entries} tile={tile} groups={groups} letterOf={letterOf} placeOf={(r) => place.get(keyOf(r)) ?? Number.MAX_SAFE_INTEGER} unit={unit} />;
+  };
 
   return (
     <div className="space-y-6">
@@ -524,18 +685,17 @@ export function ExploreView() {
           <div className="flex-1 min-w-0">
             {layout === "grid" ? (
               tab === "albums" ? (
-                <Tiles az={az} entries={arrangeGroups(ui.groups, shownAlbums, albumKeyOf)} groups={albumGroups} tile={(r) => <AlbumTile fluid album={r.album} />} />
+                tiles(shownAlbums, albumKeyOf, albumGroups, (r) => <AlbumTile fluid album={r.album} />, (r) => azLetter(sort.by === "artist" ? r.album.artist : r.album.title))
               ) : tab === "artists" ? (
-                <Tiles
-                  az={az}
-                  entries={arrangeGroups(ui.groups, shownArtists, artistKeyOf)}
-                  groups={artistGroups}
-                  tile={(r) => (
-                    <ArtistTile fluid name={r.artist.name} route={r.artist.route} subtitle={plural(r.artist.trackCount, T("song"), T("songs"))} fallbackThumb={r.artist.thumb} />
-                  )}
-                />
+                tiles(
+                  shownArtists,
+                  artistKeyOf,
+                  artistGroups,
+                  (r) => <ArtistTile fluid name={r.artist.name} route={r.artist.route} subtitle={plural(r.artist.trackCount, T("song"), T("songs"))} fallbackThumb={r.artist.thumb} />,
+                  (r) => azLetter(r.artist.name)
+                )
               ) : (
-                <Tiles az={az} entries={arrangeGroups(ui.groups, shownGenres, genreKeyOf)} groups={genreGroups} tile={(r) => <GenreTile fluid genre={r.genre} />} />
+                tiles(shownGenres, genreKeyOf, genreGroups, (r) => <GenreTile fluid genre={r.genre} />, (r) => azLetter(r.genre.name))
               )
             ) : tab === "albums" ? (
               <Table

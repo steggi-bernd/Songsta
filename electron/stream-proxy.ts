@@ -221,11 +221,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       serveLocalFile(localId, range, res, req);
       return;
     }
-    if (jellyfinId) {
-      await pipeUpstream(await fetchJellyfinStream(jellyfinId, range), `jf:${jellyfinId}`, req, res);
-      return;
-    }
-    await pipeUpstream(await fetchSubsonicStream(subsonicId as string, range), `ss:${subsonicId}`, req, res);
+    const scope = url.searchParams.get("analysis") || undefined;
+    const ctrl = new AbortController();
+    res.once("close", () => ctrl.abort());
+    const upstream = jellyfinId
+      ? await fetchJellyfinStream(jellyfinId, range, scope, ctrl.signal)
+      : await fetchSubsonicStream(subsonicId as string, range, scope, ctrl.signal);
+    await pipeUpstream(upstream, jellyfinId ? `jf:${jellyfinId}` : `ss:${subsonicId}`, req, res);
   } catch (err) {
     console.warn("[bytune] proxy error:", err instanceof Error ? err.message : err);
     try {
@@ -269,7 +271,12 @@ async function pipeUpstream(
     const { done, value } = await reader.read();
     if (done) break;
     if (value && value.length > 0 && !res.write(value)) {
-      await new Promise<void>((resolve) => res.once("drain", () => resolve()));
+      if (res.destroyed) break;
+      await new Promise<void>((resolve) => {
+        const resume = () => { res.off("close", resume); res.off("drain", resume); resolve(); };
+        res.once("drain", resume);
+        res.once("close", resume);
+      });
     }
   }
   res.end();

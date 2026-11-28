@@ -30,6 +30,7 @@ import * as path from "path";
 import * as persist from "./persist";
 import { dropPendingListens, flushListensSync, noteListen } from "./listens";
 import type { Track } from "../src/types";
+import { comebacksOf, newFacesOf, type Comeback, type NewFace } from "../src/lib/replayStories";
 
 export interface TrackEntry {
   title: string;
@@ -78,6 +79,16 @@ export interface ReplaySummary {
   days: { date: string; ms: number }[];
   period: ReplayPeriod;
   months: string[];
+  /** songs back after a long pause (src/lib/replayStories.ts), the longest listened first */
+  comebacks: Comeback[];
+  /** artists heard for the first time in the period */
+  newFaces: NewFace[];
+}
+
+/** Where a month key ("2026-11") starts, local time. */
+function monthStart(key: string): number {
+  const [y, m] = key.split("-").map(Number);
+  return new Date(y, (m || 1) - 1, 1).getTime();
 }
 
 const PLAY_FLOOR_MS = 30_000;
@@ -470,6 +481,24 @@ export function summary(period: ReplayPeriod): ReplaySummary {
   const heardBefore = (id: string): boolean => earlier.some((b) => !!b.tracks[id]);
   const fresh = period === "all" ? [] : [...tracks.values()].filter((t) => !heardBefore(t.id));
   const all = [...tracks.values()];
+  // Stories that need what came before the period: kept history must reach back past the pause.
+  const kept = [...open.keys()].sort();
+  const keptSince = kept.length ? monthStart(kept[0]) : undefined;
+  const periodStart = months.length ? monthStart(months[0]) : Date.now();
+  const lastBefore = (id: string): number | undefined => {
+    let last: number | undefined;
+    for (const b of earlier) {
+      const t = b.tracks[id];
+      if (t && (last === undefined || t.lastAt > last)) last = t.lastAt;
+    }
+    return last;
+  };
+  const artistsBefore = new Set(earlier.flatMap((b) => Object.keys(b.artists)));
+  const comebacks = period === "all" ? [] : comebacksOf(all, lastBefore, periodStart, keptSince);
+  const newFaces =
+    period === "all"
+      ? []
+      : newFacesOf([...artists.entries()].map(([key, a]) => ({ key, name: a.name, thumb: a.thumb, ms: a.ms })), (key) => artistsBefore.has(key), periodStart, keptSince);
   return {
     totalMs,
     plays,
@@ -485,6 +514,8 @@ export function summary(period: ReplayPeriod): ReplaySummary {
     days: [...days.entries()].sort((x, y) => x[0].localeCompare(y[0])).map(([date, ms]) => ({ date, ms })),
     period,
     months,
+    comebacks,
+    newFaces,
   };
 }
 

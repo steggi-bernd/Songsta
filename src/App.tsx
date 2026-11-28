@@ -16,6 +16,8 @@ import { watchDiscordPresence } from "./lib/discordPresence";
 import { watchHomeSync } from "./lib/homeSync";
 import { watchMutedSongs } from "./lib/mutedSongs";
 import { watchNewVersion } from "./lib/newVersionWatch";
+import { watchAppIcon } from "./lib/appIcon";
+import { watchRelink } from "./lib/relinkSongs";
 import { watchDevicesLeaving } from "./lib/deviceSwitchOff";
 import { watchKeptLists } from "./lib/keptListsWatch";
 import { watchPlayAhead } from "./lib/playAhead";
@@ -66,6 +68,7 @@ import { GenreView } from "./views/GenreView";
 import { PlaylistView } from "./views/PlaylistView";
 import { ReplayView } from "./views/ReplayView";
 import { HeardView } from "./views/HeardView";
+import { SongDnaView } from "./views/SongDnaView";
 import { SoundsLikeView } from "./views/SoundsLikeView";
 import { SetupPages } from "./components/SetupPages";
 import { SettingsView } from "./views/SettingsView";
@@ -318,6 +321,8 @@ function CurrentView(): ReactNode {
       return <ReplayView />;
     case "heard":
       return <HeardView />;
+    case "songdna":
+      return <SongDnaView key={view.param} id={view.param} />;
     case "soundslike":
       return <SoundsLikeView key={view.param ?? "now"} id={view.param} />;
     case "spotify":
@@ -329,7 +334,10 @@ function CurrentView(): ReactNode {
   }
 }
 
+import { watchAutoPassages } from "./lib/autoPassages";
+
 export default function App() {
+  useEffect(watchAutoPassages, []);
   const viewName = useUI((s) => s.view.name);
   const viewReloadNonce = useUI((s) => s.viewReloadNonce);
   const pendingScroll = useUI((s) => s.pendingScroll);
@@ -375,6 +383,8 @@ export default function App() {
   useEffect(() => watchMutedSongs(), []);
   useEffect(() => watchArchiveDrops(), []);
   useEffect(() => watchNewVersion(), []);
+  useEffect(() => watchAppIcon(), []);
+  useEffect(() => watchRelink(), []);
   useEffect(() => watchDevicesLeaving(), []);
   useEffect(() => watchKeptLists(), []);
   useEffect(() => watchPlayAhead(), []);

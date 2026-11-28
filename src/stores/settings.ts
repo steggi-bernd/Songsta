@@ -133,6 +133,8 @@ interface SettingsState {
   corners: Corners;
   /** the shell's one colour: what plays, what's on, likes and the main buttons */
   accent: Accent;
+  /** the app's own icon (window, taskbar, shortcuts): as it comes, or the logo or the tile behind it in the accent */
+  appIcon: AppIconLook;
   /** full-screen Now Playing: rays dancing round the cover in the song's tempo, or the classic cover beside the lyrics */
   nowPlayingLook: "visualizer" | "classic";
   /** Home holds what the Your Library page had (2026-11-21); off: the earlier Home and the Your Library page */
@@ -212,6 +214,7 @@ interface SettingsState {
   setRightRailWidth(px: number): void;
   setCorners(v: Corners): void;
   setAccent(v: Accent): void;
+  setAppIcon(v: AppIconLook): void;
   setNowPlayingLook(v: "visualizer" | "classic"): void;
   setHomeWithLibrary(v: boolean): void;
   setLibraryField(v: boolean): void;
@@ -219,6 +222,7 @@ interface SettingsState {
 
 export type Corners = "round" | "soft" | "square";
 export type Accent = "violet" | "blue" | "teal" | "green" | "amber" | "coral" | "pink" | "white";
+export type AppIconLook = "standard" | "logo" | "tile";
 
 export const useSettings = create<SettingsState>()(
   persist(
@@ -293,6 +297,7 @@ export const useSettings = create<SettingsState>()(
       rightRailWidth: 328,
       corners: "soft",
       accent: "violet",
+      appIcon: "standard",
       nowPlayingLook: "visualizer",
       homeWithLibrary: true,
       libraryField: true,
@@ -378,6 +383,7 @@ export const useSettings = create<SettingsState>()(
       setRightRailWidth: (px) => set({ rightRailWidth: Math.round(px) }),
       setCorners: (corners) => set({ corners }),
       setAccent: (accent) => set({ accent }),
+      setAppIcon: (appIcon) => set({ appIcon }),
       setNowPlayingLook: (nowPlayingLook) => set({ nowPlayingLook }),
       setHomeWithLibrary: (homeWithLibrary) => set({ homeWithLibrary }),
       setLibraryField: (libraryField) => set({ libraryField }),

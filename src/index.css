@@ -2,6 +2,17 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Windows' native select popup may use a light surface even in the dark app.
+   Give the popup entries their own opaque surface and foreground together. */
+.language-select {
+  color-scheme: dark;
+}
+.language-select option,
+.language-select optgroup {
+  background-color: #1c1c1e;
+  color: #ffffff;
+}
+
 /* ============================================================
    ByTune — global styles & design-system utilities
    Apple-Music visual language, desktop-scale.
@@ -1011,6 +1022,96 @@ html.noglass .chrome-glass {
   animation: none;
 }
 
+/* Home's greeting, and the refresh's lines in its place (LibraryFront.tsx, GreetingTicker): the next one
+   pushes the last up and out, as on the phone. */
+@keyframes ticker-in {
+  from {
+    opacity: 0;
+    transform: translateY(80%);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes ticker-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-80%);
+  }
+}
+.animate-ticker-in {
+  animation: ticker-in 340ms cubic-bezier(0.33, 1, 0.68, 1) both;
+}
+.animate-ticker-out {
+  animation: ticker-out 340ms cubic-bezier(0.33, 1, 0.68, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-ticker-in,
+  .animate-ticker-out {
+    animation-duration: 1ms;
+  }
+}
+
+/* An open group's drawer (ExploreGroups.tsx, GroupDrawer): it slides out under its folder, and its
+   tiles rise into it one after the other (each tile's delay set where it's drawn). */
+@keyframes drawer-out {
+  from {
+    opacity: 0;
+    transform: translateY(-14px) scaleY(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes drawer-item {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-drawer-out {
+  animation: drawer-out 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.animate-drawer-item {
+  animation: drawer-item 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+/* Closed, it slides back in the way it came (useDrawerLinger keeps it that long). */
+@keyframes drawer-in {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-14px) scaleY(0.94);
+  }
+}
+.animate-drawer-in {
+  animation: drawer-in 220ms cubic-bezier(0.55, 0, 0.75, 0.2) both;
+}
+html.reduce-motion .animate-drawer-out,
+html.reduce-motion .animate-drawer-in,
+html.reduce-motion .animate-drawer-item {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-drawer-out,
+  .animate-drawer-in,
+  .animate-drawer-item {
+    animation: none;
+  }
+}
+
 /* ---------- fullscreen (NowPlaying) cinematic transition ----------
    One continuous move, staged by delay — artwork/background first, then
    transport, metadata chrome, secondary rows. Transform + opacity only;
@@ -1334,4 +1435,17 @@ html.platform-mac body {
   .camelot-dash {
     animation: none;
   }
+}
+
+/* Song DNA's cards size from their own width (a half-screen window with both panels, German words): the
+   kinship word stands under the name until there's room beside it, the little ladder only when wide. */
+.dna-card { container-type: inline-size; }
+.dna-tag-inline, .dna-mini { display: none; }
+.dna-tag-below { display: inline-block; }
+@container (min-width: 600px) {
+  .dna-tag-inline { display: inline-block; }
+  .dna-tag-below { display: none; }
+}
+@container (min-width: 880px) {
+  .dna-mini { display: block; }
 }

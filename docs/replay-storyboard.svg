@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="840" viewBox="0 0 1440 840" role="img" aria-labelledby="title desc">
+  <title id="title">Songsta Replay — Vorschlag für variable Geschichten</title>
+  <desc id="desc">Vier Konzeptkarten: Überblick, Favorit, Wiederentdeckung und Genres. Alle Zahlen und Titel sind erfundene Beispieldaten. Diese Erweiterungen sind noch nicht umgesetzt.</desc>
+  <defs>
+    <style>
+      text{font-family:'Segoe UI',Arial,sans-serif} .label{font-size:11px;font-weight:700;letter-spacing:2px} .head{font-size:37px;font-weight:900;letter-spacing:-1.8px} .body{font-size:15px} .small{font-size:12px} .button{font-size:13px;font-weight:700}
+    </style>
+    <linearGradient id="cover" x2="1" y2="1"><stop stop-color="#fca5a5"/><stop offset="1" stop-color="#7c3aed"/></linearGradient>
+    <linearGradient id="cover2" x2="1" y2="1"><stop stop-color="#fde68a"/><stop offset="1" stop-color="#ea580c"/></linearGradient>
+  </defs>
+  <rect width="1440" height="840" fill="#101013"/>
+  <text x="48" y="57" fill="#fff" font-size="30" font-weight="800">Replay, das zu deinem Hören passt.</text>
+  <text x="48" y="88" fill="#a1a1aa" font-size="15">Konzept · erfundene Beispieldaten · neue Szenarien noch nicht umgesetzt</text>
+
+  <g transform="translate(48 125)">
+    <rect width="312" height="614" rx="28" fill="#a78bfa"/>
+    <g fill="#251542" opacity=".25"><rect x="20" y="18" width="63" height="3" rx="2"/><rect x="89" y="18" width="63" height="3" rx="2"/><rect x="158" y="18" width="63" height="3" rx="2"/><rect x="227" y="18" width="63" height="3" rx="2"/></g>
+    <rect x="20" y="18" width="63" height="3" rx="2" fill="#251542"/>
+    <g fill="#251542">
+      <text class="label" x="24" y="62">SONGSTA REPLAY</text>
+      <text class="body" x="24" y="95">November 2026 · bis heute</text>
+      <text class="head" style="font-size:32px" x="24" y="149">Deine Musik.</text><text class="head" style="font-size:32px" x="24" y="190">Deine Geschichte.</text>
+      <g transform="translate(25 260) rotate(-9 70 70)"><rect width="138" height="138" rx="10" fill="url(#cover2)"/><circle cx="69" cy="69" r="45" fill="#9a3412" opacity=".55"/><circle cx="69" cy="69" r="12" fill="#fde68a"/></g>
+      <g transform="translate(140 243) rotate(8 70 70)"><rect width="138" height="138" rx="10" fill="url(#cover)"/><path d="M0 100 50 30 138 130V138H0Z" fill="#2e1065" opacity=".65"/><circle cx="100" cy="38" r="18" fill="#fecdd3"/></g>
+      <text x="24" y="494" font-size="39" font-weight="900">1.240</text><text x="174" y="494" font-size="39" font-weight="900">84</text>
+      <text class="label" x="24" y="518">MINUTEN</text><text class="label" x="174" y="518">SONGS</text>
+      <text class="small" x="24" y="573">Die Geschichte beginnt mit deinen Songs.</text>
+    </g>
+  </g>
+
+  <g transform="translate(392 125)">
+    <rect width="312" height="614" rx="28" fill="#fb7185"/>
+    <g fill="#451424" opacity=".25"><rect x="20" y="18" width="63" height="3" rx="2"/><rect x="89" y="18" width="63" height="3" rx="2"/><rect x="158" y="18" width="63" height="3" rx="2"/><rect x="227" y="18" width="63" height="3" rx="2"/></g>
+    <rect x="89" y="18" width="63" height="3" rx="2" fill="#451424"/>
+    <g fill="#451424">
+      <text class="label" x="24" y="62">DEIN FAVORIT</text>
+      <text class="head" x="24" y="116">Der lief</text><text class="head" x="24" y="157">öfter.</text>
+      <rect x="61" y="192" width="190" height="190" rx="12" fill="url(#cover)"/>
+      <path d="m61 330 70-95 120 140v7H61Z" fill="#2e1065" opacity=".65"/><circle cx="200" cy="245" r="26" fill="#fecdd3"/>
+      <text x="24" y="429" font-size="26" font-weight="800">Song A</text>
+      <text class="body" x="24" y="457">12 Wiedergaben · Platz 1</text>
+      <rect x="24" y="490" width="264" height="49" rx="25" fill="#451424"/>
+      <text class="button" x="156" y="521" text-anchor="middle" fill="#fff">Noch einmal hören</text>
+      <text class="small" x="24" y="573">Ein konkreter Song statt eines Hörtyps.</text>
+    </g>
+  </g>
+
+  <g transform="translate(736 125)">
+    <rect width="312" height="614" rx="28" fill="#7dd3fc"/>
+    <g fill="#082f49" opacity=".25"><rect x="20" y="18" width="63" height="3" rx="2"/><rect x="89" y="18" width="63" height="3" rx="2"/><rect x="158" y="18" width="63" height="3" rx="2"/><rect x="227" y="18" width="63" height="3" rx="2"/></g>
+    <rect x="158" y="18" width="63" height="3" rx="2" fill="#082f49"/>
+    <g fill="#082f49">
+      <text class="label" x="24" y="62">WIEDER DABEI</text>
+      <text class="head" x="24" y="116">Lange nicht</text><text class="head" x="24" y="157">gehört.</text>
+      <rect x="24" y="202" width="82" height="82" rx="10" fill="url(#cover2)"/>
+      <text x="123" y="235" font-size="24" font-weight="800">Song B</text><text class="body" x="123" y="260">Zurück im Replay</text>
+      <path d="M37 341H275" stroke="#082f49" stroke-width="2" opacity=".35"/>
+      <circle cx="37" cy="341" r="7"/><circle cx="275" cy="341" r="7"/>
+      <text class="small" x="24" y="374">damals</text><text class="small" x="247" y="374">jetzt</text>
+      <text x="156" y="328" text-anchor="middle" font-size="16" font-weight="800">104 Tage Abstand</text>
+      <text class="body" x="24" y="425">Nach einer Pause wieder</text><text class="body" x="24" y="448">in deinem Hörverlauf.</text>
+      <rect x="24" y="490" width="264" height="49" rx="25" fill="#082f49"/>
+      <text class="button" x="156" y="521" text-anchor="middle" fill="#fff">Wiederentdeckungen abspielen</text>
+      <text class="small" x="24" y="573">Nur bei belegtem, lückenlosem Vorverlauf.</text>
+    </g>
+  </g>
+
+  <g transform="translate(1080 125)">
+    <rect width="312" height="614" rx="28" fill="#ede9fe"/>
+    <g fill="#312e81" opacity=".25"><rect x="20" y="18" width="63" height="3" rx="2"/><rect x="89" y="18" width="63" height="3" rx="2"/><rect x="158" y="18" width="63" height="3" rx="2"/><rect x="227" y="18" width="63" height="3" rx="2"/></g>
+    <rect x="227" y="18" width="63" height="3" rx="2" fill="#312e81"/>
+    <g fill="#1e1b4b">
+      <text class="label" x="24" y="62">DEINE GENRES</text>
+      <text class="head" x="24" y="116">Jazz trifft</text><text class="head" x="24" y="157">Hip-Hop.</text>
+      <rect x="24" y="208" width="264" height="29" rx="9" fill="#d4d4d8"/>
+      <path d="M33 208h83v29H33q-9 0-9-9v-11q0-9 9-9" fill="#7c3aed"/><rect x="116" y="208" width="66" height="29" fill="#38bdf8"/><rect x="182" y="208" width="40" height="29" fill="#f59e0b"/>
+      <text class="body" x="24" y="279">Jazz</text><text class="body" x="288" y="279" text-anchor="end">35 %</text>
+      <text class="body" x="24" y="313">Hip-Hop</text><text class="body" x="288" y="313" text-anchor="end">25 %</text>
+      <text class="body" x="24" y="347">Weitere Genres</text><text class="body" x="288" y="347" text-anchor="end">15 %</text>
+      <text class="body" x="24" y="381">Noch nicht zugeordnet</text><text class="body" x="288" y="381" text-anchor="end">25 %</text>
+      <text class="small" x="24" y="431">75 % deiner Hörzeit sind zugeordnet.</text>
+      <text class="small" x="24" y="451">Anteile beziehen sich auf die gesamte Hörzeit.</text>
+      <rect x="24" y="490" width="264" height="49" rx="25" fill="#1e1b4b"/>
+      <text class="button" x="156" y="521" text-anchor="middle" fill="#fff">Mehr aus deiner Bibliothek</text>
+      <text class="small" x="24" y="573">Verwandte Genres helfen beim Entdecken.</text>
+    </g>
+  </g>
+  <text x="48" y="786" fill="#e4e4e7" font-size="16" font-weight="700">Gleicher Zeitraum, stabile Texte. Andere Hörmuster, andere Karten.</text>
+  <text x="48" y="814" fill="#a1a1aa" font-size="14">6–9 ausgewählte Karten · vollständige Übersetzungen · keine erfundene Persönlichkeit · nur Musik aus deiner Bibliothek</text>
+</svg>

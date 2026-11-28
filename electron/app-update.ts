@@ -11,7 +11,8 @@ import type { AppUpdater } from "electron-updater";
 import { isNewerVersion, latestVersion, NO_UPDATE, RELEASE_PAGE, type UpdateState } from "../src/lib/newVersion";
 import { passes } from "./net-gate";
 
-const canInstall = !!app.isPackaged && process.platform === "win32";
+const preview = app.name === "Songsta-Genre-Test";
+const canInstall = !!app.isPackaged && process.platform === "win32" && !preview;
 
 /**
  * The updater asks GitHub through a session of its own, past the gate every other request passes
@@ -61,6 +62,7 @@ export function updateState(): UpdateState {
 
 /** The newest version there is. A release without its update files (yet) still has a number on GitHub. */
 export async function latestKnown(): Promise<string | null> {
+  if (preview) return null;
   if (canInstall) {
     if (!mayAskGitHub()) return null;
     try {

@@ -13,6 +13,7 @@ import { TrackList } from "../components/TrackList";
 import { Artwork, EmptyState, Pills, ShelfScroller } from "../components/primitives";
 import { useLibraryIndex } from "../lib/catalogIndex";
 import { fmtTime } from "../lib/format";
+import { countText } from "../lib/counts";
 import { matchesQuery } from "../lib/libraryTracks";
 import { scopeLibrary, type SearchScope } from "../lib/searchScope";
 import { songKey, useCatalog } from "../stores/catalog";
@@ -163,7 +164,7 @@ export function LibrarySearchView() {
 
 /** "12 songs in your library · 3 by their lyrics" — only what was found. */
 function resultsLine(songs: number, byLyrics: number): string {
-  const plural = (n: number): string => T("{n} song{s}", { n, s: n === 1 ? "" : "s" });
+  const plural = (n: number): string => countText(n, "song");
   const found = songs > MAX_RESULTS ? T("{MAX_RESULTS} of {count}", { MAX_RESULTS, count: plural(songs) }) : plural(songs);
   if (!byLyrics) return T("{found} in your library", { found });
   if (!songs) return T("{count} by their lyrics", { count: plural(byLyrics) });

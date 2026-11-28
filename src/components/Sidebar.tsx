@@ -8,7 +8,8 @@
  * field; the library sources — Local Music, Jellyfin, Navidrome — beside the
  * settings gear).
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { CoverStack } from "./ExploreGroups";
 import { ArrowUpDown, Check, ChevronDown, ChevronRight, Disc3, Folder, Library, FolderMinus, FolderPlus, Heart, ListEnd, ListMusic, ListPlus, Music2, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Play, Plus, Shuffle, Sparkles, Ungroup, User, Trash2 } from "lucide-react";
 import { newestFirst, useLibraryIndex, type LibAlbum } from "../lib/catalogIndex";
 import { arrangeGroups, groupOf, newGroupId, newGroupName, withGroupNamed, withItemIn, withItemOut, withNewGroup, withoutGroup, type Group, type GroupPlace } from "../lib/libraryGroups";
@@ -32,7 +33,7 @@ import { LikedCover } from "./LikedCover";
 import { upgradeArtwork } from "../lib/artwork";
 import { CreateMenu } from "./CreateMenu";
 import { playlistFolderItems, playlistHeaderItems } from "../lib/trackActions";
-import { beginPlaylistDrag, dragHasPlaylist, dragHasTrack, readPlaylist, readTrack } from "../lib/dnd";
+import { beginCollectionDrag, beginPlaylistDrag, dragHasPlaylist, dragHasTrack, readPlaylist, readTrack } from "../lib/dnd";
 import type { Track } from "../types";
 import { T } from "../lib/i18n";
 
@@ -58,20 +59,6 @@ const dragHasPin = (e: React.DragEvent): boolean => e.dataTransfer.types.include
 const ITEM_MIME = "application/x-bytune-library-item";
 
 /** A group folded: its first covers in a small grid, the way Discord shows a folder of servers. */
-function GroupTile({ members, className }: { members: LibRow[]; className: string }) {
-  return (
-    <span className={`${className} grid grid-cols-2 grid-rows-2 gap-[3px] p-[5px] bg-accent/15`}>
-      {members.slice(0, 4).map((m) =>
-        m.thumb ? (
-          <img key={m.id} src={m.thumb} alt="" loading="lazy" decoding="async" className="w-full h-full max-w-none rounded-[3px] object-cover" />
-        ) : (
-          <span key={m.id} className="rounded-[3px] bg-ink-hi/[0.12]" />
-        )
-      )}
-    </span>
-  );
-}
-
 /** A small round button inside a row, which is a button itself: a span that acts as one. */
 function RowButton({ label, onPress, children }: { label: string; onPress: () => void; children: React.ReactNode }) {
   return (
@@ -562,6 +549,64 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
     return () => window.removeEventListener("dragend", clear);
   }, []);
 
+  /** The tray a drag hovers over the end of: let go, and it goes in that group. */
+  const [trayHover, setTrayHover] = useState<string | null>(null);
+  /**
+   * The rows, an open group's own in a tray sunk into the panel under it, as a drawer pulled out (the
+   * user's pick, "B · Schublade", 2026-11-27). While an album or a playlist from another place is
+   * dragged, the tray's end is a place to put it in.
+   */
+  const renderRows = (list: LibRow[], rowEl: (r: LibRow) => ReactNode): ReactNode[] => {
+    const out: ReactNode[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const first = list[i];
+      if (!first.inGroup) {
+        out.push(rowEl(first));
+        continue;
+      }
+      const id = first.inGroup;
+      const own: LibRow[] = [];
+      while (i < list.length && list[i].inGroup === id) own.push(list[i++]);
+      i--;
+      const group = groups.find((g) => g.id === id);
+      const slot = !!group && !collapsed && !!itemDrag && groupOf(groups, itemDrag)?.id !== id;
+      out.push(
+        <div
+          key={`tray-${id}`}
+          className={`animate-drawer-out space-y-0.5 rounded-xl ${collapsed ? "p-0.5" : "mx-1 mb-1 p-1"}`}
+          style={{ transformOrigin: "top center", background: "rgba(0,0,0,0.38)", boxShadow: "inset 0 9px 16px -7px rgba(0,0,0,0.8), inset 0 0 0 1px rgb(var(--accent) / 0.18)" }}
+        >
+          {own.map(rowEl)}
+          {slot && group && (
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = "move";
+                setTrayHover(id);
+              }}
+              onDragLeave={() => setTrayHover((cur) => (cur === id ? null : cur))}
+              onDrop={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const key = itemDrag;
+                setTrayHover(null);
+                setItemDrag(null);
+                if (key) putIn(group, key);
+              }}
+              className={`h-10 rounded-lg border-[1.5px] border-dashed grid place-items-center text-[12.5px] font-bold transition-colors ${
+                trayHover === id ? "border-accent bg-accent/15 text-accent" : "border-accent/45 text-accent/80"
+              }`}
+            >
+              {T("Into “{name}”", { name: group.name })}
+            </div>
+          )}
+        </div>
+      );
+    }
+    return out;
+  };
+
   /** A row's own name in the list: a group's rows are shown once, but the drop line needs to tell them apart. */
   const rowKey = (r: LibRow): string => `${r.kind}-${r.inGroup ?? ""}-${r.id}`;
 
@@ -1034,7 +1079,7 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
         {rows.length === 0 && !collapsed ? (
           <div className="px-3 py-8 text-center text-[13px] text-ink-hi/55">{T("Nothing here yet — play a track to fill your library.")}</div>
         ) : (
-          rows.map((r) => {
+          renderRows(rows, (r) => {
             const isCurrent =
               r.kind === "album"
                 ? current?.albumId === r.id
@@ -1045,16 +1090,20 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
             // A pinned row is dragged into its place among the pinned ones; an album or a playlist
             // onto another one, a group, or a place among a group's rows; a playlist onto a folder.
             const dragsItem = !!r.itemKey && !r.singleKey;
+            // Albums, playlists and Liked Songs also drag into the queue with all their songs (the user's wish, 2026-11-23).
+            const dragsSongs = r.kind === "album" || r.kind === "playlist";
             const line = pinDrop?.id === r.id ? pinDrop : memberDrop?.id === rowKey(r) ? memberDrop : null;
             return (
               <button
                 key={rowKey(r)}
                 onClick={() => onClickRow(r)}
-                draggable={pinnedRow || dragsItem}
+                draggable={pinnedRow || dragsItem || dragsSongs}
                 onDragStart={
-                  pinnedRow || dragsItem
+                  pinnedRow || dragsItem || dragsSongs
                     ? (e) => {
                         if (r.kind === "playlist" && dragsItem) beginPlaylistDrag(e, { id: r.id, title: r.title, thumb: r.thumb });
+                        const songs = r.kind === "album" ? r.release?.tracks : r.singleKey === "liked" ? liked : r.kind === "playlist" ? playlists.find((p) => p.id === r.id)?.tracks : undefined;
+                        if (songs?.length) beginCollectionDrag(e, { title: r.title, sub: r.kind === "album" ? T("Album") : T("Playlist"), thumb: r.thumb, tracks: songs }, !(r.kind === "playlist" && dragsItem));
                         if (pinnedRow) {
                           e.dataTransfer.setData(PIN_MIME, r.id);
                           setPinDrag(r.id);
@@ -1063,13 +1112,13 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
                           e.dataTransfer.setData(ITEM_MIME, r.itemKey!);
                           setItemDrag(r.itemKey!);
                         }
-                        // A playlist is also filed in a folder: a copy, as drops from the page are.
-                        e.dataTransfer.effectAllowed = r.kind === "playlist" ? "copyMove" : "move";
+                        // A playlist is also filed in a folder, and songs go into the queue: copies, as drops from the page are.
+                        e.dataTransfer.effectAllowed = r.kind === "playlist" || songs?.length ? "copyMove" : "move";
                       }
                     : undefined
                 }
                 onDragEnd={
-                  pinnedRow || dragsItem
+                  pinnedRow || dragsItem || dragsSongs
                     ? () => {
                         setPinDrag(null);
                         setPinDrop(null);
@@ -1096,8 +1145,8 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
                 className={`group relative w-full flex items-center gap-3 rounded-lg text-left hover:bg-ink-hi/[0.05] active:bg-ink-hi/[0.09] transition-[background-color,transform,opacity] duration-150 ${
                   pinDrag === r.id || (dragsItem && itemDrag === r.itemKey) ? "opacity-40" : ""
                 } ${
-                  collapsed ? "justify-center p-1.5" : (r.kind === "playlist" && r.folderId) || r.inGroup ? "p-2 pl-6" : "p-2"
-                } ${r.inGroup && !collapsed ? "bg-ink-hi/[0.025]" : ""} ${dropHover === r.id ? "ring-2 ring-inset ring-accent/60 bg-ink-hi/[0.08] scale-[1.02]" : ""} ${
+                  collapsed ? "justify-center p-1.5" : r.kind === "playlist" && r.folderId && !r.inGroup ? "p-2 pl-6" : "p-2"
+                } ${dropHover === r.id ? "ring-2 ring-inset ring-accent/60 bg-ink-hi/[0.08] scale-[1.02]" : ""} ${
                   pulse === r.id ? "animate-drop-pulse" : ""
                 } ${r.available === false ? "opacity-40" : ""}`}
               >
@@ -1114,7 +1163,7 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
                 {r.singleKey === "liked" ? (
                   <LikedCover className="w-12 h-12 rounded-md art-hairline shrink-0" />
                 ) : r.kind === "group" ? (
-                  <GroupTile members={r.members ?? []} className="w-12 h-12 rounded-lg art-hairline shrink-0" />
+                  <CoverStack covers={(r.members ?? []).map((m) => m.thumb ?? "")} className="w-12" />
                 ) : r.kind === "folder" ? (
                   <span className="w-12 h-12 rounded-md bg-ink-hi/[0.06] art-hairline shrink-0 grid place-items-center">
                     <Folder className="w-5 h-5 text-ink-hi/55" />

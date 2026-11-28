@@ -1,4 +1,5 @@
 import { T, textLocale } from "./i18n";
+import { legacyCount } from "./counts";
 /** Small formatting helpers shared across the UI. */
 
 /** "12 KB", "3.4 MB", "1.2 GB", written the interface's way. */
@@ -40,7 +41,7 @@ export function fmtMinutes(sec: number): string {
 }
 
 export function plural(n: number, one: string, many: string): string {
-  return n === 1 ? `1 ${one}` : `${n} ${many}`;
+  return legacyCount(n, one, many);
 }
 
 /** Spotify's header length line: "1 hr 4 min" / "38 min 12 sec". */

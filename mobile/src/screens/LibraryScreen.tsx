@@ -10,11 +10,12 @@
  */
 import { useNavigation } from "@react-navigation/native";
 import { ArrowDownAZ, ArrowUpDown, CalendarPlus, ChevronDown, ChevronRight, CircleArrowDown, FolderMinus, FolderOpen, FolderPlus, Heart, History, Pencil, Pin, PinOff, Play, Plus, Shuffle, Ungroup, User, type LucideIcon } from "lucide-react-native";
-import { useMemo, useState, type ReactNode } from "react";
-import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Animated, Easing, FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { GroupOrderSheet } from "../components/GroupOrderSheet";
+import { useHoldDrag, type Over } from "../components/HoldDrag";
 import { NameDialog } from "../components/PlaylistSheets";
 import { MenuSheet, type SheetRow } from "../components/Sheet";
 import { glideList, PullRow } from "../components/SwipeRow";
@@ -52,6 +53,9 @@ import { toast } from "../stores/popups";
 import { feel, useSettings } from "../stores/settings";
 import { colors, PAGE_END } from "../theme";
 import { T } from "../shared";
+
+/** Every row's height (styles.row): a held row finds the one under the finger by it. */
+const ROW_H = 68;
 
 type Filter = "playlists" | "albums" | "artists" | null;
 
@@ -96,6 +100,23 @@ const togglePin = (r: Row): void => {
   if (r.kind === "playlist") usePlaylists.getState().togglePin(r.key);
   else useSettings.getState().togglePin(pinKey(r));
 };
+
+/** The glow on the row a held one would go to: it comes up in a moment instead of switching on. */
+function TargetGlow() {
+  const shown = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(shown, { toValue: 1, duration: 170, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
+  }, [shown]);
+  const scale = shown.interpolate({ inputRange: [0, 1], outputRange: [0.97, 1] });
+  return (
+    <Animated.View pointerEvents="none" style={[styles.targetGlow, { opacity: shown, transform: [{ scale }] }]}>
+      <View style={styles.targetBar} />
+    </Animated.View>
+  );
+}
+
+/** A row's own name in the list: a group's rows show inside it as well. */
+const rowKeyOf = (r: Row): string => `${r.kind}:${"inGroup" in r && r.inGroup ? `${r.inGroup}:` : ""}${r.key}`;
 
 const nameOf = (r: Row): string | undefined =>
   r.kind === "playlist" || r.kind === "mix" ? r.title : r.kind === "album" ? r.album.title : r.kind === "group" ? r.group.name : r.kind === "artist" ? r.name : undefined;
@@ -292,6 +313,65 @@ export function LibraryScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, members, artists, mixes, playlists, filter, kept, loadingCount, wifiCount, pins, played, libraryGroups, open, sort, pinPlaces]);
 
+  const isMember = (r: Row): r is Member => r.kind === "album" || r.kind === "playlist";
+  /** Hold an album or a playlist and drag it: onto another, the two make a group; onto a group or among its rows, it goes in. Held still, its menu opens. */
+  const drag = useHoldDrag<Row>({
+    rows,
+    rowHeight: ROW_H,
+    keyOf: rowKeyOf,
+    dropOn: (held, target) => {
+      if (!isMember(held)) return null;
+      if (target.kind === "group") return groupOf(libraryGroups, itemKey(held))?.id === target.group.id ? null : "join";
+      if (!isMember(target) || itemKey(target) === itemKey(held)) return null;
+      return target.inGroup ? "place" : "pair";
+    },
+    onDrop: (held, target, what, after) => {
+      if (!isMember(held)) return;
+      const key = itemKey(held);
+      const before = groupOf(groupsNow(), key)?.id;
+      glideList();
+      if (what === "join" && target.kind === "group") {
+        setGroups(withItemIn(groupsNow(), target.group.id, key));
+        toast(T("Put in “{name}”", { name: target.group.name }));
+        return;
+      }
+      if (!isMember(target)) return;
+      if (what === "place" && target.inGroup) {
+        const group = groupsNow().find((g) => g.id === target.inGroup);
+        setGroups(withItemIn(groupsNow(), target.inGroup, key, after ? { after: itemKey(target) } : { before: itemKey(target) }));
+        if (group && before !== group.id) toast(T("Put in “{name}”", { name: group.name }));
+        return;
+      }
+      const id = newGroupId();
+      const name = newGroupName(groupsNow(), groupName);
+      setGroups(withNewGroup(groupsNow(), id, name, [itemKey(target), key]));
+      setOpen((prev) => new Set(prev).add(id));
+      toast(T("Made the group “{name}”", { name }));
+    },
+    onHold: hold,
+  });
+  /** What the held row's copy says it would do. */
+  const hintOf = (over: Over | null): string => {
+    if (!over) return T("Onto an album or a playlist to make a group");
+    const target = rows.find((r) => rowKeyOf(r) === over.key);
+    if (!target) return "";
+    if (over.drop === "pair") return T("A new group with “{name}”", { name: nameOf(target) ?? "" });
+    const group = target.kind === "group" ? target.group : libraryGroups.find((g) => isMember(target) && g.id === target.inGroup);
+    return T("Into “{name}”", { name: group?.name ?? "" });
+  };
+  /** The held row itself: faint where it was. */
+  const dragLook = (r: Row) => (drag.held && rowKeyOf(drag.held) === rowKeyOf(r) ? styles.heldRow : undefined);
+  /**
+   * The row a drop would go to: a glow that comes up softly over it, and for a place among a group's
+   * rows, the line where it lands. Nothing in the row itself moves (a border of its own shifted it,
+   * which looked like a jolt rather than an answer: the user, 2026-11-27).
+   */
+  const placeLine = (r: Row) => {
+    if (drag.over?.key !== rowKeyOf(r)) return null;
+    if (drag.over.drop === "place") return <View pointerEvents="none" style={[styles.placeLine, drag.over.after ? { bottom: -1 } : { top: -1 }]} />;
+    return <TargetGlow />;
+  };
+
   const chip = (label: string, value: Exclude<Filter, null>) => (
     <Chip label={label} active={filter === value} onPress={() => setFilter(filter === value ? null : value)} />
   );
@@ -413,7 +493,8 @@ export function LibraryScreen() {
         );
       case "playlist": {
         const content = (
-          <Pressable style={[styles.row, !!item.inGroup && styles.inGroup]} onLongPress={() => hold(item)} onPress={() => nav.navigate("Collection", { kind: "playlist", id: item.key })}>
+          <Pressable style={[styles.row, !!item.inGroup && styles.inGroup, dragLook(item)]} delayLongPress={400} onLongPress={(e) => drag.lift(item, e.nativeEvent.pageY)} onPressOut={drag.pressOut} onPress={() => nav.navigate("Collection", { kind: "playlist", id: item.key })}>
+            {placeLine(item)}
             <CoverGrid tracks={item.tracks} size={56} cover={item.cover} />
             <View style={styles.rowText}>
               <Text numberOfLines={1} style={styles.rowTitle}>
@@ -444,7 +525,8 @@ export function LibraryScreen() {
         const isOpen = open.has(item.key);
         const whole = { ...item, members: wholeGroup(item.group) };
         return (
-          <Pressable style={[styles.row, isOpen && styles.openGroup]} onLongPress={() => hold(item)} onPress={() => toggleGroup(item.key)} accessibilityState={{ expanded: isOpen }}>
+          <Pressable style={[styles.row, isOpen && styles.openGroup, dragLook(item)]} onLongPress={() => hold(item)} onPress={() => toggleGroup(item.key)} accessibilityState={{ expanded: isOpen }}>
+            {placeLine(item)}
             <GroupTile covers={item.members.map(coverOf)} />
             <View style={styles.rowText}>
               <Text numberOfLines={1} style={[styles.rowTitle, playing && { color: colors.accent }]}>
@@ -468,7 +550,8 @@ export function LibraryScreen() {
       case "album": {
         const playing = playingAlbum === item.album.route;
         const content = (
-          <Pressable style={[styles.row, !!item.inGroup && styles.inGroup]} onLongPress={() => hold(item)} onPress={() => nav.navigate("Album", { albumKey: item.album.key })}>
+          <Pressable style={[styles.row, !!item.inGroup && styles.inGroup, dragLook(item)]} delayLongPress={400} onLongPress={(e) => drag.lift(item, e.nativeEvent.pageY)} onPressOut={drag.pressOut} onPress={() => nav.navigate("Album", { albumKey: item.album.key })}>
+            {placeLine(item)}
             <Cover uri={item.album.thumb} size={56} />
             <View style={styles.rowText}>
               <Text numberOfLines={1} style={[styles.rowTitle, playing && { color: colors.accent }]}>
@@ -520,13 +603,29 @@ export function LibraryScreen() {
         rows={LIBRARY_SORTS.map((k) => ({ label: SORT_LABEL[k], Icon: SORT_ICON[k], active: sort === k, run: () => chooseLibrarySort(k) }))}
         onClose={() => setSorting(false)}
       />
-      <FlatList
-        data={rows}
-        keyExtractor={(r) => `${r.kind}:${"inGroup" in r && r.inGroup ? `${r.inGroup}:` : ""}${r.key}`}
-        renderItem={renderRow}
-        initialNumToRender={12}
-        contentContainerStyle={{ paddingBottom: PAGE_END + insets.bottom }}
-      />
+      <View style={styles.listWrap} {...drag.wrapProps}>
+        <FlatList
+          {...drag.listProps}
+          data={rows}
+          keyExtractor={rowKeyOf}
+          renderItem={renderRow}
+          initialNumToRender={12}
+          contentContainerStyle={{ paddingBottom: PAGE_END + insets.bottom }}
+        />
+        {drag.held && isMember(drag.held) && (
+          <Animated.View pointerEvents="none" style={[styles.float, { transform: [{ translateY: drag.floatY }, { scale: 1.03 }] }]}>
+            {drag.held.kind === "album" ? <Cover uri={drag.held.album.thumb} size={56} /> : <CoverGrid tracks={drag.held.tracks} size={56} cover={drag.held.cover} />}
+            <View style={styles.rowText}>
+              <Text numberOfLines={1} style={styles.rowTitle}>
+                {nameOf(drag.held)}
+              </Text>
+              <Text numberOfLines={1} style={[styles.rowSub, !!drag.over && { color: colors.accent }]}>
+                {hintOf(drag.over)}
+              </Text>
+            </View>
+          </Animated.View>
+        )}
+      </View>
       <MenuSheet visible={!!holding} title={holding ? nameOf(holding) : undefined} onClose={() => setHolding(null)} rows={holding ? menuRows(holding) : []} />
       <MenuSheet
         visible={!!grouping}
@@ -594,7 +693,7 @@ const styles = StyleSheet.create({
   chips: { flexDirection: "row", gap: 8, paddingHorizontal: 16, paddingBottom: 12 },
   sort: { flexDirection: "row", alignItems: "center", gap: 8, height: 36, paddingHorizontal: 16 },
   sortText: { color: colors.ink, fontSize: 13, fontWeight: "500" },
-  row: { flexDirection: "row", alignItems: "center", gap: 12, height: 68, paddingHorizontal: 16 },
+  row: { flexDirection: "row", alignItems: "center", gap: 12, height: ROW_H, paddingHorizontal: 16 },
   liked: { width: 56, height: 56, borderRadius: 4, alignItems: "center", justifyContent: "center" },
   downloads: { width: 56, height: 56, borderRadius: 4, alignItems: "center", justifyContent: "center", backgroundColor: colors.panel },
   rowText: { flex: 1, minWidth: 0 },
@@ -608,4 +707,32 @@ const styles = StyleSheet.create({
   groupPlay: { width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center", backgroundColor: colors.accent },
   /** an album or a playlist shown inside its open group */
   inGroup: { paddingLeft: 32, backgroundColor: "rgba(255,255,255,0.025)" },
+  listWrap: { flex: 1 },
+  /** the held row stays where it was, faint, while its copy follows the finger */
+  heldRow: { opacity: 0.35 },
+  /** the row a drop would go to: a glow over it, with a bar at its left, laid over the row */
+  targetGlow: { position: "absolute", top: 0, bottom: 0, left: 6, right: 6, borderRadius: 12, backgroundColor: "rgba(167,139,250,0.15)" },
+  targetBar: { position: "absolute", left: 0, top: 12, bottom: 12, width: 3, borderRadius: 2, backgroundColor: colors.accent },
+  /** where among a group's rows it would go */
+  placeLine: { position: "absolute", left: 16, right: 16, height: 2, borderRadius: 1, backgroundColor: colors.accent },
+  float: {
+    position: "absolute",
+    left: 10,
+    right: 10,
+    top: 0,
+    height: ROW_H,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingHorizontal: 12,
+    borderRadius: 14,
+    backgroundColor: colors.sheet,
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.1)",
+    elevation: 14,
+    shadowColor: "#000",
+    shadowOpacity: 0.55,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 10 },
+  },
 });

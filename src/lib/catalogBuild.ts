@@ -5,6 +5,7 @@
  */
 import type { Track } from "../types";
 import { genreKey, splitGenres } from "./genres";
+import { buildGenreProfiles, profileNames, type GenreProfile } from "./genreProfile";
 import { albumKeyOf, albumRoute, artistRoute, creditedArtists, leadArtist, parseRoute, splitCredits } from "./libraryCore";
 import { classifyRelease, compareReleases, releaseDate, releaseOrder, releaseYear, type ReleaseKind } from "./releases";
 
@@ -189,19 +190,12 @@ export interface LibGenre {
  * by that name stays found. A song whose tags name no genre takes its album's, where the album's
  * other songs name one.
  */
-export function buildGenres(tracks: Track[], albumGenres?: (albumKey: string) => string[] | undefined): LibGenre[] {
-  const byAlbum = new Map<string, string[]>();
-  for (const t of tracks) {
-    const album = albumKeyOf(t);
-    if (album && t.genre && !byAlbum.has(album)) byAlbum.set(album, genresOf(t));
-  }
+export function buildGenres(tracks: Track[], profiles: Map<string, GenreProfile> = buildGenreProfiles(tracks)): LibGenre[] {
   const byKey = new Map<string, { spellings: Map<string, number>; tracks: Track[]; albums: Set<string>; artists: Set<string>; addedAt: number }>();
   for (const t of tracks) {
     const album = albumKeyOf(t);
-    // The album's vote, where the databases knew it (lib/albumGenres.ts); else the song's tags, else its album's.
-    const voted = album ? albumGenres?.(album) : undefined;
-    const own = voted ?? genresOf(t);
-    for (const g of own.length ? own : album ? (byAlbum.get(album) ?? []) : []) {
+    const profile = profiles.get(t.id);
+    for (const g of profile ? profileNames(profile) : genresOf(t)) {
       const key = genreKey(g);
       if (!key) continue;
       let cur = byKey.get(key);

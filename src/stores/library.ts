@@ -88,6 +88,8 @@ interface LibraryState {
   addToPlaylist(playlistId: string, track: Track): boolean;
   /** a playlist's songs in a new order and makeup — one brought over from another service */
   setPlaylistTracks(playlistId: string, tracks: Track[]): void;
+  /** Songs that follow their files (lib/relinkSongs.ts): each song by its old id swapped for the one taking its place, in Liked Songs and every playlist. */
+  swapSongs(swaps: ReadonlyMap<string, Track>): void;
   removeFromPlaylist(playlistId: string, trackId: string): void;
   getPlaylist(id: string): Playlist | null;
   createFolder(name: string): LibraryFolder;
@@ -276,6 +278,33 @@ export const useLibrary = create<LibraryState>()(
         for (const t of next) if (!had.has(t.id)) changes.push({ kind: "add", group: "tracks", id: t.id, parent: playlistId });
         for (const t of target.tracks) if (!kept.has(t.id)) changes.push({ kind: "delete", group: "tracks", id: t.id, parent: playlistId });
         withChanges(set, get, { playlists: get().playlists.map((p) => (p.id === playlistId ? { ...p, tracks: next } : p)) }, changes);
+      },
+
+      swapSongs(swaps) {
+        if (!swaps.size) return;
+        const changes: DeletionChange[] = [];
+        // In place, once per song: a list that had both copies keeps the first.
+        const swapped = (list: Track[]): Track[] => uniqueById(list.map((t) => swaps.get(t.id) ?? t));
+        const playlists = get().playlists.map((p) => {
+          if (!p.tracks.some((t) => swaps.has(t.id))) return p;
+          changes.push({ kind: "edit", group: "playlists", id: p.id });
+          for (const t of p.tracks) {
+            const to = swaps.get(t.id);
+            if (to) changes.push({ kind: "delete", group: "tracks", id: t.id, parent: p.id }, { kind: "add", group: "tracks", id: to.id, parent: p.id });
+          }
+          return { ...p, tracks: swapped(p.tracks) };
+        });
+        const before = get().liked;
+        let liked = before;
+        if (before.some((t) => swaps.has(t.id))) {
+          for (const t of before) {
+            const to = swaps.get(t.id);
+            if (to) changes.push({ kind: "delete", group: "liked", id: t.id }, { kind: "add", group: "liked", id: to.id });
+          }
+          liked = swapped(before);
+        }
+        if (!changes.length) return;
+        withChanges(set, get, { playlists, liked }, changes);
       },
 
       removeFromPlaylist(playlistId, trackId) {

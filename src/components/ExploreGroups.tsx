@@ -7,7 +7,7 @@
  * order or shuffled.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, FolderMinus, FolderPlus, Pencil, Play, Plus, Shuffle, Ungroup } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronUp, FolderMinus, FolderPlus, Pencil, Play, Plus, Shuffle, Ungroup } from "lucide-react";
 import { groupOf, newGroupId, newGroupName, withGroupNamed, withItemIn, withItemOut, withNewGroup, withoutGroup, type ExploreGroups, type Group, type GroupPlace } from "../lib/libraryGroups";
 import { useLibraryOrder } from "../stores/libraryOrder";
 import { usePlayer } from "../stores/player";
@@ -16,6 +16,7 @@ import { useUI, type MenuItem } from "../stores/ui";
 import type { Track } from "../types";
 import { PlayOverlay } from "./primitives";
 import { T } from "../lib/i18n";
+import { COLLECTION_MIME } from "../lib/dnd";
 
 /** Explore's drags stay in Explore: the library panel's groups are others. */
 const EXPLORE_MIME = "application/x-bytune-explore-item";
@@ -188,7 +189,8 @@ export function useExploreGroups(tab: keyof ExploreGroups, across: boolean) {
     draggable: true,
     onDragStart: (e: React.DragEvent) => {
       e.dataTransfer.setData(EXPLORE_MIME, key);
-      e.dataTransfer.effectAllowed = "move";
+      // A tile that also drags as a whole album (into the queue, a copy) keeps that allowed.
+      e.dataTransfer.effectAllowed = e.dataTransfer.types.includes(COLLECTION_MIME) ? "copyMove" : "move";
       setDrag(key);
     },
     onDragEnd: () => {
@@ -251,6 +253,37 @@ export function useExploreGroups(tab: keyof ExploreGroups, across: boolean) {
     onContextMenu: (e: React.MouseEvent) => groupMenu(e, group, songs),
   });
 
+  /**
+   * An open group's band of tiles: something dropped anywhere on it that isn't one of its tiles (the room
+   * beside the last one, the gaps) goes in at the end. Before 2026-11-23 only the group's card and the
+   * tiles' own edges took it (the user's word).
+   */
+  const bandProps = (group: Group) => ({
+    onDragOver: (e: React.DragEvent) => {
+      if (!drag || groupOf(groups, drag)?.id === group.id) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = "move";
+      const target = `band:${group.id}`;
+      setHover((h) => (h?.target === target ? h : { target, drop: "join" }));
+    },
+    onDragLeave: (e: React.DragEvent) => {
+      if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+      setHover((h) => (h?.target === `band:${group.id}` ? null : h));
+    },
+    onDrop: (e: React.DragEvent) => {
+      const dragged = drag;
+      if (!dragged || groupOf(now(), dragged)?.id === group.id) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setDrag(null);
+      setHover(null);
+      putIn(group, dragged);
+    },
+  });
+  /** The band lights up while a drop on it, or on its card, would put something in. */
+  const bandLook = (group: Group): string => (hover?.target === `band:${group.id}` || hover?.target === `group:${group.id}` ? "ring-2 ring-inset ring-accent/60 bg-accent/[0.07]" : "");
+
   /** How a drag shows on a row or a tile: lifted while it's the one dragged, ringed as a new group's partner. */
   const look = (key: string): string =>
     drag === key ? "opacity-40" : hover?.target === key && hover.drop === "pair" ? "ring-2 ring-inset ring-accent/60 bg-ink-hi/[0.06]" : "";
@@ -264,6 +297,10 @@ export function useExploreGroups(tab: keyof ExploreGroups, across: boolean) {
     toggle,
     itemProps,
     groupProps,
+    bandProps,
+    bandLook,
+    /** Something is dragged that isn't in this group yet: its drawer shows a free place at its end. */
+    canTake: (group: Group): boolean => !!drag && groupOf(groups, drag)?.id !== group.id,
     look,
     lineAt,
     groupLook,
@@ -271,19 +308,74 @@ export function useExploreGroups(tab: keyof ExploreGroups, across: boolean) {
   };
 }
 
-/** A group folded: its first covers in a small grid, the way Discord shows a folder of servers. */
-export function GroupCover({ covers, className, round = false }: { covers: string[]; className: string; round?: boolean }) {
+/**
+ * A group's picture: its first covers fanned like records leaning in a crate (the user's wish, 2026-11-27:
+ * the picture of mockup A on the drawer of mockup B). The first cover stands in front, the next two
+ * lean behind it to the left and right. `lifted` (pointed at, dragged over, open) fans them wider.
+ * Sizes go by the picture's own width, so one drawing serves a sidebar row and a tile.
+ */
+export function CoverStack({ covers, className = "", round = false, lifted = false }: { covers: string[]; className?: string; round?: boolean; lifted?: boolean }) {
+  const shape = round ? "rounded-full" : "rounded-[8%]";
+  const spread = lifted ? 1.4 : 1;
+  // Behind on the left, behind on the right, in front.
+  const layers = [
+    { src: covers[1], x: -16 * spread, rot: -9 * spread, scale: 0.86 },
+    { src: covers[2], x: 16 * spread, rot: 8 * spread, scale: 0.86 },
+    { src: covers[0], x: 0, rot: 0, scale: 1 },
+  ];
   return (
-    <span className={`${className} grid grid-cols-2 grid-rows-2 gap-[3px] p-[4px] bg-accent/15`}>
-      {covers.slice(0, 4).map((src, i) =>
-        src ? (
-          <img key={i} src={src} alt="" loading="lazy" decoding="async" className={`w-full h-full max-w-none object-cover ${round ? "rounded-full" : "rounded-[3px]"}`} />
-        ) : (
-          <span key={i} className={`bg-ink-hi/[0.12] ${round ? "rounded-full" : "rounded-[3px]"}`} />
-        )
-      )}
+    <span aria-hidden className={`relative block shrink-0 aspect-square ${className}`} style={{ containerType: "inline-size" }}>
+      {layers.map((l, i) => (
+        <span
+          key={i}
+          className={`absolute left-[15%] top-[15%] w-[70%] h-[70%] overflow-hidden transition-transform duration-300 ease-out ${shape}`}
+          style={{ transform: `translateX(${l.x}%) rotate(${l.rot}deg) scale(${l.scale})`, boxShadow: "0 3cqi 9cqi rgba(0,0,0,0.5)" }}
+        >
+          {l.src ? (
+            <img src={l.src} alt="" loading="lazy" decoding="async" className="block w-full h-full max-w-none object-cover" />
+          ) : (
+            <span className="block w-full h-full bg-[#2a2a30]" />
+          )}
+        </span>
+      ))}
     </span>
   );
+}
+
+/** The free place at the end of an open drawer while something is dragged that isn't in it yet (mockup A's). */
+export function DrawerSlot({ active }: { active: boolean }) {
+  return (
+    <div className="p-2 min-w-0">
+      <div
+        className={`aspect-square rounded-xl border-2 border-dashed grid place-items-center text-center transition-colors duration-150 ${
+          active ? "border-accent bg-accent/[0.14] text-accent" : "border-accent/50 bg-accent/[0.06] text-accent/85"
+        }`}
+      >
+        <span className="flex flex-col items-center gap-1.5 text-[13px] font-bold">
+          <Plus className="w-6 h-6" />
+          {T("Drop it here")}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * An open drawer stays a moment after it's closed, to slide back in: `closing` while it does
+ * (the user's wish, 2026-11-27: the drawer closes with an animation as it opens with one).
+ */
+export function useDrawerLinger(open: boolean, ms = 260): { shown: boolean; closing: boolean } {
+  // Held in state from the moment it opens, so the render that closes it still has it: set in an effect,
+  // it went for one frame, came back to slide in and went again, and what stood after it jumped up,
+  // down and up (the user saw the flicker, 2026-11-27).
+  const [shown, setShown] = useState(open);
+  if (open && !shown) setShown(true);
+  useEffect(() => {
+    if (open || !shown) return undefined;
+    const done = window.setTimeout(() => setShown(false), ms);
+    return () => window.clearTimeout(done);
+  }, [open, shown, ms]);
+  return { shown: open || shown, closing: !open && shown };
 }
 
 /** The line where something dragged would land: above or below a row, left or right of a tile. */
@@ -291,6 +383,52 @@ export function DropLine({ at, across }: { at: "before" | "after" | null; across
   if (!at) return null;
   const where = across ? (at === "before" ? "left-0 top-3 bottom-3 w-0.5" : "right-0 top-3 bottom-3 w-0.5") : at === "before" ? "left-2 right-2 -top-[1px] h-0.5" : "left-2 right-2 -bottom-[1px] h-0.5";
   return <span aria-hidden className={`pointer-events-none absolute rounded-full bg-accent ${where}`} />;
+}
+
+/**
+ * An open group's drawer (the user's pick, "B · Schublade", 2026-11-27): it slides out under its
+ * group, sunk in with a shadow inside, its albums standing in it, and slides back in when closed
+ * (`closing`). Its name and play buttons ride on its top edge. Dragged over, it lights up:
+ * something let go anywhere in it goes in (`bandProps`). `children`: the drawer's tiles.
+ */
+export function GroupDrawer({ group, ui, line, songs, round = false, covers, closing = false, children }: { group: Group; ui: ExploreGroupsUi; line: string; songs: () => Track[]; round?: boolean; covers: string[]; closing?: boolean; children: ReactNode }) {
+  const taking = ui.bandLook(group) !== "";
+  return (
+    <div {...ui.bandProps(group)} className={`relative ${closing ? "animate-drawer-in pointer-events-none" : "animate-drawer-out"}`} style={{ transformOrigin: "top center" }}>
+      <div className="flex items-center gap-3 px-2 pb-2.5">
+        <CoverStack covers={covers} round={round} className="w-10" />
+        <div className="min-w-0 flex-1">
+          <div className="text-[16px] font-extrabold tracking-[-0.01em] text-ink-hi truncate">{group.name}</div>
+          <div className="text-[12.5px] text-ink-dim truncate">{line}</div>
+        </div>
+        <GroupButton label={T("Shuffle")} onPress={() => ui.play(group, songs(), true)}>
+          <Shuffle className="w-4 h-4" />
+        </GroupButton>
+        <button
+          type="button"
+          title={T("Play in order")}
+          aria-label={T("Play in order")}
+          draggable={false}
+          onClick={() => ui.play(group, songs(), false)}
+          className="w-9 h-9 rounded-full bg-accent text-[#0b0b0d] grid place-items-center hover:brightness-110 active:scale-95 transition-all"
+        >
+          <Play className="w-4 h-4 fill-current ml-0.5" />
+        </button>
+        <GroupButton label={T("Close the drawer")} onPress={() => ui.toggle(group.id)}>
+          <ChevronUp className="w-4 h-4" />
+        </GroupButton>
+      </div>
+      <div
+        className="relative rounded-[10px_10px_24px_24px] px-1.5 pt-3 pb-3 transition-[box-shadow,background-color] duration-200"
+        style={{
+          background: taking ? "linear-gradient(180deg, rgb(var(--accent) / 0.1), rgba(0,0,0,0.25))" : "linear-gradient(180deg, rgba(0,0,0,0.55), rgba(255,255,255,0.025))",
+          boxShadow: `inset 0 16px 24px -8px rgba(0,0,0,0.85), inset 0 0 0 ${taking ? 2 : 1.5}px rgb(var(--accent) / ${taking ? 0.75 : 0.28}), 0 20px 40px -22px rgba(0,0,0,0.7)`,
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
 }
 
 /** A small round button on a group's row or card. */
@@ -330,6 +468,7 @@ export function GroupCard({
   songs: () => Track[];
   round?: boolean;
 }) {
+  const [pointed, setPointed] = useState(false);
   return (
     <div
       role="button"
@@ -342,10 +481,14 @@ export function GroupCard({
         ui.toggle(group.id);
       }}
       {...ui.groupProps(group, songs)}
+      onPointerEnter={() => setPointed(true)}
+      onPointerLeave={() => setPointed(false)}
       className={`group relative w-full min-w-0 text-left cursor-pointer select-none rounded-xl p-2 transition-colors duration-200 hover:bg-ink-hi/[0.08] ${open ? "bg-ink-hi/[0.06]" : ""} ${ui.groupLook(group)}`}
     >
       <div className="relative">
-        <GroupCover covers={covers} round={round} className="w-full aspect-square rounded-xl" />
+        {/* Open, its drawer is out below: the folder points down at it. */}
+        <CoverStack covers={covers} round={round} lifted={pointed || ui.groupLook(group) !== "" || open} className="w-full" />
+        {open && <span aria-hidden className="absolute left-1/2 -bottom-[18px] -translate-x-1/2 w-0 h-0 border-x-[9px] border-x-transparent border-t-[9px] border-t-accent/50" />}
         <PlayOverlay title={T("Play in order")} onClick={() => ui.play(group, songs(), false)} />
         <button
           type="button"

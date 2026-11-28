@@ -1,122 +1,144 @@
 <p align="center">
-  <img src="docs/banner.jpg" alt="Songsta, the music player for the music you own, on Windows, Linux and Android: the desktop app's Home page and the phone app's player playing the same song, kept in sync by your own server with Jellyfin and the Songsta sync service">
+  <img src="docs/banner.jpg" alt="Songsta on desktop and Android, with your music library and playback controls">
 </p>
 
-<h1 align="center">Songsta: a music player for the music you own</h1>
+<h1 align="center">Songsta</h1>
+<p align="center"><strong>Your music. Your library. Wherever you listen.</strong></p>
+<p align="center">A free, open-source music player for Windows, Linux and Android.<br>Play your own files, connect your music servers, or combine both in one library. Listen on your device, move playback between devices, or fill your home with music.<br><strong>No music server required. No Songsta account. No ads.</strong></p>
 
 <p align="center">
-  <b>The feel of a streaming app, for your own collection.</b><br>
-  Your files, Jellyfin and Navidrome in one library on Windows, Linux and Android: Hi-Res FLAC, synced lyrics, mixes from your own listening and the speakers at home. Free and open source, no account, no ads.
+  <a href="https://github.com/steggi-bernd/Songsta/releases/latest/download/Songsta-Setup.exe"><img src="https://img.shields.io/badge/Windows-Download-7c5cd6?style=for-the-badge" alt="Download Windows installer"></a>
+  <a href="https://github.com/steggi-bernd/Songsta/releases/latest/download/Songsta-amd64.deb"><img src="https://img.shields.io/badge/Linux-.deb-7c5cd6?style=for-the-badge" alt="Download Linux DEB"></a>
+  <a href="https://github.com/steggi-bernd/Songsta/releases/latest/download/Songsta-x86_64.AppImage"><img src="https://img.shields.io/badge/Linux-AppImage-7c5cd6?style=for-the-badge" alt="Download Linux AppImage"></a>
+  <a href="https://github.com/steggi-bernd/Songsta/releases/latest/download/Songsta.apk"><img src="https://img.shields.io/badge/Android-APK-7c5cd6?style=for-the-badge" alt="Download Android APK"></a>
 </p>
-
-<p align="center">
-  <a href="https://github.com/steggi-bernd/Songsta/releases/latest/download/Songsta-Setup.exe"><img src="https://img.shields.io/badge/Windows-Songsta--Setup.exe-7c5cd6?style=for-the-badge" alt="Download for Windows: Songsta-Setup.exe"></a>
-  <a href="https://github.com/steggi-bernd/Songsta/releases/latest/download/Songsta-amd64.deb"><img src="https://img.shields.io/badge/Linux-.deb-7c5cd6?style=for-the-badge" alt="Download for Linux: Songsta-amd64.deb"></a>
-  <a href="https://github.com/steggi-bernd/Songsta/releases/latest/download/Songsta-x86_64.AppImage"><img src="https://img.shields.io/badge/Linux-AppImage-7c5cd6?style=for-the-badge" alt="Download for Linux: Songsta-x86_64.AppImage"></a>
-  <a href="https://github.com/steggi-bernd/Songsta/releases/latest/download/Songsta.apk"><img src="https://img.shields.io/badge/Android-Songsta.apk-7c5cd6?style=for-the-badge" alt="Download for Android: Songsta.apk"></a>
-</p>
-
 <p align="center">
   <a href="https://github.com/steggi-bernd/Songsta/releases/latest"><img src="https://img.shields.io/github/v/release/steggi-bernd/Songsta?label=release&color=7c5cd6" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-a8324a" alt="License: GPL-3.0"></a>
-  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/steggi-bernd/Songsta"><img src="https://img.shields.io/badge/Obtainium-add%20Songsta-7c5cd6" alt="Get the Android app's updates with Obtainium"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-a8324a" alt="GPL-3.0 license"></a>
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/steggi-bernd/Songsta"><img src="https://img.shields.io/badge/Obtainium-Add%20Songsta-7c5cd6" alt="Add Songsta to Obtainium"></a>
 </p>
+<p align="center"><a href="https://steggi-bernd.github.io/Songsta/">Website</a> · <a href="#install">Install</a> · <a href="docs/GUIDE.md">User guide</a> · <a href="https://github.com/steggi-bernd/Songsta/releases">Releases</a></p>
 
-<p align="center">
-  <a href="https://steggi-bernd.github.io/Songsta/">Website</a> ·
-  <a href="#install">Install</a> ·
-  <a href="docs/GUIDE.md">Full guide</a> ·
-  <a href="https://github.com/steggi-bernd/Songsta/releases">Releases</a>
-</p>
+## One player, however you keep your music
 
-## Why Songsta
+Songsta brings the comfort of a streaming app to the music you already own, without making you depend on a streaming service or a self-hosted setup.
 
-Streaming apps got a lot right: a Home page with mixes, artist pages, a real queue, one stream that moves between your devices. Songsta brings that to the music you own, built only from your own files and servers.
+| Your setup | What Songsta does |
+| --- | --- |
+| **Just your music folders** | Add local MP3s, FLACs and other audio files. Listen offline on your computer or Android phone. No server needed. |
+| **Your own music server** | Connect Jellyfin on desktop or Android, or Navidrome / a compatible Subsonic server on desktop. |
+| **A mixture of both** | Local and server music become one library. Duplicate songs appear once; Songsta prefers an available local copy. |
+| **Computer and phone at home** | Pair Songsta directly over your home network, without a separate music or sync server. Share library organisation, listening state and playback control while the computer is running Songsta. |
+| **An always-available sync setup** | Run the optional Songsta sync service alongside Jellyfin to keep playlists, listening history, analysis and playback state in step across devices. |
 
-- **One library from everywhere.** Local folders, Jellyfin, Navidrome and any Subsonic server side by side. A song you have twice is listed once and plays from your disk first.
-- **Made for good files.** FLAC up to 24-bit/192 kHz, and the player bar shows what really plays. Volume leveling, crossfade and an equalizer with AutoEQ headphone corrections.
-- **Finds what sounds alike.** *Sounds like* matches your songs by tempo, key and energy, on the Camelot wheel DJs use, and mixes play in an order that flows.
-- **Your listening, told back.** Mixes made from what you play, smart playlists, and *Replay*: your month or year as a story.
-- **On your phone too.** The Android app plays your server and your folders, with downloads for when there's no connection.
-- **One stream on every device.** A small service next to Jellyfin keeps playlists and where you stopped in sync, and one device steers another, like Spotify Connect.
-- **Speakers at home.** UPnP/DLNA receivers, Chromecast and Nest speakers: one press moves the music, several play along.
-- **Yours.** No account, no ads, no analytics, and every outside service it may talk to listed in its settings, yours to switch off.
+![Songsta Home: recently played music, library navigation, and mixes from your own collection](docs/screenshots/local/home.jpg)
 
-![Sounds like in the desktop app: a song with its tempo, key and energy, the Camelot wheel around its key, and the songs of your library that fit, closest first](docs/screenshots/local/sounds-like.jpg)
+## Your music, in every room
 
-## What it does
+The device that stores a song, the device you use to control it and the device that plays it do not have to be the same.
 
-| | |
-|---|---|
-| **Library** | Local folders watched as they change, Jellyfin, Navidrome and Subsonic servers. Duplicates become one song, server songs can be kept offline, and an album editor and a library check fix messy tags without touching your files. |
-| **Sound** | MP3, AAC, FLAC, WAV, Ogg and Opus directly; AIFF, ALAC, WMA, WavPack, APE and DSD through FFmpeg. ReplayGain leveling, a 10-band or parametric EQ with AutoEQ, crossfade, Automix and gapless albums. |
-| **Discover** | Home with *Made for you* mixes, smart playlists by genre, year, plays, tempo, key or energy, *Sounds like* for any song, and *Replay*. |
-| **Lyrics** | Synced lyrics from your files, your server or LRCLIB, search by a line you remember, and a full-screen Now Playing with a visualizer that moves with the music. |
-| **Queue** | Drag to reorder, *Add to queue* plays first come first played, shuffle goes one way, and a song can branch off into the rest of its list. |
-| **Devices** | One stream across your computers and phones; receivers, Chromecast, Google TV and Nest speakers, alone or in groups. |
-| **Spotify** | Your Liked Songs and playlists come over in their order, with a shopping list of what's missing. |
-| **Languages** | English and German. |
+- **Listen here:** use your computer, phone, headphones or system audio output.
+- **Move playback:** carry on listening on another connected Songsta device or compatible network player.
+- **Play together:** group compatible speakers and receivers, with individual volume controls and timing adjustment.
+- **Play separately:** let the living room play an album while another room plays a different playlist, with its own queue.
 
-![Replay in the desktop app: "2026 was loud." over the year's most played albums, with the minutes, plays, songs and artists below](docs/screenshots/local/replay.jpg)
+Songsta supports compatible UPnP/DLNA renderers, Chromecast, Google TV and Nest speakers. Local files can be served directly from the computer or phone that holds them over the home network; a dedicated media server is not required for casting. Device support, available formats and network reachability determine which combinations work. Bluetooth audio uses the operating system's audio outputs. Pairing or the optional sync service enables control between Songsta installations.
 
-Every feature in detail, with more pictures: **[the full guide](docs/GUIDE.md)**.
+![The Songsta devices panel showing computers, phones, receivers and independent playback sessions](docs/screenshots/local/devices.jpg)
 
-> [!NOTE]
-> The screenshots show a **made-up demo library**: artists, songs, lyrics and bios were invented for them, and the covers are public-domain paintings and NASA photographs ([credits](docs/screenshots/CREDITS.md)). The app around them is the real build.
+[See how to connect devices, pair a phone and set up multiroom playback →](docs/GUIDE.md#devices-and-multiroom)
+
+## Rediscover the music you already have
+
+Home is built from your library: recent albums, favourite songs, listening history, genres and personalised mixes. Explore by artist, album, year or genre; build dynamic playlists with rules instead of maintaining every song by hand.
+
+With the **optional media analysis**, Songsta measures tempo, key and energy. **Sounds like** finds matching music from your own collection, and the interactive Camelot wheel lets you explore harmonically related keys. Mixes can flow between songs using musical similarity as well as listening habits. **Song DNA** finds passages your songs share (the same melody in another key, a motif that returns on an album, another take of a song); compare them A/B in time, change over into the other song mid-passage, or start an echo mix that wanders from song to song. Nothing needs to be analysed if you prefer a straightforward player.
+
+![Sounds like with measured tempo, key, energy and the interactive Camelot wheel](docs/screenshots/local/sounds-like.jpg)
+
+## Built for listening
+
+| Feature | Details |
+| --- | --- |
+| Audio | MP3, AAC, FLAC up to 24-bit/192 kHz, WAV, Ogg and Opus; additional desktop formats through FFmpeg. Actual playback format information in the player. |
+| Playback | Gapless albums, crossfade, beat-aware Automix, skip silence, playback speed and ReplayGain volume leveling. |
+| Equalizer | Desktop 10-band and parametric EQ, AutoEQ headphone profiles and Equalizer APO import. Android 10-band EQ. |
+| Queue | Drag to reorder, manual queue, predictable shuffle, history and branches from another list. |
+| Lyrics | Synced lyrics from your files, Jellyfin or optional online providers; search cached lyrics; full-screen Now Playing and visualizer. |
+| Library care | Folder watching, offline downloads, deduplication, album editing and library checks without rewriting your original tags. Swap an MP3 for a FLAC and your playlists follow the better file. |
+| Spotify migration | Recover playlists and Liked Songs from exported data; match against your collection and keep track of missing music. |
+| Your listening | Personal mixes, listening history and Replay summaries whose stories change with what you actually heard. |
+| Languages | English, German, Spanish, French, Italian, Japanese, Brazilian Portuguese, Russian and Simplified Chinese. |
+| Privacy | No Songsta account, ads or usage analytics. Optional external services can be controlled individually. |
+
+![Full-screen Now Playing with cover art and synchronized lyrics](docs/screenshots/local/now-playing.jpg)
+
+## On your phone
+
+Songsta for Android is an independent player, not just a remote for the desktop app. Import music folders, connect Jellyfin, download tracks for offline listening, or pair with your computer at home. Control playback from the lock screen, headphones or notification; move music to compatible network speakers.
+
+![Songsta for Android: Home, Now Playing, lyrics and devices](docs/screenshots/phone/phone.jpg)
+
+The Android app is still young and has had more emulator testing than real-device testing. Feedback and reproducible issue reports are welcome. [Android guide and build instructions](mobile/README.md).
 
 ## Install
 
-Everything is on the [Releases page](https://github.com/steggi-bernd/Songsta/releases/latest). The desktop app and the phone app work on their own with the music in your folders; Jellyfin adds your server, and the sync service builds on it.
+All downloads are available from [GitHub Releases](https://github.com/steggi-bernd/Songsta/releases/latest).
 
-**Windows 10 / 11 (64-bit):** run `Songsta-Setup.exe`. It isn't code-signed, so SmartScreen asks once: *More info → Run anyway*. Songsta updates itself from then on. For AIFF, ALAC, WMA, WavPack, APE and DSD, add FFmpeg with `winget install ffmpeg`.
-
-**Linux (64-bit):** the `.deb` for Debian, Ubuntu, Mint and their relatives (it brings FFmpeg along), the AppImage for any other distribution.
+| Platform | Download and setup |
+| --- | --- |
+| Windows 10/11 (64-bit) | [Songsta-Setup.exe](https://github.com/steggi-bernd/Songsta/releases/latest/download/Songsta-Setup.exe). Run the installer. The unsigned installer may trigger SmartScreen; verify the source before proceeding. For extra formats, install FFmpeg (e.g. `winget install ffmpeg`). |
+| Linux (64-bit) | [.deb](https://github.com/steggi-bernd/Songsta/releases/latest/download/Songsta-amd64.deb) for Debian-based systems; [AppImage](https://github.com/steggi-bernd/Songsta/releases/latest/download/Songsta-x86_64.AppImage) for other distributions. The .deb includes the FFmpeg dependency; AppImage needs FFmpeg separately. |
+| Android 7+ (64-bit) | [Songsta.apk](https://github.com/steggi-bernd/Songsta/releases/latest/download/Songsta.apk). Allow installation from the chosen source only if you trust the APK. Updates are available in the app or via Obtainium. |
 
 ```bash
+# Debian / Ubuntu / Mint
 sudo apt install ./Songsta-amd64.deb
+
+# AppImage
+chmod +x Songsta-x86_64.AppImage
+./Songsta-x86_64.AppImage
 ```
 
-```bash
-chmod +x Songsta-x86_64.AppImage && ./Songsta-x86_64.AppImage
-```
+AppImage requires FUSE 2. If Chromium's sandbox prevents startup on your distribution, prefer the .deb where supported. See the [installation and troubleshooting guide](docs/GUIDE.md#install-and-update) for details, including the APK signing fingerprint.
 
-AppImages need FUSE 2 (`libfuse2t64` on Ubuntu 24.04 and later); where one stops at start with a message about the "SUID sandbox helper", take the .deb.
+### Optional sync service
 
-**Android 7 or newer (64-bit):** open `Songsta.apk` on the phone. It isn't on a store, so Play Protect may ask once: *More details → Install anyway*. The app offers its own updates, or follow them with [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/steggi-bernd/Songsta). It's signed with Songsta's own key, SHA-256 `abe89dfcdab384e4ddb238ef03dc6b36a6140900aa83d03f2e433fa5a6fc45d2`.
-
-**Sync service (optional):** playlists, the order of Liked Songs, where you stopped, your listening history and devices that steer each other, the same everywhere. A Docker container next to Jellyfin, for amd64 and arm64 (a Raspberry Pi too), from `songsta-sync.zip`:
+For a dedicated sync setup, download `songsta-sync.zip` from Releases and follow the [sync service instructions](sync-server/README.md). It runs as a Docker container (amd64/arm64) alongside Jellyfin, uses your Jellyfin login, and stores synchronisation data rather than your music files.
 
 ```bash
 JELLYFIN_NETWORK=<network Jellyfin is on> DATA_PATH=/path/for/its/data docker compose up -d
 ```
 
-The apps find it by themselves and sign in with your Jellyfin login. [sync-server/README.md](sync-server/README.md) covers updates and reaching it from outside your home. More on each platform: [the guide's install chapter](docs/GUIDE.md#install-in-detail).
+You do **not** need this service to play files, use a music server, cast music or pair a phone directly with Songsta at home.
 
-## Build from source
+## Privacy and control
 
-You need [Node.js](https://nodejs.org/) (LTS) and Git.
+Your music library, playlists, likes and listening history remain on your devices and, if enabled, your own sync service. Your music server may require its own login; Songsta itself has no account system.
+
+Optional services supply covers, artist information, lyrics, headphone EQ profiles and update checks. In **Settings → Network & privacy**, you can inspect what each service is used for and choose which ones are allowed. Local listening works without them. Desktop Jellyfin session credentials and Navidrome authentication material are protected using Electron's safeStorage, with OS keyring support where available.
+
+## Documentation, feedback and development
+
+- [Full user guide](docs/GUIDE.md) — setup, library, playback, devices, sync and troubleshooting.
+- [Report an issue or suggest a feature](https://github.com/steggi-bernd/Songsta/issues).
+- [Android development](mobile/README.md) · [Sync service](sync-server/README.md) · [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md).
 
 ```bash
 git clone https://github.com/steggi-bernd/Songsta.git
 cd Songsta
 npm install
-npm run dev        # Vite + Electron with hot reload
-npm test           # unit tests
-npm run dist:win   # installer: release/Songsta-Setup.exe
+npm run dev
+npm test
+npm run dist:win
 ```
 
-The phone app has its own instructions in [mobile/README.md](mobile/README.md). [CONTRIBUTING.md](CONTRIBUTING.md) has the project's conventions, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) how the parts fit together.
+Requires Node.js LTS and Git. The desktop app uses Electron, React, TypeScript, Tailwind CSS and Zustand; Android uses Expo, React Native and Media3. See the platform-specific documentation for additional requirements.
 
-## Privacy
-
-- **No account, no sign-in, no ads, no analytics.** Your library, likes, playlists and listening history stay on your own devices, and on your own server if you run the sync service.
-- **Passwords aren't stored:** Jellyfin keeps a session token (or your API key), Navidrome a salt/token pair, sealed by Windows or your Linux desktop's keyring.
-- **You decide what goes online.** *Settings → Network & privacy* lists every outside service Songsta may use (open music databases, lyrics, the update check), what it sends and why. Allow them all, only your own servers, or pick; a log shows what was contacted.
+> Screenshots use an invented demo library with public-domain artwork and NASA imagery; the application itself is real. [Image credits](docs/screenshots/CREDITS.md).
 
 ## Credits and license
 
-Songsta began as a fork of [ByTune](https://github.com/rishiteja21/ByTune) by [rishiteja21](https://github.com/rishiteja21), the open-source YouTube Music desktop app, itself a desktop port of the BitChord Android player, and was rebuilt into a player for your own collection. Like both, it is licensed under the **GNU GPL v3**, see [LICENSE](LICENSE).
+Songsta started as a fork of [ByTune](https://github.com/rishiteja21/ByTune) by [rishiteja21](https://github.com/rishiteja21), an open-source desktop port of the BitChord Android player, and was rebuilt for local and self-hosted music. Songsta is licensed under the [GNU GPL v3](LICENSE). It is not affiliated with Spotify, Discord, Jellyfin or Navidrome.
 
-Built with Electron, React, TypeScript, Tailwind CSS, Zustand and music-metadata, the phone app with Expo, React Native and Media3. Songsta is not affiliated with Spotify, Discord, Jellyfin or Navidrome.
-
-Songsta is free and stays free. If you like it, you can [buy me a coffee on Ko-fi](https://ko-fi.com/besteck).
+Songsta is free and stays free. If you want to support development, [buy me a coffee on Ko-fi](https://ko-fi.com/besteck).

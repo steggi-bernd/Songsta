@@ -12,6 +12,7 @@ import * as path from "path";
 import * as downloads from "./downloads";
 import * as autoeq from "./autoeq";
 import * as canvas from "./canvas";
+import * as appIcon from "./app-icon";
 import * as discord from "./discord";
 import { enrichLocalLibrary } from "./enrich";
 import * as folderWatch from "./folder-watch";
@@ -25,6 +26,7 @@ import * as subsonic from "./subsonic";
 import { indexLibraryLyrics, libraryLyrics, type LyricsRequest } from "./library-lyrics";
 import { saveLyricsIndexSync, searchLyrics } from "./lyrics-index";
 import { adoptSounds, analyseLibrarySound, configureSoundAnalysis, keepServerSound, measuredServerSongs, retrySkipped, saveSoundIndexSync, setSoundAnalysisEnabled, skippedSongs, skipServerSound, soundFacts, soundStatus } from "./sound-library";
+import { songDna, acousticGenre, cancelPassageScan, passageStatus, resetPassages, scanPassages, similarPassages } from "./passage-library";
 import * as meta from "./metadata";
 import * as songInfo from "./song-info";
 import * as listens from "./listens";
@@ -555,6 +557,7 @@ const RENDERER_STORES = new Set([
   "listen-sync",
   // keys set by hand where the analysis heard another (stores/keyEdits.ts)
   "key-edits",
+  "genre-edits",
 ]);
 /** "jf:<item>" / "ss:<song>" — a song on one of the servers. */
 function serverItem(id: unknown): { kind: "jf" | "ss"; raw: string } {
@@ -590,6 +593,12 @@ function registerIpc(): void {
   // The sound analysis (sound-library.ts): progress for Settings, results for mixes, details and transitions.
   ipc.handle("sound:status", () => soundStatus());
   ipc.handle("sound:facts", () => soundFacts());
+  ipc.handle("passages:status", (_e, source) => passageStatus(source));
+  ipc.handle("passages:dna", (_e, id) => songDna(id));
+  ipc.handle("passages:genre", (_e, id) => acousticGenre(id));
+  ipc.handle("passages:scan", (_e, source) => scanPassages(source));
+  ipc.handle("passages:stop", (_e, source) => cancelPassageScan(source ?? "local"));
+  ipc.handle("passages:similar", (_e, id, seconds, mode) => similarPassages(id, seconds, mode));
   // Server songs, measured by the renderer from a short stretch the server makes (src/lib/serverSound.ts).
   ipc.handle("sound:excerpt", async (_e, id: unknown, startSeconds: unknown) => {
     if (typeof id !== "string") return null;
@@ -825,6 +834,9 @@ function registerIpc(): void {
     canvas.canvasFor(String(q?.title ?? ""), String(q?.artist ?? ""), q?.album ? String(q.album) : undefined)
   );
 
+  // Settings → Display → App icon: the icon in the accent colour, or the standard one (null).
+  ipc.handle("app-icon:set", (_e, icon: unknown) => appIcon.setAppIcon?.(mainWindow, icon, iconPath()) ?? false);
+
   // Listening telemetry: one fire-and-forget channel feeding stats.
   ipc.on(
     "playback:event",
@@ -1020,6 +1032,7 @@ function registerIpc(): void {
       stats.resetStats();
       await listens.clearListens();
       await Promise.all([downloads.resetDownloads(), locallib.resetLocalLibrary()]);
+      await resetPassages();
       await persist.resetAppData();
       // Approvals live in memory too.
       approvedDirs.clear();
@@ -1376,6 +1389,7 @@ if (!gotLock) {
       stats.flushSync(); // the listening history's last lines too
       saveLyricsIndexSync();
       saveSoundIndexSync();
+      cancelPassageScan();
       pip.savePipRect();
       discord.stopDiscord();
       void cast.stopAll();

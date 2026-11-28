@@ -1489,7 +1489,7 @@ async function loadUrl(track: Track, autoplay: boolean): Promise<void> {
     // blocked from the http renderer origin). Always resolve fresh — the
     // proxy port changes between launches, so cached URLs would go stale,
     // and the IPC lookup is a local roundtrip. A song found in several
-    // places plays its local file first, a server stream when that's away.
+    // places plays its best reachable copy, with another copy as fallback.
     const found = await resolveLibrarySource(track, failedVersions);
     if (turn !== loadTurn) return; // another load took over while we were resolving
     if (!found) throw await librarySourceError(track);

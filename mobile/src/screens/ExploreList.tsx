@@ -74,11 +74,19 @@ interface Line {
   key: string;
   cells: Cell[];
   inGroup?: string;
+  /** the first line of a letter's or a year's part on the timeline: its label and how much stands under it */
+  mark?: { label: string; count: number };
 }
 
 const COLUMNS = 3;
 const GAP = 12;
 const SIDE = 16;
+
+/** The letter a name files under: its first letter without accents, "#" for digits and signs (as the computer's A–Z rail). */
+function letterOf(name: string): string {
+  const first = name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().charAt(0).toUpperCase();
+  return first >= "A" && first <= "Z" ? first : "#";
+}
 
 const TABS: { key: ExploreTab; label: string }[] = [
   { key: "albums", label: T("Albums") },
@@ -143,6 +151,11 @@ function shortOf(item: Item, by: string): string {
 }
 
 /** "Group · 3 albums" */
+/** "3 albums": how much stands under a letter or a year on the timeline. */
+function unitLine(tab: ExploreTab, count: number): string {
+  return tab === "albums" ? plural(count, T("album"), T("albums")) : tab === "artists" ? plural(count, T("artist"), T("artists")) : plural(count, T("genre"), T("genres"));
+}
+
 function groupLine(tab: ExploreTab, count: number): string {
   const what = tab === "albums" ? plural(count, T("album"), T("albums")) : tab === "artists" ? plural(count, T("artist"), T("artists")) : plural(count, T("genre"), T("genres"));
   return T("Group · {count}", { count: what });
@@ -262,6 +275,22 @@ export function ExploreList() {
   }, [tab, sort, albums, artists, genres, tracks, counts]);
 
   const byKey = useMemo(() => new Map(items.map((item) => [groupKeyOf(item), item])), [items]);
+  /**
+   * Tiles sorted by name stand under their letter, albums sorted by release under their year, on a
+   * timeline that runs down, as on the computer (the user's wish, 2026-11-27).
+   */
+  const timeline: "letters" | "years" | null =
+    layout !== "grid" || tab === "genres"
+      ? null
+      : tab === "albums"
+        ? sort.by === "title" || sort.by === "artist"
+          ? "letters"
+          : sort.by === "released"
+            ? "years"
+            : null
+        : sort.by === "name"
+          ? "letters"
+          : null;
   const tints = useMemo(() => genreTints(genres.map((g) => g.name)), [genres]);
 
   const lines = useMemo<Line[]>(() => {
@@ -270,11 +299,34 @@ export function ExploreList() {
     const size = tab === "genres" ? 2 : layout === "grid" ? COLUMNS : 1;
     let line: Cell[] = [];
     const cellKey = (c: Cell): string => (c.kind === "group" ? `group:${c.group.id}` : c.item.key);
+    /** the mark the next line pushed opens with, while a new part is just starting */
+    let opening: string | null = null;
     const flush = (): void => {
-      if (line.length) out.push({ key: cellKey(line[0]), cells: line });
+      if (line.length) out.push({ key: cellKey(line[0]), cells: line, ...(opening ? { mark: { label: opening, count: 0 } } : {}) });
+      if (line.length) opening = null;
       line = [];
     };
+    const place = new Map(items.map((item, i) => [groupKeyOf(item), i]));
+    const at = (item: Item): number => place.get(groupKeyOf(item)) ?? Number.MAX_SAFE_INTEGER;
+    const markOf = (item: Item): string => {
+      if (timeline === "years") return item.kind === "album" && item.row.album.year ? String(item.row.album.year) : T("No year");
+      if (item.kind === "album") return letterOf(sort.by === "artist" ? item.row.album.artist : item.row.album.title);
+      return letterOf(titleOf(item));
+    };
+    let part: string | null = null;
+    const counts = new Map<string, number>();
     for (const e of arrangeGroups(groups, items, groupKeyOf)) {
+      if (timeline) {
+        // A group stands where its first one in the order would: under that one's letter or year.
+        const first = "entry" in e ? e.entry : e.members.reduce((a, b) => (at(b) < at(a) ? b : a), e.members[0]);
+        const mark = first ? markOf(first) : "#";
+        if (mark !== part) {
+          flush();
+          part = mark;
+          opening = mark;
+        }
+        counts.set(mark, (counts.get(mark) ?? 0) + ("entry" in e ? 1 : e.members.length));
+      }
       if ("entry" in e) line.push({ kind: "item", item: e.entry });
       else {
         line.push({ kind: "group", group: e.group, members: e.members });
@@ -290,8 +342,10 @@ export function ExploreList() {
       if (line.length === size) flush();
     }
     flush();
+    for (const l of out) if (l.mark) l.mark.count = counts.get(l.mark.label) ?? 0;
     return out;
-  }, [groups, items, open, layout, tab]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groups, items, open, layout, tab, timeline, sort.by]);
 
   const openItem = useCallback(
     (item: Item) => {
@@ -538,6 +592,18 @@ export function ExploreList() {
         renderItem={({ item: line }) =>
           tab === "genres" ? (
             <View style={[styles.genreRow, !!line.inGroup && styles.groupFrame]}>{line.cells.map(genreTileOf)}</View>
+          ) : layout === "grid" && timeline ? (
+            <View style={styles.timeLine}>
+              <View style={styles.timeBody}>
+                {!!line.mark && (
+                  <View style={styles.markHead} pointerEvents="none">
+                    <Text style={[styles.markLabel, timeline === "years" && styles.yearLabel]}>{line.mark.label}</Text>
+                    <Text style={styles.markCount}>{unitLine(tab, line.mark.count)}</Text>
+                  </View>
+                )}
+                <View style={[styles.tiles, styles.timeTiles, !!line.inGroup && styles.groupFrame]}>{line.cells.map(tileOf)}</View>
+              </View>
+            </View>
           ) : layout === "grid" ? (
             <View style={[styles.tiles, !!line.inGroup && styles.groupFrame]}>{line.cells.map(tileOf)}</View>
           ) : (
@@ -608,6 +674,15 @@ const styles = StyleSheet.create({
   sortText: { color: colors.ink, fontSize: 13, fontWeight: "500" },
   layout: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
   tiles: { flexDirection: "row", gap: GAP, paddingHorizontal: SIDE, paddingBottom: 18 },
+  /** a part of the timeline: its letter or year at the very left over its tiles (no rail on the phone: the user, 2026-11-27) */
+  timeLine: { flexDirection: "row" },
+  timeBody: { flex: 1, minWidth: 0 },
+  timeTiles: {},
+  /** the letter or the year, large, upright and readable, only its very foot behind the first row's covers */
+  markHead: { flexDirection: "row", alignItems: "flex-end", gap: 12, paddingHorizontal: SIDE, height: 70, marginBottom: -8 },
+  markLabel: { color: "rgba(255,255,255,0.62)", fontSize: 72, fontWeight: "900", lineHeight: 78, letterSpacing: -2, includeFontPadding: false },
+  yearLabel: { fontSize: 56, lineHeight: 62, letterSpacing: -2 },
+  markCount: { color: colors.dim, fontSize: 13, fontWeight: "600", marginBottom: 18 },
   /** what an open group holds, as tiles: framed under it */
   groupFrame: { backgroundColor: "rgba(255,255,255,0.04)", paddingTop: 10 },
   openTile: { opacity: 1 },

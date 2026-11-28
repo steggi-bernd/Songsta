@@ -14,7 +14,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { Clock3, FileDown, ListPlus, Pause, Play } from "lucide-react";
 import { Artwork, Btn, EmptyState, ErrorState, Pills } from "../components/primitives";
-import { genresOfTrack } from "../lib/albumGenres";
+import { genreProfileOf, useAlbumGenres } from "../lib/albumGenres";
+import { creditGenres, enoughGenreCoverage } from "../lib/genreProfile";
 import { useLibraryIndex } from "../lib/catalogIndex";
 import { plural } from "../lib/format";
 import { artistRoute, leadArtist } from "../lib/libraryCore";
@@ -31,6 +32,10 @@ import { HistoryList, exportListeningHistory, useListeningHistory } from "../com
 import { pageSlides } from "../lib/slidePaging";
 import { useSettings } from "../stores/settings";
 import { ListeningCalendar } from "../components/ListeningCalendar";
+import { replayFirstHeard, replayLineHeight, replayText, replayTextUnits, replayWordLength } from "../lib/replayCopy";
+import { replayHeadline } from "../lib/replayVariants";
+import { periodId } from "../lib/replayStories";
+import { countText, unitCount } from "../lib/counts";
 
 interface Entry {
   id: string;
@@ -56,6 +61,10 @@ interface Summary {
   days: { date: string; ms: number }[];
   period: string;
   months: string[];
+  /** songs back after a long pause (src/lib/replayStories.ts) */
+  comebacks?: (Entry & { lastBefore: number; days: number })[];
+  /** artists heard for the first time in the period */
+  newFaces?: { key: string; name: string; thumb?: string; ms: number; rank: number }[];
 }
 
 const PERIODS = [
@@ -103,15 +112,13 @@ function useWidth<E extends HTMLElement>(): [RefObject<E>, number] {
  * from the page's width (not the window's, which the panels share); a word longer than a line breaks
  * rather than running off the page.
  */
-function Headline({ first, accent, size, room, right = false }: { first: string; accent: string; size: number; room?: number; right?: boolean }) {
+function Headline({ text, size, room, right = false }: { text: string; size: number; room?: number; right?: boolean }) {
   // Its longest word fits the room it has: the type gets smaller rather than a word breaking ("Gleic-her").
-  const longest = Math.max(1, ...`${first} ${accent}`.split(/\s+/).map((word) => word.length));
-  const fitted = Math.max(24, room ? Math.min(size, Math.floor(room / (longest * 0.6))) : size);
+  const longest = replayWordLength(text);
+  const fitted = Math.max(24, room ? Math.min(size, Math.floor(room / (longest * 0.6)), Math.floor(room * 2 / replayTextUnits(text))) : size);
   return (
-    <h2 className={`font-display font-black tracking-[-0.06em] leading-[0.92] text-ink-hi break-words ${right ? "text-right" : ""}`} style={{ fontSize: fitted }}>
-      {first}
-      <br />
-      <span className="italic text-accent">{accent}</span>
+    <h2 className={`font-display font-black tracking-[-0.06em] text-ink-hi break-words ${right ? "text-right" : ""}`} style={{ fontSize: fitted, lineHeight: replayLineHeight(0.92) }}>
+      {text}
     </h2>
   );
 }
@@ -279,6 +286,7 @@ export function ReplayView() {
   const navigate = useUI((s) => s.navigate);
   const { history, liked, playlists } = useLibrary();
   const byId = useCatalog((s) => s.byId);
+  const profiles = useAlbumGenres(s => s.profiles);
   const { albums: libAlbums, artists: libArtists } = useLibraryIndex();
   const [root, width] = useWidth<HTMLDivElement>();
   // The room a section has inside the page's side margins.
@@ -422,8 +430,7 @@ export function ReplayView() {
       const source = e.id.startsWith("jf:") ? "jf" : e.id.startsWith("ss:") ? "ss" : e.id.startsWith("local:") ? "local" : null;
       if (source) sources[source] += e.ms;
       if (!t) continue;
-      const genre = genresOfTrack(t)[0];
-      if (genre) genres.set(genre, (genres.get(genre) ?? 0) + e.ms);
+      creditGenres(genres, genreProfileOf(t, profiles), e.ms);
       const name = (t.codec || t.container || "").toUpperCase();
       const lossless = t.lossless || /FLAC|ALAC|WAV|AIFF|APE|WV|DSD/.test(name);
       if (lossless && ((t.bitsPerSample ?? 16) > 16 || (t.sampleRate ?? 44100) > 48000)) formats.hires += e.ms;
@@ -432,13 +439,18 @@ export function ReplayView() {
     }
     const genreTotal = [...genres.values()].reduce((a, b) => a + b, 0);
     return { genres: [...genres.entries()].sort((a, b) => b[1] - a[1]), genreTotal, formats, sources };
-  }, [data, byId]);
+  }, [data, byId, profiles]);
 
   if (error) {
     return <ErrorState title={T("Replay didn't load")} body={T("Give it another try.")} onRetry={() => setNonce((n) => n + 1)} />;
   }
 
   const hasData = !!data && data.totalMs > 0;
+  // Headlines take turns from one calendar period to the next (lib/replayVariants.ts).
+  const pid = periodId(period, new Date());
+  const openingText = hasData ? replayHeadline("intro", pid) : T("Nothing here yet");
+  const comebacks = data?.comebacks ?? [];
+  const newFaces = data?.newFaces ?? [];
   const periodName = period === "month" ? T("This month") : period === "lastMonth" ? T("Last month") : period === "year" ? String(new Date().getFullYear()) : T("All of it");
   const minutes = Math.round((data?.totalMs ?? 0) / 60000);
   const topAlbum = data?.albums[0];
@@ -498,11 +510,15 @@ export function ReplayView() {
   const px = (min: number, share: number, max: number, room = w): number => Math.round(Math.min(max, Math.max(min, room * share)));
   // A two-line title takes at most a fifth of a slide.
   const headSize = Math.round(Math.min(px(38, 0.13, 112), Math.max(32, (h * 0.2) / 1.84)));
-  const headH = headSize * 1.84;
-  const openSize = Math.round(Math.min(px(46, 0.2, 170), Math.max(40, (h * 0.34) / 1.76)));
+  const headH = headSize * replayLineHeight(0.92) * 2;
+  const openSize = Math.round(Math.min(px(46, 0.2, 170), Math.max(40, (h * 0.34) / (replayLineHeight(0.88) * 2)), Math.max(30, w * 2 / replayTextUnits(openingText)), Math.max(30, w / (replayWordLength(openingText) * 0.6))));
   const numberSize = Math.round(Math.min(px(28, 0.075, 64), Math.max(24, h * 0.075)));
   const flowBase = Math.round(Math.min(330, w * 0.27, h * 0.3));
   // N°1: the cover beside the name when there's room, above it when not.
+  // The new stories' picture and name (a comeback, a new face): a little smaller than the album of the period.
+  const albumSideFor = roomy ? Math.round(Math.min(480, w * 0.42, h * 0.8)) : Math.round(Math.max(120, Math.min(360, w - 40, h * 0.42)));
+  const storySide = Math.round(Math.min(340, albumSideFor * 0.78));
+  const storyTitleSize = Math.round(Math.max(30, Math.min(72, storySide * 0.24)));
   const albumSide = roomy ? Math.round(Math.min(480, w * 0.42, h * 0.8)) : Math.round(Math.max(120, Math.min(360, w - 40, h * 0.42)));
   const albumCol = roomy ? w - albumSide + 20 : w;
   const longestWord = Math.max(4, ...(topAlbum?.name ?? "").split(/\s+/).map((word) => word.length));
@@ -538,7 +554,7 @@ export function ReplayView() {
   const freshRows = Math.max(1, Math.floor((h - headH - 40 + 12) / 84));
   const freshShown = (data?.fresh ?? []).slice(0, freshCols * freshRows);
   // Mostly which genre, and how it sounded: one slide when both fit, two when not.
-  const hasGenres = facts.genres.length > 0 && facts.genreTotal > 0;
+  const hasGenres = enoughGenreCoverage(facts.genreTotal, data?.totalMs ?? 0);
   const hasSounds = formatTotal > 0 || sourceTotal > 0;
   const barsSideBySide = w >= 760;
   const soundsTogether = hasGenres && hasSounds && h - headH - 40 - 72 - 44 >= (barsSideBySide ? 128 : 268);
@@ -614,10 +630,9 @@ export function ReplayView() {
           <div className="text-[13px] font-black tracking-[0.3em] text-accent">{T("SONGSTA REPLAY")}</div>
           <Pills wrap options={PERIODS.map((p) => ({ key: p.key, label: p.label }))} value={period} onChange={(k) => setPeriod(k as typeof period)} />
         </div>
-        <h1 className="font-display font-black tracking-[-0.065em] leading-[0.88] text-ink-hi mt-3 break-words" style={{ fontSize: openSize }}>
-          {hasData ? T("{period} was", { period: periodName }) : periodName}
-          <br />
-          <span className="italic text-accent">{hasData ? T("loud.") : T("still quiet.")}</span>
+        <h1 className="font-display font-black tracking-[-0.065em] text-ink-hi mt-3 break-words" style={{ fontSize: openSize, lineHeight: replayLineHeight(0.88) }}>
+          <span className="block text-[18px] tracking-normal mb-3">{periodName}</span>
+          <span className="text-accent" style={{ fontStyle: replayLineHeight() > 1 ? "normal" : "italic" }}>{openingText}</span>
         </h1>
         {loading && <div className="skeleton rounded-2xl mt-8" style={{ height: Math.round(Math.min(260, h * 0.4)) }} />}
         {!loading && !hasData && (
@@ -645,10 +660,10 @@ export function ReplayView() {
               </div>
             )}
             <div className="flex gap-x-12 gap-y-2 flex-wrap items-baseline pt-6">
-              <BigNumber size={numberSize} value={minutes.toLocaleString()} label={T("MINUTES")} />
-              <BigNumber size={numberSize} value={data.plays.toLocaleString()} label={T("PLAYS")} />
-              <BigNumber size={numberSize} value={(data.counts?.tracks ?? data.tracks.length).toLocaleString()} label={T("SONGS")} />
-              <BigNumber size={numberSize} value={(data.counts?.artists ?? data.artists.length).toLocaleString()} label={T("ARTISTS")} />
+              <BigNumber size={numberSize} value={minutes.toLocaleString(textLocale())} label={T("MINUTES")} />
+              <BigNumber size={numberSize} value={data.plays.toLocaleString(textLocale())} label={T("PLAYS")} />
+              <BigNumber size={numberSize} value={(data.counts?.tracks ?? data.tracks.length).toLocaleString(textLocale())} label={T("SONGS")} />
+              <BigNumber size={numberSize} value={(data.counts?.artists ?? data.artists.length).toLocaleString(textLocale())} label={T("ARTISTS")} />
             </div>
           </>
         )}
@@ -698,7 +713,7 @@ export function ReplayView() {
           {/* Five songs, by how often they played: side by side, never over each other. */}
           {five.length > 0 && (
             <Slide height={H} pad={padY}>
-              <Headline room={w} size={headSize} first={T("Five you")} accent={T("couldn't stop.")} />
+              <Headline room={w} size={headSize} text={replayHeadline("topSongs", pid)} />
               <div
                 className={roomy ? "grid mt-10 justify-center" : "flex overflow-x-auto snap-x snap-mandatory mt-8 pb-4"}
                 style={roomy ? { gap: cardGap, gridTemplateColumns: `repeat(5, ${fiveW}px)` } : { gap: cardGap }}
@@ -734,12 +749,67 @@ export function ReplayView() {
             </Slide>
           )}
 
+          {/* Back after a long pause: the song, and the pause as a line from then to now. */}
+          {comebacks.length > 0 && (
+            <Slide height={H} pad={padY} className="bg-[#0c1624]">
+              <Headline room={w} size={headSize} text={replayHeadline("comeback", pid)} />
+              <div className={`mt-10 flex ${roomy ? "items-center gap-12" : "flex-col gap-6"}`}>
+                <button
+                  onClick={() => playSongs(comebacks, 0)}
+                  title={T("Play {title}", { title: comebacks[0].title })}
+                  className="shrink-0 rounded-2xl overflow-hidden shadow-[0_40px_100px_-30px_rgba(0,0,0,0.95)] transition-transform duration-200 hover:-translate-y-1"
+                  style={{ width: storySide, height: storySide, rotate: "-3deg" }}
+                >
+                  <Artwork src={coverOf(comebacks[0])} className="w-full h-full" rounded="rounded-none" iconClassName="w-12 h-12" alt="" />
+                </button>
+                <div className="min-w-0 flex-1">
+                  <div className="font-display font-black tracking-[-0.04em] leading-[0.95] text-white break-words" style={{ fontSize: storyTitleSize }}>
+                    {comebacks[0].title}
+                  </div>
+                  <div className="mt-2 text-[15px] text-zinc-300">{comebacks[0].artist}</div>
+                  <div className="mt-8 max-w-[560px]">
+                    <div className="text-center text-[15px] font-extrabold text-white">{T("{days} days apart", { days: comebacks[0].days })}</div>
+                    <div className="relative mt-3 h-3">
+                      <span className="absolute inset-x-0 top-1/2 h-[2px] -translate-y-1/2 bg-sky-300/50" />
+                      <span className="absolute left-0 top-1/2 w-3 h-3 -translate-y-1/2 rounded-full bg-sky-300" />
+                      <span className="absolute right-0 top-1/2 w-3 h-3 -translate-y-1/2 rounded-full bg-sky-300" />
+                    </div>
+                    <div className="mt-2 flex justify-between text-[12px] text-zinc-400">
+                      <span>
+                        {T("then")} · {new Date(comebacks[0].lastBefore).toLocaleDateString(textLocale(), { month: "long", year: "numeric" })}
+                      </span>
+                      <span>{T("now")}</span>
+                    </div>
+                  </div>
+                  <div className="mt-8 flex items-center gap-3 flex-wrap">
+                    <button
+                      onClick={() => playSongs(comebacks, 0)}
+                      className="h-11 px-5 rounded-full bg-sky-300 text-[#0b0b0d] text-[14px] font-extrabold hover:brightness-110 active:scale-95 transition"
+                    >
+                      {T("Play the comebacks")}
+                    </button>
+                    {comebacks.slice(1, 5).map((c, i) => (
+                      <button
+                        key={c.id}
+                        onClick={() => playSongs(comebacks, i + 1)}
+                        title={`${c.title} · ${T("{days} days apart", { days: c.days })}`}
+                        className="w-11 h-11 shrink-0 rounded-lg overflow-hidden transition-transform hover:scale-105"
+                      >
+                        <Artwork src={coverOf(c)} className="w-full h-full" rounded="rounded-none" iconClassName="w-4 h-4" alt="" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </Slide>
+          )}
+
           {/* Prime time, on a clock. */}
           {hourTotal > 0 && (
             <Slide height={H} pad={padY} className="bg-[#101013]">
               <div className={wide ? "flex items-center gap-12" : "flex flex-col gap-8"}>
                 <div className="flex-1 min-w-0">
-                  <Headline room={wide ? w - clockSize - 48 : w} size={wide ? Math.round(Math.min(px(38, 0.2, 112, w - clockSize - 48), headSize * 1.1)) : headSize} first={T("Your prime time")} accent={T("was at {time}.", { time: fmtClock(peakHour) })} />
+                  <Headline room={wide ? w - clockSize - 48 : w} size={wide ? Math.round(Math.min(px(38, 0.2, 112, w - clockSize - 48), headSize * 1.1)) : headSize} text={replayText("peakHour", { time: fmtClock(peakHour) })} />
                   <p className="text-[16px] text-ink-dim mt-4 max-w-[440px]">{T("Each ray is an hour of the day, as long as you listened then. Point at one.")}</p>
                 </div>
                 <HourClock hours={data.hours} size={clockSize} />
@@ -750,7 +820,7 @@ export function ReplayView() {
           {/* The pulse: the period as records on a wave, the bigger the more played. */}
           {pulse.length > 2 && (
             <Slide height={H} pad={padY}>
-              <Headline room={w} size={headSize} first={T("It had a")} accent={T("pulse.")} />
+              <Headline room={w} size={headSize} text={replayText("pulse")} />
               <p className="text-[16px] text-ink-dim mt-5 min-h-[24px]">
                 {pulseAt !== null ? T("{label}: {time}", { label: pulse[pulseAt].label, time: fmtHours(pulse[pulseAt].ms) }) : T("The bigger the record, the more played then.")}
               </p>
@@ -781,7 +851,7 @@ export function ReplayView() {
           {/* Your day of the week. */}
           {weekdays.some((d) => d.ms > 0) && (
             <Slide height={H} pad={padY} className="bg-[#101013]">
-              <Headline room={w} size={headSize} first={weekdays[bestDay].long} accent={T("was your day.")} />
+              <Headline room={w} size={headSize} text={replayText("weekHighlight", { weekday: weekdays[bestDay].long })} />
               <div className="flex items-end gap-3 mt-8" style={{ height: barsH }} onPointerMove={pickDay} onPointerLeave={() => setDayAt(null)}>
                 {weekdays.map((d, i) => {
                   const lit = dayAt === i || (dayAt === null && i === bestDay);
@@ -807,14 +877,14 @@ export function ReplayView() {
               pad={padY}
               back={<div aria-hidden className="absolute inset-0" style={{ background: "radial-gradient(900px 340px at 50% 0%, rgb(var(--accent) / 0.13), transparent 70%)" }} />}
             >
-              <ListeningCalendar days={allDays} width={w} height={h} head={<Headline room={w} size={headSize} first={T("Your year,")} accent={T("day by day.")} />} />
+              <ListeningCalendar days={allDays} width={w} height={h} head={<Headline room={w} size={headSize} text={replayText("calendar")} />} />
             </Slide>
           )}
 
           {/* The faces: the top artists side by side, the first the largest. */}
           {faces.length > 0 && (
             <Slide height={H} pad={padY}>
-              <Headline right room={w} size={headSize} first={T("The faces")} accent={T("of it all.")} />
+              <Headline right room={w} size={headSize} text={replayText("artists")} />
               <div className={facesNarrow ? "flex items-end overflow-x-auto snap-x snap-mandatory mt-8 pb-4" : "flex items-end justify-center mt-8"} style={{ gap: 20 }}>
                 {faces.map((a, i) => {
                   const size = faceSize(i);
@@ -843,10 +913,52 @@ export function ReplayView() {
             </Slide>
           )}
 
+          {/* A new face: an artist heard for the first time, and where they stand among the period's artists. */}
+          {newFaces.length > 0 && (
+            <Slide height={H} pad={padY}>
+              <Headline room={w} size={headSize} text={replayHeadline("newFace", pid, { artist: newFaces[0].name })} />
+              <div className={`mt-10 flex ${roomy ? "items-center gap-12" : "flex-col gap-6"}`}>
+                <button
+                  onClick={() => openArtist(newFaces[0].name)}
+                  title={T("Open {name}", { name: newFaces[0].name })}
+                  className="shrink-0 rounded-full overflow-hidden shadow-[0_40px_100px_-30px_rgba(0,0,0,0.95)] transition-transform duration-200 hover:scale-[1.02]"
+                  style={{ width: storySide, height: storySide }}
+                >
+                  <Artwork src={newFaces[0].thumb || artistThumbs[newFaces[0].name] || ""} className="w-full h-full" rounded="rounded-none" iconClassName="w-12 h-12" alt="" />
+                </button>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13px] font-black tracking-[0.2em] text-accent">{T("FIRST HEARD IN THIS PERIOD")}</div>
+                  <div className="mt-3 font-display font-black tracking-[-0.05em] leading-[0.92] text-white break-words" style={{ fontSize: storyTitleSize }}>
+                    {newFaces[0].name}
+                  </div>
+                  <span className="inline-block mt-5 px-4 py-2 bg-white text-[#0b0b0d] text-[15px] font-extrabold" style={{ rotate: "-1.5deg" }}>
+                    {fmtHours(newFaces[0].ms)} — {T("No. {rank} of your artists", { rank: newFaces[0].rank })}
+                  </span>
+                  {newFaces.length > 1 && (
+                    <div className="mt-8 flex gap-3 flex-wrap">
+                      {newFaces.slice(1).map((a) => (
+                        <button
+                          key={a.key}
+                          onClick={() => openArtist(a.name)}
+                          className="flex items-center gap-2.5 rounded-full bg-white/[0.07] pr-4 hover:bg-white/[0.13] transition-colors"
+                        >
+                          <span className="w-10 h-10 rounded-full overflow-hidden">
+                            <Artwork src={a.thumb || artistThumbs[a.name] || ""} className="w-full h-full" rounded="rounded-none" iconClassName="w-4 h-4" alt="" />
+                          </span>
+                          <span className="text-[14px] font-bold text-white">{a.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </Slide>
+          )}
+
           {/* New to you. */}
           {(data.freshCount ?? 0) > 0 && freshShown.length > 0 && (
             <Slide height={H} pad={padY} className="bg-[#101013]">
-              <Headline room={w} size={headSize} first={plural(data.freshCount ?? 0, T("song"), T("songs"))} accent={T("were new to you.")} />
+              <Headline room={w} size={headSize} text={replayFirstHeard(data.freshCount ?? 0)} />
               <div className="grid gap-3 mt-8" style={{ gridTemplateColumns: `repeat(${freshCols}, minmax(0, 1fr))` }}>
                 {freshShown.map((t, i, list) => (
                   <button key={t.id} onClick={() => playSongs(list, i)} className="flex items-center gap-3 p-2 pr-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] transition-colors text-left min-w-0">
@@ -864,7 +976,7 @@ export function ReplayView() {
           {/* Mostly which genre, and how it sounded and where it came from. */}
           {hasGenres && (
             <Slide height={H} pad={padY}>
-              <Headline room={w} size={headSize} first={T("Mostly")} accent={`${facts.genres[0][0]}.`} />
+              <Headline room={w} size={headSize} text={replayText("genreFocus", { genre: facts.genres[0][0] })} />
               <div className="mt-8">{genreBar}</div>
               {soundsTogether && <div className="mt-11">{soundBars}</div>}
             </Slide>
@@ -879,7 +991,7 @@ export function ReplayView() {
           <Slide height={H} pad={padY} className="bg-[#101013]">
             <div className={ticketRow ? "flex items-center gap-12" : "flex flex-col gap-8"}>
               <div className="flex-1 min-w-0">
-                <Headline room={ticketRow ? w - ticketW - 48 : w} size={headSize} first={T("Same seat")} accent={T("next time?")} />
+                <Headline room={ticketRow ? w - ticketW - 48 : w} size={headSize} text={replayHeadline("outro", pid)} />
                 <div className="flex gap-3 mt-7 flex-wrap">
                   <Btn variant="white" size="md" icon={Play} onClick={() => playSongs(topSongs)}>{T("Play your top songs")}</Btn>
                   <Btn variant="glass" size="md" icon={ListPlus} onClick={keepAsPlaylist}>{T("Keep them as a playlist")}</Btn>
@@ -895,7 +1007,7 @@ export function ReplayView() {
                     {periodName}
                   </div>
                   <div className="text-[13px] font-bold leading-[1.7] mt-2">
-                    <div className="truncate">{T("{minutes} minutes · {plays} plays", { minutes: minutes.toLocaleString(), plays: data.plays.toLocaleString() })}</div>
+                    <div className="truncate">{`${unitCount(minutes, "minute")} · ${countText(data.plays, "play")}`}</div>
                     {data.artists[0] && <div className="truncate">{T("Headliner: {name}", { name: data.artists[0].name })}</div>}
                     {topAlbum && <div className="truncate">{T("Album: {name}", { name: topAlbum.name })}</div>}
                   </div>

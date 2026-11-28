@@ -13,6 +13,7 @@ import { usePlayer } from "../stores/player";
 import { tintHoverHandlers, useUI } from "../stores/ui";
 import type { Track } from "../types";
 import { Artwork, PlayOverlay } from "./primitives";
+import { useDrag } from "../lib/dnd";
 import { T } from "../lib/i18n";
 
 const NO_TRACKS: Track[] = [];
@@ -80,6 +81,7 @@ function Tile({
   art,
   rootRef,
   fluid,
+  dragProps,
 }: {
   thumb: string;
   round?: boolean;
@@ -94,10 +96,13 @@ function Tile({
   rootRef?: RefObject<HTMLDivElement>;
   /** fills its grid cell instead of keeping a shelf card's width */
   fluid?: boolean;
+  /** from useDrag: the tile drags as a whole album or mix, into the queue */
+  dragProps?: ReturnType<typeof useDrag>["props"];
 }) {
   const shape = round ? "rounded-full" : "rounded-xl";
   return (
     <div
+      {...dragProps}
       ref={rootRef}
       role="button"
       tabIndex={0}
@@ -130,8 +135,10 @@ function Tile({
 export function AlbumTile({ album, subtitle, fluid }: { album: LibAlbum; subtitle?: string; fluid?: boolean }) {
   const navigate = useUI((s) => s.navigate);
   const { active, playing } = useCollectionPlayback(album.tracks);
+  const drag = useDrag({ collection: { title: album.title, sub: T("Album"), thumb: album.thumb, tracks: album.tracks } });
   return (
     <Tile
+      dragProps={drag.props}
       fluid={fluid}
       thumb={album.thumb}
       title={album.title}
@@ -250,8 +257,10 @@ export function CoverCollage({ tracks, className = "" }: { tracks: Track[]; clas
 export function MixTile({ title, subtitle, tracks, route }: { title: string; subtitle: string; tracks: Track[]; route: string }) {
   const navigate = useUI((s) => s.navigate);
   const { active, playing } = useCollectionPlayback(tracks);
+  const drag = useDrag({ collection: { title, sub: T("Mix"), thumb: tracks[0]?.thumb, tracks } });
   return (
     <Tile
+      dragProps={drag.props}
       thumb={tracks[0]?.thumb ?? ""}
       title={title}
       subtitle={subtitle}
@@ -301,7 +310,8 @@ export function BigPlayButton({
 
 /** Compact quick-access tile (the home page's top grid, Spotify-style). */
 /** `className`: its own background, as over the cover wall at the head of Home. */
-export function QuickTile({ title, thumb, art, onOpen, onPlay, className }: { title: string; thumb?: string; art?: ReactNode; onOpen: () => void; onPlay: () => void; className?: string }) {
+/** Without `onPlay` the tile only leads somewhere (a page of its own): a chevron stands where Play would. */
+export function QuickTile({ title, thumb, art, onOpen, onPlay, className }: { title: string; thumb?: string; art?: ReactNode; onOpen: () => void; onPlay?: () => void; className?: string }) {
   return (
     <div
       role="button"
@@ -313,6 +323,11 @@ export function QuickTile({ title, thumb, art, onOpen, onPlay, className }: { ti
     >
       <div className="w-16 h-16 shrink-0 overflow-hidden">{art ?? <Artwork src={thumb} rounded="rounded-none" className="w-16 h-16" iconClassName="w-5 h-5" />}</div>
       <span className="flex-1 min-w-0 text-[14px] font-bold text-ink-hi truncate">{title}</span>
+      {!onPlay ? (
+        <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0 text-ink-hi/45 group-hover:text-ink-hi transition-colors" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          <path d="m9 18 6-6-6-6" />
+        </svg>
+      ) : (
       <button
         title={T("Play {title}", { title })}
         aria-label={T("Play {title}", { title })}
@@ -326,6 +341,7 @@ export function QuickTile({ title, thumb, art, onOpen, onPlay, className }: { ti
           <path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14z" />
         </svg>
       </button>
+      )}
     </div>
   );
 }

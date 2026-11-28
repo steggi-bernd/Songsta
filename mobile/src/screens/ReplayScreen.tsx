@@ -11,6 +11,11 @@
  * phone's and, with a sync service, every other device's (stores/listens.ts); nothing estimated.
  */
 import { useNavigation } from "@react-navigation/native";
+import { enoughGenreCoverage } from "../../../src/lib/genreProfile";
+import { replayFirstHeard, replayLineHeight, replayText, replayTextUnits, replayWordLength } from "../../../src/lib/replayCopy";
+import { replayHeadline } from "../../../src/lib/replayVariants";
+import { periodId, type Comeback, type NewFace } from "../../../src/lib/replayStories";
+import { countText, unitCount } from "../../../src/lib/counts";
 import { LinearGradient } from "expo-linear-gradient";
 import { StatusBar } from "expo-status-bar";
 import { Play, X } from "lucide-react-native";
@@ -71,6 +76,8 @@ const LOOK = {
   day: { back: "#fbbf24", ink: "#1c1002" },
   faces: { back: "#f4efe6", ink: "#1c1917" },
   fresh: { back: "#7dd3fc", ink: "#082f49" },
+  back: { back: "#93c5fd", ink: "#0b1b3a" },
+  face: { back: "#f9a8d4", ink: "#3b0a24" },
   mostly: { back: "#ede9fe", ink: "#1e1b4b" },
   ticket: { back: "#4c1d95", ink: "#ffffff", pick: "#c4b5fd", dark: true },
 } satisfies Record<string, Look>;
@@ -88,7 +95,7 @@ const count = (n: number): string => n.toLocaleString(textLocale());
 function fmtHours(ms: number): string {
   const h = ms / 3_600_000;
   if (h < 1) return T("{minutes} min", { minutes: Math.max(1, Math.round(ms / 60000)) });
-  const hours = h < 10 ? h.toLocaleString(textLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : String(Math.round(h));
+  const hours = h < 10 ? h.toLocaleString(textLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : Math.round(h).toLocaleString(textLocale());
   return T("{hours} hrs", { hours });
 }
 
@@ -109,7 +116,7 @@ function rowLabel(r: PulseRow): string {
   return T("{weekday} {day}", { weekday: d.toLocaleDateString(textLocale(), { weekday: "short" }).replace(/\.$/, ""), day: d.getDate() });
 }
 
-const longestWord = (text: string): number => Math.max(4, ...text.split(/\s+/).map((w) => w.length));
+const longestWord = (text: string): number => Math.max(4, replayWordLength(text));
 
 interface CoverIndex {
   byId: Map<string, string>;
@@ -202,23 +209,21 @@ function useRoom(): [number, (e: LayoutChangeEvent) => void] {
  * Big type, tight. The lines are closer than the font's own height, so the first line's top and the last
  * line's bottom lose a little of the glyphs: the room above keeps an umlaut whole, the room below a g, p or y.
  */
-const bigType = (size: number) => ({ fontSize: size, lineHeight: Math.round(size * 0.96), letterSpacing: -size * 0.045, paddingTop: Math.round(size * 0.1), paddingBottom: Math.round(size * 0.16) });
+const bigType = (size: number) => ({ fontSize: size, lineHeight: Math.round(size * replayLineHeight()), letterSpacing: -size * 0.045, paddingTop: Math.round(size * 0.1), paddingBottom: Math.round(size * 0.16) });
 
 /** A size at which all of `text` fits in `lines` lines of `width`: no word broken, nothing cut off, as big as `max`. */
 function fitType(text: string, width: number, max: number, lines: number, min = 22): number {
   const byWord = width / (longestWord(text) * 0.6);
-  const byLines = (width * lines) / (Math.max(1, text.length) * 0.62);
+  const byLines = (width * lines) / replayTextUnits(text);
   return Math.round(Math.max(min, Math.min(max, byWord, byLines)));
 }
 
 /** Big type in two parts, the second in italics: as big as the look asks, smaller where a word wouldn't fit. */
-function Headline({ first, accent, size, width, look, pick }: { first: string; accent: string; size: number; width: number; look: Look; pick?: boolean }) {
-  const fit = Math.round(Math.min(size, width / (longestWord(`${first} ${accent}`) * 0.6)));
+function Headline({ text, size, width, look, pick }: { text: string; size: number; width: number; look: Look; pick?: boolean }) {
+  const fit = fitType(text, width, size, 2);
   return (
-    <Text style={[styles.heavy, bigType(fit), { color: look.ink }]}>
-      {first}
-      {"\n"}
-      <Text style={[styles.italic, pick && look.pick ? { color: look.pick } : null]}>{accent}</Text>
+    <Text style={[styles.heavy, bigType(fit), { color: pick && look.pick ? look.pick : look.ink }]}>
+      {text}
     </Text>
   );
 }
@@ -283,13 +288,13 @@ function OpenSlide(props: {
   period: ReplayPeriod;
   onPeriod: (p: ReplayPeriod) => void;
   name: string;
-  quiet: string;
   covers: string[];
   numbers: { value: number; label: string }[];
 }) {
-  const { k, W, has, source, period, onPeriod, name, quiet, covers, numbers } = props;
+  const { k, W, has, source, period, onPeriod, name, covers, numbers } = props;
   const look = LOOK.open;
-  const size = Math.round(Math.min(64 * k, W / (longestWord(name) * 0.6)));
+  const headline = has ? replayHeadline("intro", periodId(period, new Date())) : T("Nothing here yet");
+  const size = fitType(headline, W, 64 * k, 2);
   const numberSize = Math.round(52 * k);
   return (
     <>
@@ -310,8 +315,9 @@ function OpenSlide(props: {
         </ScrollView>
       </Rise>
       <Rise delay={160}>
+        <Text style={[styles.label, { color: look.ink }]}>{name}</Text>
         <Text style={[styles.heavy, bigType(size), { color: look.ink, marginTop: Math.round(10 * k) }]}>
-          {has ? T("{period} was", { period: name }) : name} <Text style={styles.italic}>{has ? T("loud.") : quiet}</Text>
+          {headline}
         </Text>
       </Rise>
       {!has && <Text style={[styles.empty, { color: look.ink }]}>{T("Play something first — Replay fills in as this phone counts what you listen to.")}</Text>}
@@ -427,7 +433,7 @@ function FirstSlide({ k, W, eyebrow, album, favs, onPlay }: { k: number; W: numb
 }
 
 /** Five songs, by how often they played: the first big, ranks in outline. */
-function FiveSlide({ k, W, five, onPlay }: { k: number; W: number; five: ReplayTop[]; onPlay: (at: number) => void }) {
+function FiveSlide({ k, W, five, onPlay, pid }: { k: number; W: number; five: ReplayTop[]; onPlay: (at: number) => void; pid: string }) {
   const look = LOOK.five;
   const [room, onLayout] = useRoom();
   const r = Math.min(k, room / (150 + (five.length - 1) * 92));
@@ -435,7 +441,7 @@ function FiveSlide({ k, W, five, onPlay }: { k: number; W: number; five: ReplayT
   return (
     <>
       <Rise>
-        <Headline look={look} size={40 * k} width={W} first={T("Five you")} accent={T("couldn't stop.")} />
+        <Headline look={look} size={40 * k} width={W} text={replayHeadline("topSongs", pid)} />
       </Rise>
       <View style={[styles.flex, styles.middle]} onLayout={onLayout}>
         {room > 0 &&
@@ -486,7 +492,7 @@ function PrimeSlide({ k, W, hours }: { k: number; W: number; hours: number[] }) 
   return (
     <>
       <Rise>
-        <Headline look={look} pick size={42 * k} width={W} first={T("Your prime time")} accent={T("was at {time}.", { time: clock(peak) })} />
+        <Headline look={look} pick size={42 * k} width={W} text={replayText("peakHour", { time: clock(peak) })} />
       </Rise>
       <Rise delay={80}>
         <Text style={[styles.note, { color: look.ink }]}>{T("Each bar is an hour, from midnight at the top to 23:00 at the bottom.")}</Text>
@@ -530,7 +536,7 @@ function PulseSlide({ k, W, rows, cover }: { k: number; W: number; rows: PulseRo
   return (
     <>
       <Rise>
-        <Headline look={look} size={62 * k} width={W} first={T("It had a")} accent={T("pulse.")} />
+        <Headline look={look} size={62 * k} width={W} text={replayText("pulse")} />
       </Rise>
       <Rise delay={80}>
         <Text style={[styles.note, { color: look.ink }]}>{rows[0]?.unit === "month" ? T("Each row is a month. The wider, the more played.") : T("Each row is a day. The wider, the more played.")}</Text>
@@ -584,7 +590,7 @@ function DaySlide({ k, W, weekdays, names }: { k: number; W: number; weekdays: n
   return (
     <>
       <Rise>
-        <Headline look={look} size={50 * k} width={W} first={names[best].long} accent={T("was your day.")} />
+        <Headline look={look} size={50 * k} width={W} text={replayText("weekHighlight", { weekday: names[best].long })} />
       </Rise>
       <View style={[styles.flex, styles.middle]} onLayout={onLayout}>
         {room > 0 &&
@@ -622,7 +628,7 @@ function FacesSlide({ k, W, faces, photo, total, onOpen }: { k: number; W: numbe
   return (
     <>
       <Rise>
-        <Headline look={look} size={48 * k} width={W} first={T("The faces")} accent={T("behind it.")} />
+        <Headline look={look} size={48 * k} width={W} text={replayText("artists")} />
       </Rise>
       <View style={[styles.flex, styles.middle]} onLayout={onLayout}>
         {room > 0 && (
@@ -670,18 +676,12 @@ function FacesSlide({ k, W, faces, photo, total, onOpen }: { k: number; W: numbe
 function FreshSlide({ k, W, total, fresh, onPlay }: { k: number; W: number; total: number; fresh: ReplayTop[]; onPlay: (at: number) => void }) {
   const look = LOOK.fresh;
   const [room, onLayout] = useRoom();
-  const numSize = Math.round(Math.min(290 * k, (W * 0.5) / (String(total).length * 0.6)));
   const rowH = Math.round(46 * Math.min(1, k));
   const shown = fresh.slice(0, Math.min(10, Math.floor((room + 6) / (rowH + 6))));
   return (
     <>
-      <Rise style={styles.freshHead}>
-        <Text style={[styles.freshNumber, { color: look.ink, fontSize: numSize, letterSpacing: -numSize * 0.07, marginTop: -Math.round(numSize * 0.2), marginBottom: -Math.round(numSize * 0.24) }]}>{total}</Text>
-        <View style={[styles.freshWords, { paddingTop: Math.round(numSize * 0.1) }]}>
-          <Text style={[styles.heavy, { color: look.ink, fontSize: Math.round(36 * k), letterSpacing: -1.4 }]}>{total === 1 ? T("Song") : T("Songs")}</Text>
-          <Text style={[styles.heavy, styles.italic, { color: look.ink, fontSize: Math.round(30 * k), lineHeight: Math.round(31 * k), letterSpacing: -1.2, paddingBottom: Math.round(6 * k) }]}>{total === 1 ? T("was new to you.") : T("were new to you.")}</Text>
-          <Text style={[styles.note, { color: look.ink }]}>{T("heard for the first time")}</Text>
-        </View>
+      <Rise>
+        <Headline look={look} size={48 * k} width={W} text={replayFirstHeard(total)} />
       </Rise>
       <View style={[styles.flex, styles.middle]} onLayout={onLayout}>
         {shown.map((t, i) => (
@@ -708,6 +708,84 @@ function FreshSlide({ k, W, total, fresh, onPlay }: { k: number; W: number; tota
   );
 }
 
+/** Back after a long pause: the song, and the pause as a line from then to now; the others to play. */
+function ComebackSlide({ k, W, pid, songs, onPlay }: { k: number; W: number; pid: string; songs: Comeback[]; onPlay: (at: number) => void }) {
+  const look = LOOK.back;
+  const top = songs[0];
+  const side = Math.round(Math.min(W * 0.62, 230 * k));
+  const then = new Date(top.lastBefore).toLocaleDateString(textLocale(), { month: "long", year: "numeric" });
+  return (
+    <>
+      <Rise>
+        <Headline look={look} size={50 * k} width={W} text={replayHeadline("comeback", pid)} />
+      </Rise>
+      <View style={[styles.flex, styles.center]}>
+        <Rise delay={140}>
+          <Pressable onPress={() => onPlay(0)} accessibilityLabel={T("Play {title}", { title: top.title })} style={{ transform: [{ rotate: "-3deg" }] }}>
+            <Cover uri={top.thumb} size={side} radius={14} />
+          </Pressable>
+        </Rise>
+        <Rise delay={240} style={{ alignSelf: "stretch", marginTop: 18 * k }}>
+          <Text numberOfLines={2} style={{ color: look.ink, fontSize: Math.round(26 * k), fontWeight: "900", letterSpacing: -0.6, textAlign: "center" }}>
+            {top.title}
+          </Text>
+          <Text numberOfLines={1} style={{ color: look.ink, opacity: 0.7, fontSize: 14, textAlign: "center", marginTop: 2 }}>
+            {top.artist}
+          </Text>
+          <Text style={{ color: look.ink, fontSize: 15, fontWeight: "800", textAlign: "center", marginTop: 18 * k }}>{T("{days} days apart", { days: top.days })}</Text>
+          <View style={{ height: 14, justifyContent: "center", marginTop: 8, marginHorizontal: 8 }}>
+            <View style={{ height: 2, backgroundColor: look.ink, opacity: 0.45 }} />
+            <View style={{ position: "absolute", left: 0, width: 12, height: 12, borderRadius: 6, backgroundColor: look.ink }} />
+            <View style={{ position: "absolute", right: 0, width: 12, height: 12, borderRadius: 6, backgroundColor: look.ink }} />
+          </View>
+          <View style={{ flexDirection: "row", justifyContent: "space-between", marginTop: 6, marginHorizontal: 4 }}>
+            <Text style={{ color: look.ink, opacity: 0.7, fontSize: 12 }}>{`${T("then")} · ${then}`}</Text>
+            <Text style={{ color: look.ink, opacity: 0.7, fontSize: 12 }}>{T("now")}</Text>
+          </View>
+        </Rise>
+      </View>
+      <Rise delay={420} style={styles.foot}>
+        <Pill label={T("Play the comebacks")} onPress={() => onPlay(0)} back={look.ink} ink={look.back} height={Math.round(Math.max(46, 52 * k))} />
+      </Rise>
+    </>
+  );
+}
+
+/** A new face: an artist heard for the first time, where they stand among the period's artists, and the others. */
+function NewFaceSlide({ k, W, pid, faces, photo, onOpen }: { k: number; W: number; pid: string; faces: NewFace[]; photo: (name: string) => string; onOpen: (name: string) => void }) {
+  const look = LOOK.face;
+  const top = faces[0];
+  const side = Math.round(Math.min(W * 0.58, 220 * k));
+  return (
+    <>
+      <Rise>
+        <Headline look={look} size={46 * k} width={W} text={replayHeadline("newFace", pid, { artist: top.name })} />
+      </Rise>
+      <View style={[styles.flex, styles.center]}>
+        <Rise delay={140}>
+          <Pressable onPress={() => onOpen(top.name)} accessibilityLabel={T("Open {name}", { name: top.name })}>
+            <Cover uri={top.thumb || photo(top.name)} size={side} radius={side / 2} />
+          </Pressable>
+        </Rise>
+        <Rise delay={240} style={{ alignItems: "center", marginTop: 16 * k }}>
+          <Text style={{ color: look.ink, fontSize: 12, fontWeight: "900", letterSpacing: 2 }}>{T("FIRST HEARD IN THIS PERIOD")}</Text>
+          <Text style={{ color: look.ink, fontSize: 14, fontWeight: "800", marginTop: 8 }}>{T("No. {rank} of your artists", { rank: top.rank })}</Text>
+        </Rise>
+        {faces.length > 1 && (
+          <Rise delay={340} style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 8, marginTop: 16 * k }}>
+            {faces.slice(1, 4).map((a) => (
+              <Pressable key={a.key} onPress={() => onOpen(a.name)} style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingRight: 10, borderRadius: 18, backgroundColor: alpha(look.ink, 0.1) }}>
+                <Cover uri={a.thumb || photo(a.name)} size={30} radius={15} />
+                <Text numberOfLines={1} style={{ color: look.ink, fontSize: 13, fontWeight: "700", maxWidth: 120 }}>{a.name}</Text>
+              </Pressable>
+            ))}
+          </Rise>
+        )}
+      </View>
+    </>
+  );
+}
+
 /** Mostly which genre, as one tall bar in parts; how it sounded and where it came from under it. */
 function MostlySlide({ k, W, genre, genres, formats, sources }: { k: number; W: number; genre?: string; genres: Part[]; formats: Part[]; sources: Part[] }) {
   const look = LOOK.mostly;
@@ -718,7 +796,7 @@ function MostlySlide({ k, W, genre, genres, formats, sources }: { k: number; W: 
   const column = Math.round(112 * k);
   return (
     <>
-      <Rise>{genre ? <Headline look={look} size={58 * k} width={W} first={T("Mostly")} accent={`${genre}.`} /> : <Headline look={look} size={58 * k} width={W} first={T("How it")} accent={T("sounded.")} />}</Rise>
+      <Rise><Headline look={look} size={58 * k} width={W} text={genre ? replayText("genreFocus", { genre }) : T("How it sounded")} /></Rise>
       <View style={[styles.flex, styles.middle]} onLayout={onLayout}>
         {room > 0 && genres.length > 0 && (
           <Rise delay={160}>
@@ -764,8 +842,9 @@ function TicketSlide(props: {
   onTop: () => void;
   onKeep: () => void;
   onHistory: () => void;
+  pid: string;
 }) {
-  const { k, W, periodName, line, headliner, album, cover, onTop, onKeep, onHistory } = props;
+  const { k, W, periodName, line, headliner, album, cover, onTop, onKeep, onHistory, pid } = props;
   const look = LOOK.ticket;
   const [room, onLayout] = useRoom();
   const cardW = Math.round(W - 24 * k);
@@ -774,7 +853,7 @@ function TicketSlide(props: {
   return (
     <>
       <Rise>
-        <Headline look={look} pick size={44 * k} width={W} first={T("Same seat")} accent={T("next time?")} />
+        <Headline look={look} pick size={44 * k} width={W} text={replayHeadline("outro", pid)} />
       </Rise>
       <View style={[styles.flex, styles.center]} onLayout={onLayout}>
         {room > 0 && (
@@ -934,6 +1013,8 @@ export function ReplayScreen() {
   };
   const albumHere = topAlbum ? albums.find((a) => a.title.toLowerCase() === topAlbum.name.toLowerCase() && (!topAlbum.sub || a.artist.toLowerCase() === topAlbum.sub.toLowerCase())) : undefined;
 
+  // Headlines take turns from one calendar period to the next (src/lib/replayVariants.ts).
+  const pid = periodId(period, new Date());
   const slides = useMemo<StorySlide[]>(() => {
     const list: StorySlide[] = [];
     // The opening's covers: the top albums, then the top songs' where there are fewer than three.
@@ -958,7 +1039,6 @@ export function ReplayScreen() {
             setIndex(0);
           }}
           name={openName}
-          quiet={period === "lastMonth" ? T("was quiet.") : T("is still quiet.")}
           covers={fan}
           numbers={[
             { value: minutes, label: T("MINUTES") },
@@ -984,7 +1064,14 @@ export function ReplayScreen() {
     }
 
     const five = data.tracks.slice(0, 5);
-    if (five.length) list.push({ key: "five", seconds: 10, look: LOOK.five, render: () => <FiveSlide k={k} W={W} five={five} onPlay={(at) => playList(five, at)} /> });
+    if (five.length) list.push({ key: "five", seconds: 10, look: LOOK.five, render: () => <FiveSlide k={k} W={W} five={five} pid={pid} onPlay={(at) => playList(five, at)} /> });
+
+    // Back after a long pause (src/lib/replayStories.ts): only with history reaching back past it.
+    if (facts.comebacks.length) {
+      const back = facts.comebacks.map((c) => ({ ...c, thumb: songCover({ id: c.id, name: c.title, sub: c.artist, thumb: c.thumb }, covers) }));
+      const asTop = back.map((c) => ({ id: c.id, name: c.title, sub: c.artist, thumb: c.thumb, ms: c.ms, plays: c.plays }));
+      list.push({ key: "back", seconds: 8, look: LOOK.back, render: () => <ComebackSlide k={k} W={W} pid={pid} songs={back} onPlay={(at) => playList(asTop, at)} /> });
+    }
 
     if (data.hours.some((ms) => ms > 0)) list.push({ key: "prime", seconds: 8, look: LOOK.prime, render: () => <PrimeSlide k={k} W={W} hours={data.hours} /> });
 
@@ -1005,6 +1092,18 @@ export function ReplayScreen() {
       });
     }
 
+    // A new face: an artist heard for the first time (only with history reaching back far enough).
+    if (facts.newFaces.length) {
+      list.push({
+        key: "face",
+        seconds: 8,
+        look: LOOK.face,
+        render: () => (
+          <NewFaceSlide k={k} W={W} pid={pid} faces={facts.newFaces} photo={(name) => photo({ name, sub: "", thumb: "", ms: 0, plays: 0 })} onOpen={(name) => nav.navigate("Artist", { name })} />
+        ),
+      });
+    }
+
     // New to you; over all of it, every song was, so then there's nothing to tell.
     if (facts.freshCount > 0 && period !== "all") {
       const fresh = facts.fresh.map((t) => ({ ...t, thumb: songCover(t, covers) }));
@@ -1013,9 +1112,10 @@ export function ReplayScreen() {
 
     const formatTotal = facts.formats.hires + facts.formats.lossless + facts.formats.lossy;
     const sourceTotal = facts.sources.local + facts.sources.jf + facts.sources.ss;
-    if (facts.genreTotal > 0 || formatTotal > 0 || sourceTotal > 0) {
+    const hasGenres = enoughGenreCoverage(facts.genreTotal, data.totalMs);
+    if (hasGenres || formatTotal > 0 || sourceTotal > 0) {
       const ink = LOOK.mostly.ink;
-      const genres = shareParts(facts.genres, facts.genreTotal, T("Other")).map((p, i) => ({ ...p, color: i < 4 ? GENRE_COLORS[i] : alpha(ink, 0.16) }));
+      const genres = (hasGenres ? shareParts(facts.genres, facts.genreTotal, T("Other")) : []).map((p, i) => ({ ...p, color: i < 4 ? GENRE_COLORS[i] : alpha(ink, 0.16) }));
       const formats = [
         { label: T("Hi-Res"), share: formatTotal ? facts.formats.hires / formatTotal : 0, color: "#2dd4bf" },
         { label: T("Lossless"), share: formatTotal ? facts.formats.lossless / formatTotal : 0, color: ink },
@@ -1030,7 +1130,7 @@ export function ReplayScreen() {
         key: "mostly",
         seconds: 10,
         look: LOOK.mostly,
-        render: () => <MostlySlide k={k} W={W} genre={facts.genres[0]?.[0]} genres={genres} formats={formats} sources={sources} />,
+        render: () => <MostlySlide k={k} W={W} genre={hasGenres ? facts.genres[0]?.[0] : undefined} genres={genres} formats={formats} sources={sources} />,
       });
     }
 
@@ -1043,13 +1143,14 @@ export function ReplayScreen() {
           k={k}
           W={W}
           periodName={periodName}
-          line={T("{minutes} minutes · {plays} plays", { minutes: count(minutes), plays: count(data.plays) })}
+          line={`${unitCount(minutes, "minute")} · ${countText(data.plays, "play")}`}
           headliner={data.artists[0]?.name}
           album={topAlbum?.name}
           cover={topAlbum?.thumb ?? data.tracks[0]?.thumb}
           onTop={() => playList(data.tracks)}
           onKeep={keepTop}
           onHistory={() => setHistoryOpen(true)}
+          pid={pid}
         />
       ),
     });

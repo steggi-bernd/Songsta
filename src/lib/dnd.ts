@@ -19,6 +19,45 @@ export const TRACK_MIME = "application/x-bytune-track";
 export const PLAYLIST_MIME = "application/x-bytune-playlist";
 /** A queue row's position, alongside its track payload — the queue reorders on it. */
 export const QUEUE_MIME = "application/x-bytune-queue-index";
+/**
+ * A whole album or playlist dragged as one: the queue takes all its songs (the user's wish, 2026-11-23).
+ * Only a marker travels with the drag; the songs wait in `activeCollectionDrag`, read by targets in this window.
+ */
+export const COLLECTION_MIME = "application/x-bytune-collection";
+
+export interface CollectionPayload {
+  title: string;
+  /** what it is, under the title on the drag chip ("Album", "Playlist") */
+  sub: string;
+  thumb?: string;
+  tracks: Track[];
+}
+
+let activeCollectionDrag: CollectionPayload | null = null;
+export function draggedCollection(): CollectionPayload | null {
+  return activeCollectionDrag;
+}
+
+export function dragHasCollection(e: React.DragEvent): boolean {
+  return e.dataTransfer.types.includes(COLLECTION_MIME);
+}
+
+/**
+ * Call from onDragStart to let a whole album or playlist be dropped into the queue. `chip: false` when
+ * the same drag has made its chip already (a playlist's drag, for the folders, did).
+ */
+export function beginCollectionDrag(e: React.DragEvent, collection: CollectionPayload, chip = true): void {
+  if (!collection.tracks.length) return;
+  activeCollectionDrag = collection;
+  e.dataTransfer.setData(COLLECTION_MIME, collection.title);
+  if (!e.dataTransfer.types.includes("text/plain")) e.dataTransfer.setData("text/plain", collection.title);
+  if (chip) composeGhost(e, { thumb: collection.thumb, title: collection.title, sub: collection.sub });
+  const done = (): void => {
+    if (activeCollectionDrag === collection) activeCollectionDrag = null;
+  };
+  // After the drop: the target has read it by then.
+  window.addEventListener("dragend", () => window.setTimeout(done, 0), { once: true, capture: true });
+}
 
 /** The list a song was picked from — its name, its songs and where the song sits in it. */
 export interface TrackSource {
@@ -248,7 +287,12 @@ export function useDrag(
         /** list rows: the list it belongs to (a drop into the queue can branch off into it) */
         from?: TrackSource;
       }
-    | { playlist: PlaylistPayload }
+    | {
+        playlist: PlaylistPayload;
+        /** its songs: given, the queue takes it too */
+        tracks?: Track[];
+      }
+    | { collection: CollectionPayload }
 ): {
   dragging: boolean;
   props: {
@@ -312,7 +356,13 @@ export function useDrag(
             e.dataTransfer.setData(QUEUE_MIME, String(payload.queueIndex));
             e.dataTransfer.effectAllowed = "copyMove";
           }
-        } else beginPlaylistDrag(e, payload.playlist);
+        } else if ("playlist" in payload) {
+          beginPlaylistDrag(e, payload.playlist);
+          if (payload.tracks?.length) beginCollectionDrag(e, { title: payload.playlist.title, sub: T("Playlist"), thumb: payload.playlist.thumb, tracks: payload.tracks }, false);
+        } else {
+          e.dataTransfer.effectAllowed = "copy";
+          beginCollectionDrag(e, payload.collection);
+        }
         suppressClick.current = true;
         document.body.classList.add("bytune-dragging");
         setDragging(true);

@@ -4,7 +4,7 @@
  * A song found in several places (a local file and its Jellyfin copy) is ONE
  * song here too: the queue never holds two copies of it, and "play this
  * song" finds it whichever copy it is handed. Which copy sounds is the
- * engine's business at play time (local first) — invisible to the queue.
+ * engine's business at play time (best reachable quality) — invisible to the queue.
  *
  * Shuffling reorders what comes next, so the list on screen is what actually
  * plays: Next goes down it, Previous back up to the song that was heard.

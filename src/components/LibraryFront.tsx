@@ -25,6 +25,7 @@ import { useLibraryOrder } from "../stores/libraryOrder";
 import { usePlayer } from "../stores/player";
 import { useSettings } from "../stores/settings";
 import { useUI } from "../stores/ui";
+import { useRefreshReport, type ReportLine } from "../lib/refreshAll";
 import { CoverCollage, QuickTile, playCollection, useArtistPhoto } from "./LibraryCards";
 import { LikedCover } from "./LikedCover";
 import { useLibraryMixes } from "./MixGallery";
@@ -48,11 +49,148 @@ function fmtWeek(ms: number): string {
   return hours >= 1 ? T("{hours} hrs", { hours: Math.round(hours) }) : T("{minutes} min", { minutes: Math.max(1, Math.round(ms / 60_000)) });
 }
 
-function greeting(): string {
+type PartOfDay = "morning" | "afternoon" | "evening";
+
+function partOfDay(): PartOfDay {
   const h = new Date().getHours();
-  if (h >= 5 && h < 12) return T("Good morning");
-  if (h >= 12 && h < 18) return T("Good afternoon");
-  return T("Good evening");
+  if (h >= 5 && h < 12) return "morning";
+  if (h >= 12 && h < 18) return "afternoon";
+  return "evening";
+}
+
+/** The greeting for the hour. It changes by itself as the day goes on (looked at twice a minute). */
+function useGreeting(): string {
+  const [part, setPart] = useState(partOfDay);
+  useEffect(() => {
+    const look = window.setInterval(() => setPart(partOfDay()), 30_000);
+    return () => window.clearInterval(look);
+  }, []);
+  return part === "morning" ? T("Good morning") : part === "afternoon" ? T("Good afternoon") : T("Good evening");
+}
+
+/** How long a line of the refresh stays at least, so it can be read; the last one a little longer (as on the phone). */
+const READ_MS = 1250;
+const LAST_MS = 2000;
+
+interface TickerItem {
+  key: string;
+  text: string;
+  tone: ReportLine["tone"] | "greeting";
+}
+
+const TICKER_TONE: Record<Exclude<TickerItem["tone"], "greeting">, string> = {
+  busy: "text-zinc-400",
+  ok: "text-white",
+  warn: "text-[#FFB4A8]",
+  done: "text-accent",
+};
+
+/**
+ * What the greeting's place shows and since when, and the last line of a refresh told there: kept across
+ * Home's remounts, since the refresh reloads the page while it tells its lines.
+ */
+const ticker: { item: TickerItem | null; at: number; told: number } = { item: null, at: 0, told: 0 };
+/** Telling a refresh when Home went: a line shows, and not for long yet. */
+const stillTelling = (): boolean => !!ticker.item && ticker.item.tone !== "greeting" && Date.now() - ticker.at < 10_000;
+
+/** "Good evening" as "Good " and "evening", the last word in the accent: upright, with no full stop (the user's wish, 2026-11-23). */
+function GreetingWords({ words }: { words: string }) {
+  const cut = words.lastIndexOf(" ");
+  return (
+    <FitLine text={words} max={64} min={30}>
+      {cut > 0 ? words.slice(0, cut + 1) : ""}
+      <span className="text-accent">{cut > 0 ? words.slice(cut + 1) : words}</span>
+    </FitLine>
+  );
+}
+
+function TickerLine({ item }: { item: TickerItem }) {
+  if (item.tone === "greeting") return <GreetingWords words={item.text} />;
+  return (
+    <FitLine text={item.text} max={40} min={20} className={`tracking-[-0.03em] ${TICKER_TONE[item.tone]}`}>
+      {item.text}
+    </FitLine>
+  );
+}
+
+/**
+ * Home's greeting, and while the top bar's Refresh runs, what's being read again in its place, as on
+ * the phone (the user's wish, 2026-11-23): a line for each step (lib/refreshAll.ts), each pushed up and
+ * out by the next and shown long enough to read, ending with "All up to date" or what couldn't be
+ * read. Held a moment, then the greeting comes back. A new hour's greeting rolls in the same way.
+ * The greeting, never shown, keeps the room's height, so nothing around it moves while lines change.
+ */
+function GreetingTicker({ greeting }: { greeting: string }) {
+  const lines = useRefreshReport((s) => s.lines);
+  const running = useRefreshReport((s) => s.running);
+  // Put together again in the middle of telling a refresh, it goes on with the line that stood there.
+  const [now, setNow] = useState<TickerItem>(() => (stillTelling() && ticker.item ? ticker.item : { key: "greeting", text: greeting, tone: "greeting" }));
+  const [before, setBefore] = useState<TickerItem | null>(null);
+  const nowRef = useRef(now);
+  const shownAt = useRef(now.tone === "greeting" ? 0 : ticker.at);
+  const greetingRef = useRef(greeting);
+  greetingRef.current = greeting;
+
+  const show = (item: TickerItem): void => {
+    setBefore(nowRef.current);
+    nowRef.current = item;
+    setNow(item);
+    shownAt.current = Date.now();
+    ticker.item = item;
+    ticker.at = shownAt.current;
+  };
+
+  // A refresh over before Home came isn't told again; one under way goes on from where it was.
+  useEffect(() => {
+    const report = useRefreshReport.getState();
+    if (!report.running && !stillTelling()) ticker.told = Math.max(ticker.told, report.lines.at(-1)?.id ?? 0);
+    useRefreshReport.setState((s) => ({ watching: s.watching + 1 }));
+    return () => useRefreshReport.setState((s) => ({ watching: Math.max(0, s.watching - 1) }));
+  }, []);
+
+  // The greeting follows the hour while it shows.
+  useEffect(() => {
+    const current = nowRef.current;
+    if (current.tone === "greeting" && current.text !== greeting) show({ key: `greeting-${Date.now()}`, text: greeting, tone: "greeting" });
+  }, [greeting]);
+
+  useEffect(() => {
+    let timer: number | undefined;
+    const step = (): void => {
+      const current = nowRef.current;
+      const waited = Date.now() - shownAt.current;
+      const report = useRefreshReport.getState();
+      const waiting = report.lines.find((l) => l.id > ticker.told);
+      const isLast = current.tone !== "greeting" && !waiting && !report.running;
+      if (waiting && (current.tone === "greeting" || waited >= READ_MS)) {
+        ticker.told = waiting.id;
+        show({ key: `line-${waiting.id}`, text: waiting.text, tone: waiting.tone });
+        timer = window.setTimeout(step, READ_MS);
+      } else if (isLast && waited >= LAST_MS) {
+        show({ key: `greeting-${Date.now()}`, text: greetingRef.current, tone: "greeting" });
+      } else if (current.tone !== "greeting" || waiting) {
+        timer = window.setTimeout(step, Math.max(60, (isLast ? LAST_MS : READ_MS) - waited));
+      }
+    };
+    step();
+    return () => window.clearTimeout(timer);
+  }, [lines, running]);
+
+  return (
+    <span className="relative block" aria-live="polite">
+      <span aria-hidden className="block invisible">
+        <GreetingWords words={greeting} />
+      </span>
+      {before && (
+        <span key={`out-${before.key}`} aria-hidden className="absolute inset-0 flex flex-col justify-end animate-ticker-out" onAnimationEnd={() => setBefore(null)}>
+          <TickerLine item={before} />
+        </span>
+      )}
+      <span key={now.key} className={`absolute inset-0 flex flex-col justify-end ${before ? "animate-ticker-in" : ""}`}>
+        <TickerLine item={now} />
+      </span>
+    </span>
+  );
 }
 
 function Count({ value, label }: { value: string; label: string }) {
@@ -219,6 +357,23 @@ interface QuickItem {
 }
 
 /** An artist's tile picture: their photo, round, inside the tile's square (as Spotify draws artists). */
+/** The "Everything you heard" tile's picture: the covers heard last, four of them as a mosaic, else the last one. */
+function HeardArt({ tracks }: { tracks: { thumb?: string }[] }) {
+  const covers: string[] = [];
+  for (const t of tracks) {
+    if (t.thumb && !covers.includes(t.thumb)) covers.push(t.thumb);
+    if (covers.length === 4) break;
+  }
+  if (covers.length < 4) return <Artwork src={covers[0]} rounded="rounded-none" className="w-16 h-16" iconClassName="w-5 h-5" />;
+  return (
+    <div className="grid grid-cols-2 w-16 h-16">
+      {covers.map((c) => (
+        <Artwork key={c} src={c} rounded="rounded-none" className="w-8 h-8" iconClassName="w-3 h-3" />
+      ))}
+    </div>
+  );
+}
+
 function ArtistQuickArt({ name, fallback }: { name: string; fallback: string }) {
   const photo = useArtistPhoto(name, fallback);
   return (
@@ -348,11 +503,7 @@ export function HomeHead() {
     else usePlayer.getState().playTrack(back);
   };
 
-  // "Good evening" → "Good " and "evening.", the last word in the accent.
-  const words = greeting();
-  const cut = words.lastIndexOf(" ");
-  const lead = cut > 0 ? words.slice(0, cut + 1) : "";
-  const last = `${cut > 0 ? words.slice(cut + 1) : words}.`;
+  const words = useGreeting();
 
   return (
     <div className="page-bleed -mt-5 relative overflow-hidden bg-[#08080a]" style={{ containerType: "inline-size" }}>
@@ -361,20 +512,19 @@ export function HomeHead() {
         <CoverWall covers={wall} tilt={12} />
       </div>
       <div aria-hidden className="absolute inset-0" style={{ background: "linear-gradient(90deg, rgb(var(--page-bg) / 0.94) 0%, rgb(var(--page-bg) / 0.6) 50%, rgb(var(--page-bg) / 0.25) 100%), linear-gradient(180deg, transparent 35%, rgb(var(--page-bg)) 100%)" }} />
-      <div className="relative page-pad w-full pt-9 pb-8 min-h-[460px] flex flex-col gap-10">
+      {/* Taller since 2026-11-23 (the user's wish): the tiles at the foot sit lower, where the wall fades,
+          and the head shows more of the wall between them and the greeting. */}
+      <div className="relative page-pad w-full pt-9 pb-8 min-h-[540px] flex flex-col gap-10">
         {/* The greeting and the numbers share the head's first line; the block below sits at its foot. */}
         <div className="flex items-end gap-x-8 gap-y-4 flex-wrap">
-          {/* Room on the right: the italic word leans out of its box, and the numbers mustn't touch it. */}
+          {/* Room on the right, so the numbers never touch the greeting. */}
           <h1 className="flex-[1_1_260px] min-w-0 pr-5 font-display font-black tracking-[-0.05em] leading-[1.05] text-white">
-            <FitLine text={words} max={64} min={30}>
-              {lead}
-              <span className="italic text-accent">{last}</span>
-            </FitLine>
+            <GreetingTicker greeting={words} />
           </h1>
           <div className="flex gap-x-7 gap-y-2 flex-wrap pb-1">
-            <Count value={albums.length.toLocaleString()} label={T("ALBUMS")} />
-            <Count value={tracks.length.toLocaleString()} label={T("SONGS")} />
-            <Count value={playlists.length.toLocaleString()} label={T("PLAYLISTS")} />
+            <Count value={albums.length.toLocaleString()} label={albums.length === 1 ? T("ALBUM") : T("ALBUMS")} />
+            <Count value={tracks.length.toLocaleString()} label={tracks.length === 1 ? T("SONG") : T("SONGS")} />
+            <Count value={playlists.length.toLocaleString()} label={playlists.length === 1 ? T("PLAYLIST") : T("PLAYLISTS")} />
             {seconds > 0 && <Count value={fmtLong(seconds)} label={T("OF MUSIC")} />}
           </div>
         </div>
@@ -412,14 +562,15 @@ export function HomeHead() {
             {shown.map((q) => (
               <QuickTile key={q.id} title={q.title} thumb={q.thumb} art={q.art} onOpen={q.open} onPlay={q.play} className={HEAD_TILE} />
             ))}
-            {/* The listening history as a page of its own (HeardView): every song heard, newest first. */}
-            <button
-              onClick={() => navigate({ name: "heard" })}
-              className="h-16 rounded-md bg-[#18181c]/[0.55] hover:bg-[#232329]/[0.8] backdrop-blur-sm shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)] flex items-center justify-center gap-2 text-[14px] font-bold text-ink transition-colors"
-            >
-              {T("Everything you heard")}
-              <ChevronRight className="w-4 h-4" />
-            </button>
+            {/* The listening history as a page of its own (HeardView): every song heard, newest first. A tile
+                like those beside it, its picture the covers heard last (the user's wish, 2026-11-23). */}
+            <QuickTile
+              title={T("Everything you heard")}
+              thumb={history.find((t) => t.thumb)?.thumb}
+              art={<HeardArt tracks={history} />}
+              onOpen={() => navigate({ name: "heard" })}
+              className={HEAD_TILE}
+            />
           </div>
         </div>
       </div>
@@ -750,9 +901,21 @@ export function NewOnTheWall() {
   const fresh = useMemo(() => [...albums].filter((a) => a.thumb && a.addedAt > 0).sort((a, b) => b.addedAt - a.addedAt).slice(0, 6), [albums]);
   if (fresh.length < 3) return null;
   const turns = [-4, 3, -2, 4, -3, 2];
+  const openAdded = (): void => {
+    const settings = useSettings.getState();
+    settings.setExploreTab("albums");
+    settings.setExploreSort("albums", { by: "added", desc: true });
+    navigate({ name: "explore" });
+  };
   return (
     <section className="mt-10">
-      <h2 className="text-[30px] font-black tracking-[-0.03em] text-ink-hi mb-5">{T("New on the wall")}</h2>
+      {/* The heading leads on to all albums in Explore, the newest first (the user's wish, 2026-11-23). */}
+      <h2 className="text-[30px] font-black tracking-[-0.03em] text-ink-hi mb-5">
+        <button onClick={openAdded} className="group inline-flex items-center gap-1.5 hover:underline decoration-2 underline-offset-[6px]">
+          {T("New on the wall")}
+          <ChevronRight className="w-6 h-6 text-ink-hi/40 group-hover:text-ink-hi transition-colors" />
+        </button>
+      </h2>
       {/* Side by side with room between them: tilted, never over each other; as many a row as the
           section's own width holds (a window's width says nothing while the panels are open). */}
       <div className="grid gap-[22px] py-2 px-1.5" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(140px, 28%), 1fr))" }}>
