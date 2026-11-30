@@ -188,6 +188,18 @@ export function nextLeg(
   return null;
 }
 
+/**
+ * What an echo mix does as its change comes near (stores/songDna.ts): wait for the spot, change over into
+ * the next song, or let go. Paused, it waits (Codex's review, 2026-11-30: a paused mix changed over and
+ * played on by itself). It changes over only into the song it planned for, as the next one in the queue:
+ * a song put in as next meanwhile isn't started at the other one's passage; the mix lets go, and that
+ * song follows this one as asked.
+ */
+export function echoStep(s: { playing: boolean; position: number; leave: number; nextLeg: string | undefined; nextInQueue: string | undefined }): "wait" | "change" | "letGo" {
+  if (!s.playing || s.position < s.leave - 0.03) return "wait";
+  return s.nextLeg && s.nextInQueue === s.nextLeg ? "change" : "letGo";
+}
+
 /** Where `position` lies inside one of the passages, with the spot it is at in the other song. */
 export function passageAt(relatives: readonly DnaRelative[], position: number): { relative: DnaRelative; passage: DnaPassage; there: number } | null {
   for (const relative of relatives) {

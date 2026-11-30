@@ -25,6 +25,17 @@ export interface HomeLink {
   token: string;
   /** opens the computer's songs and nothing else (none from before songs came from there) */
   filesKey?: string;
+  /**
+   * Paired, the profile not chosen yet (profiles, 2026-11-28): one with the computer's person or one of
+   * its own. Until then the computer opens nothing, so nothing syncs (sync.ts).
+   */
+  pending?: boolean;
+  /** what the computer offered: which it suggests, for whom, and what its person's profile holds */
+  offer?: { suggest: "same" | "new"; name?: string; owner?: unknown };
+  /** the profile chosen: the computer's person's ("same") or this phone's own ("new") */
+  mode?: "same" | "new";
+  /** which profile at the computer this phone's token opens, as the computer said it */
+  profile?: string;
 }
 
 export interface FoundComputer {
@@ -43,6 +54,11 @@ interface Saved {
 
 let saved: Saved = {};
 let loaded: Promise<void> | null = null;
+/**
+ * Goes up each time the link is forgotten: an answer to something asked before that changes nothing
+ * (Codex's review, 2026-11-30: a pairing dropped while its answer was on the way came back with it).
+ */
+let linkRound = 0;
 
 /** Read once; the rest of the time the link is known at once. */
 export function loadHomeLink(): Promise<void> {
@@ -115,12 +131,14 @@ export type PairResult = "paired" | "wrong" | "closed" | "failed";
 
 /** The code the computer shows, typed in here: linked from now on. */
 export async function pairWith(computer: FoundComputer, code: string, device: { name: string }): Promise<PairResult> {
+  const round = linkRound;
   const res = await ask(
     `${computer.address}/v1/pair`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ code: code.replace(/\s+/g, ""), device: { id: homeDeviceId(), name: device.name, kind: "phone" } }),
+      // This app knows profiles: the computer waits for its choice (POST /v1/pair/choose).
+      body: JSON.stringify({ code: code.replace(/\s+/g, ""), device: { id: homeDeviceId(), name: device.name, kind: "phone" }, profiles: 1 }),
     },
     8000
   );
@@ -129,10 +147,17 @@ export async function pairWith(computer: FoundComputer, code: string, device: { 
   if (res.status === 410) return "closed";
   if (!res.ok) return "failed";
   try {
-    const body = (await res.json()) as { token?: unknown; filesKey?: unknown; id?: unknown; name?: unknown };
+    const body = (await res.json()) as { token?: unknown; filesKey?: unknown; id?: unknown; name?: unknown; offer?: { suggest?: unknown; name?: unknown; owner?: unknown } };
     if (typeof body.token !== "string" || typeof body.id !== "string") return "failed";
+    // Forgotten meanwhile: this answer links nothing.
+    if (round !== linkRound) return "failed";
     const filesKey = typeof body.filesKey === "string" && /^[a-f0-9]{64}$/.test(body.filesKey) ? body.filesKey : undefined;
-    saved = { ...saved, link: { address: computer.address, id: body.id, name: typeof body.name === "string" ? body.name : computer.name, token: body.token, filesKey } };
+    // A computer from before profiles offers nothing: this phone joins its person's, as always.
+    const offer = body.offer && typeof body.offer === "object" ? { suggest: body.offer.suggest === "new" ? ("new" as const) : ("same" as const), ...(typeof body.offer.name === "string" && body.offer.name ? { name: body.offer.name } : {}), owner: body.offer.owner } : undefined;
+    saved = {
+      ...saved,
+      link: { address: computer.address, id: body.id, name: typeof body.name === "string" ? body.name : computer.name, token: body.token, filesKey, ...(offer ? { pending: true, offer } : { mode: "same" as const }) },
+    };
     writeJson(FILE, saved);
     return "paired";
   } catch {
@@ -140,8 +165,45 @@ export async function pairWith(computer: FoundComputer, code: string, device: { 
   }
 }
 
+/**
+ * The profile chosen after pairing: the computer's person's ("same", what's here comes together with
+ * theirs) or this phone's own ("new", with the name and colour given). Asked again after a lost answer,
+ * the computer gives the one it took the first time: that's the answer, whatever was asked now (Codex's
+ * review, 2026-11-30). "gone": the link was forgotten while asking, and stays forgotten.
+ */
+export async function chooseProfile(mode: "same" | "new", profile?: { name: string; color: string }): Promise<{ mode: "same" | "new" } | "failed" | "gone"> {
+  const link = homeLink();
+  if (!link) return "gone";
+  if (!link.pending) return { mode: link.mode ?? "same" };
+  const round = linkRound;
+  const res = await ask(
+    `${link.address}/v1/pair/choose`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: homeAuthorization(link.token) },
+      body: JSON.stringify({ mode, ...(mode === "new" && profile ? { name: profile.name, color: profile.color } : {}) }),
+    },
+    8000
+  );
+  if (round !== linkRound || homeLink()?.token !== link.token) return "gone";
+  if (!res?.ok) return "failed";
+  try {
+    const body = (await res.json()) as { mode?: unknown; profile?: unknown };
+    if (round !== linkRound || homeLink()?.token !== link.token) return "gone";
+    const chosen = body.mode === "new" ? "new" : "same";
+    const profile = typeof body.profile === "string" && /^[a-f0-9]{32}$/.test(body.profile) ? body.profile : undefined;
+    const { offer: _offer, ...rest } = link;
+    saved = { ...saved, link: { ...rest, pending: undefined, mode: chosen, ...(profile ? { profile } : {}) } };
+    writeJson(FILE, saved);
+    return { mode: chosen };
+  } catch {
+    return "failed";
+  }
+}
+
 /** Not linked any more; this phone's id stays, for a later link. */
 export function forgetHomeLink(): void {
+  linkRound += 1;
   saved = { deviceId: saved.deviceId };
   if (saved.deviceId) writeJson(FILE, saved);
   else removeJson(FILE);

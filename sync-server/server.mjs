@@ -29,6 +29,17 @@
  *   POST /v1/listens              { device: { id, name, kind }, listens } → { added, count, generation }: plays a device counted
  *   GET  /v1/listens?since&limit  { count, generation, listens, devices, more }: everybody's plays after the first `since`
  *   DELETE /v1/listens?device     { removed, count, generation }: one device's plays taken out (the rest numbered again)
+ *   GET  /v1/home                 { id, self, invites, profiles: [{ id, self, profile, devices, playlists, likes }] }: the people at home
+ *   GET  /v1/home/profiles/:id/docs/:name   another person's profile, playlists or liked songs, to look at (never to write)
+ *   GET  /v1/home/profiles/:id/listens?recent&top   what they played last and most
+ *   POST /v1/home/invite          { code, until }: a code another person enters to join this home (not on a computer's own service)
+ *   POST /v1/home/join            { code } → { id }: joined the home of whoever gave the code
+ *   POST /v1/home/leave           { ok }: out of the home again
+ *
+ * Profiles (2026-11-28): each user's documents are one person's, a profile; "profile" says its name and
+ * colour. People who share a home see each other: who's there and what plays, and each other's playlists
+ * and liked songs to play and copy, never to change. On a computer's own service the people it paired
+ * are its home (electron/home-link-server.ts); here a home is made by an invitation code.
  *
  * The listens are the one thing here that isn't a document: a history every device adds to and reads
  * from (src/lib/listenSync.ts), kept in order, one line each, so Replay counts every play everywhere.
@@ -36,7 +47,7 @@
  * service last wrote (put back from a backup), make a new generation, and a device that read another
  * one reads it again from the start (part 2 of the protocol rework, 2026-11-21).
  */
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from "node:crypto";
 import { appendFile, copyFile, mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
@@ -71,7 +82,50 @@ const DOCS = {
   // Tempo, key and energy each device measured, and keys set by hand (src/lib/soundShare.ts).
   sounds: { merged: true, keepVersions: 2 },
   keys: { merged: true, keepVersions: 10 },
+  // Who this is: the profile's name and colour (src/lib/profiles.ts). The one made last wins, by its own
+  // updatedAt: an older one arriving late replaces nothing (Codex's review, 2026-11-30).
+  profile: { newestWins: true },
 };
+/** What another person at home may look at: never written by anyone but its owner. */
+const HOME_READABLE = new Set(["profile", "playlists", "likes"]);
+/**
+ * Profile protection (2026-11-30, the user's pick A): a password of the person's own, a read lock that keeps
+ * their lists and history to those who gave it, and "others may change my playlists". A device that gave the
+ * password keeps its access until the person takes it back from that device; there's no time limit (the
+ * user: "soll er den Zugang auch behalten, außer der Profil-Eigentümer entzieht dem Gerät den Zugang").
+ */
+const PROTECT_FILE = "protect.json";
+/** What another person may change once allowed: playlists only. */
+const HOME_WRITABLE = new Set(["playlists"]);
+const MIN_PASSWORD = 4;
+const UNLOCK_TRIES = 5;
+const UNLOCK_PAUSE_MS = 5 * 60_000;
+const GRANT_ID = /^[a-f0-9]{16}$/;
+const SONGSTA_DEVICE = new RegExp(`^[A-Za-z0-9._:-]{1,80}$`);
+
+/** A password's hash, slow on purpose; with its salt it's all that's kept. */
+const hashPassword = (password, salt) =>
+  new Promise((resolve, reject) => scrypt(String(password), String(salt), 32, { N: 16384, r: 8, p: 1 }, (err, key) => (err ? reject(err) : resolve(key.toString("hex")))));
+
+/** Protection as kept, read safely; one that can't be read is shut, never open. */
+function readProtect(raw) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const grants = {};
+  for (const g of Object.values(r.grants && typeof r.grants === "object" ? r.grants : {})) {
+    if (!g || !GRANT_ID.test(String(g.id)) || !USER_ID.test(String(g.user)) || !SONGSTA_DEVICE.test(String(g.device))) continue;
+    grants[g.id] = { id: g.id, user: g.user, device: g.device, name: typeof g.name === "string" ? g.name.slice(0, 80) : g.device, at: typeof g.at === "number" ? g.at : 0 };
+  }
+  const hash = typeof r.hash === "string" && /^[a-f0-9]{64}$/.test(r.hash) && typeof r.salt === "string" && /^[a-f0-9]{32}$/.test(r.salt) ? { hash: r.hash, salt: r.salt, setAt: typeof r.setAt === "number" ? r.setAt : 0 } : {};
+  return { ...hash, readLock: r.readLock === true && !!hash.hash, othersEdit: r.othersEdit === true, grants };
+}
+const HOMES_FILE = "homes.json";
+/** How long an invitation code lets somebody join, and wrong codes before a pause. */
+const INVITE_MS = 10 * 60_000;
+const JOIN_TRIES = 5;
+const MAX_RECENT = 50;
+const MAX_TOP = 100;
+/** "Most played" counts this far back. */
+const TOP_MS = 180 * 24 * 60 * 60 * 1000;
 const DEVICES_FILE = "devices.json";
 /** The commands waiting for each device, so one taken on is still there after a restart. */
 const INBOX_FILE = "inbox.json";
@@ -209,7 +263,18 @@ async function writeAtomic(file, value, raw = false) {
   } finally {
     await handle.close();
   }
-  await rename(temp, file);
+  // On Windows (the computer as the service, "Phones at home") a virus scanner or the indexer can hold the
+  // file just written for a moment, and the rename fails with EPERM, EACCES or EBUSY: tried again shortly,
+  // instead of a failed write (seen in a test run, 2026-11-30).
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(temp, file);
+      return;
+    } catch (error) {
+      if (attempt >= 8 || !["EPERM", "EACCES", "EBUSY"].includes(error?.code)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 15 * (attempt + 1)));
+    }
+  }
 }
 
 /**
@@ -217,7 +282,7 @@ async function writeAtomic(file, value, raw = false) {
  * `authenticate(req)`, when given, says whose documents a request is about instead of Jellyfin: a
  * 32-hex user id, or nothing for a request it doesn't let in.
  */
-export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: ownCheck }) {
+export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: ownCheck, home: homeOf }) {
   const jellyfin = String(jellyfinUrl).replace(/\/+$/, "");
   /** sha256 of the login → who it is; the login itself is never kept. */
   const identities = new Map();
@@ -338,6 +403,17 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
         } catch (err) {
           if (err.code !== "ENOENT") console.error(`[sync] unreadable devices of ${userId}:`, err.message);
         }
+        // Who else may look at and change this person's lists. A file that can't be read leaves them shut:
+        // their own devices set a password again and it's theirs once more.
+        let protect = readProtect(null);
+        try {
+          protect = readProtect(JSON.parse(await readFile(path.join(dir, PROTECT_FILE), "utf8")));
+        } catch (err) {
+          if (err.code !== "ENOENT") {
+            console.error(`[sync] unreadable protection of ${userId}:`, err.message);
+            protect = { readLock: true, othersEdit: false, grants: {}, broken: true };
+          }
+        }
         // The shared listening history, kept in memory too: a few megabytes even for years of listening.
         // `cutShort`: the file may end in the middle of a line (a write broke off), so the next plays
         // start on a line of their own, or they'd be glued to the broken one and lost at the next start.
@@ -381,7 +457,7 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
           listens.generation = newGeneration();
           await writeListensMeta(dir, listens);
         }
-        return { dir, docs, broken, seq, devices, devicesRev, listens, inbox, done: new Map(), waiters: new Set(), writing: Promise.resolve(), inboxWriting: Promise.resolve() };
+        return { dir, docs, broken, seq, devices, devicesRev, listens, inbox, protect, done: new Map(), waiters: new Set(), writing: Promise.resolve(), inboxWriting: Promise.resolve() };
       })();
       users.set(userId, user);
     }
@@ -409,6 +485,8 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
       const current = user.docs[name];
       const rev = current?.rev ?? 0;
       if ((spec.merged || (spec.checkedWhenSaid && typeof expected === "number")) && expected !== rev) return { conflict: true, current: current ?? { rev: 0, updatedAt: 0, doc: null } };
+      // Made earlier than the one kept: the kept one stays, and the device hears it.
+      if (spec.newestWins && current?.doc && (Number(current.doc.updatedAt) || 0) > (Number(doc.updatedAt) || 0)) return { kept: true, current };
       const next = { rev: rev + 1, seq: user.seq + 1, updatedAt: Date.now(), doc };
       if (spec.keepVersions && current) await keepVersion(user, name, current, spec.keepVersions);
       await writeAtomic(path.join(user.dir, `${name}.json`), next);
@@ -418,6 +496,17 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
       return { next };
     });
     // A failed write fails its own request, not the ones behind it.
+    user.writing = run.catch(() => undefined);
+    return run;
+  }
+
+  /** The person's protection written, one write at a time with their documents. */
+  function writeProtect(user, next) {
+    const run = user.writing.then(async () => {
+      const { broken: _broken, ...kept } = next;
+      await writeAtomic(path.join(user.dir, PROTECT_FILE), kept);
+      user.protect = kept;
+    });
     user.writing = run.catch(() => undefined);
     return run;
   }
@@ -681,6 +770,195 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
     return list;
   }
 
+  /* ---------------------------------------------------------------- homes: the people who see each other */
+
+  /** Homes made by invitation (none on a computer's own service, whose paired people are its home). */
+  let homes = null;
+  let homesWriting = Promise.resolve();
+  /** Wrong codes per user, so six digits aren't guessed. */
+  const joinFails = new Map();
+
+  async function storedHomes() {
+    if (!homes) {
+      try {
+        const stored = JSON.parse(await readFile(path.join(dataDir, HOMES_FILE), "utf8"));
+        homes = stored && typeof stored.homes === "object" && !Array.isArray(stored.homes) ? stored : { homes: {} };
+      } catch (err) {
+        if (err.code !== "ENOENT") console.error("[sync] unreadable homes:", err.message);
+        homes = { homes: {} };
+      }
+      for (const [id, h] of Object.entries(homes.homes)) {
+        if (!h || !Array.isArray(h.members)) delete homes.homes[id];
+        else h.members = h.members.filter((m) => USER_ID.test(m));
+      }
+    }
+    return homes;
+  }
+
+  /** One change of the homes at a time; each is on disk before it's answered. */
+  function changeHomes(fn) {
+    const run = homesWriting.then(async () => {
+      const all = await storedHomes();
+      const result = await fn(all, Date.now());
+      for (const [id, h] of Object.entries(all.homes)) if (!h.members.length) delete all.homes[id];
+      await mkdir(dataDir, { recursive: true });
+      await writeAtomic(path.join(dataDir, HOMES_FILE), all);
+      return result;
+    });
+    homesWriting = run.catch(() => undefined);
+    return run;
+  }
+
+  /** The home a user is in, with everybody in it, or null. */
+  async function homeFor(userId) {
+    if (homeOf) {
+      const home = await homeOf(userId);
+      return home && Array.isArray(home.members) && home.members.includes(userId) ? { id: String(home.id), members: home.members.filter((m) => USER_ID.test(m)) } : null;
+    }
+    const all = await storedHomes();
+    const home = Object.values(all.homes).find((h) => h.members.includes(userId));
+    return home ? { id: home.id, members: [...home.members] } : null;
+  }
+
+  const sameCode = (a, b) => {
+    const x = Buffer.from(String(a));
+    const y = Buffer.from(String(b));
+    return x.length === y.length && timingSafeEqual(x, y);
+  };
+
+  function invite(userId) {
+    if (homeOf) throw new HttpError(404, "People join this home by pairing with the computer");
+    return changeHomes((all, now) => {
+      let home = Object.values(all.homes).find((h) => h.members.includes(userId));
+      if (!home) {
+        home = { id: randomBytes(8).toString("hex"), members: [userId], invites: [] };
+        all.homes[home.id] = home;
+      }
+      home.invites = (Array.isArray(home.invites) ? home.invites : []).filter((i) => i && i.until > now).slice(-4);
+      let code;
+      do code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+      while (Object.values(all.homes).some((h) => (h.invites ?? []).some((i) => i.code === code)));
+      home.invites.push({ code, until: now + INVITE_MS, by: userId });
+      return { code, until: now + INVITE_MS };
+    });
+  }
+
+  function join(userId, code) {
+    if (homeOf) throw new HttpError(404, "People join this home by pairing with the computer");
+    const fails = joinFails.get(userId);
+    if (fails && fails.count >= JOIN_TRIES && fails.until > Date.now()) throw new HttpError(429, "Too many wrong codes: try again in a few minutes");
+    return changeHomes((all, now) => {
+      const home = Object.values(all.homes).find((h) => (h.invites ?? []).some((i) => i.until > now && sameCode(i.code, code)));
+      if (!home) {
+        const was = joinFails.get(userId);
+        joinFails.set(userId, { count: (was && was.until > now ? was.count : 0) + 1, until: now + INVITE_MS });
+        throw new HttpError(403, "Wrong code");
+      }
+      joinFails.delete(userId);
+      // One home each: out of any other first. A code lets one person in.
+      for (const h of Object.values(all.homes)) h.members = h.members.filter((m) => m !== userId);
+      home.members.push(userId);
+      home.invites = home.invites.filter((i) => !sameCode(i.code, code));
+      return { id: home.id };
+    });
+  }
+
+  function leave(userId) {
+    if (homeOf) throw new HttpError(404, "Unpair the device on the computer instead");
+    return changeHomes((all) => {
+      for (const h of Object.values(all.homes)) h.members = h.members.filter((m) => m !== userId);
+      return { ok: true };
+    });
+  }
+
+  /** What a person's devices say about themselves, in short: names, and what plays. */
+  function presenceOf(user) {
+    const now = Date.now();
+    return Object.entries(user.devices)
+      .filter(([, entry]) => now - entry.updatedAt <= DEVICE_KEPT_MS)
+      .map(([id, entry]) => {
+        const doc = entry.doc && typeof entry.doc === "object" ? entry.doc : {};
+        const track = doc.track && typeof doc.track === "object" ? { id: text(doc.track.id, 200), title: text(doc.track.title, 300), artist: text(doc.track.artist, 300) } : null;
+        return { id, updatedAt: entry.updatedAt, name: text(doc.name, 80), kind: doc.kind === "phone" || doc.kind === "computer" ? doc.kind : undefined, playing: doc.playing === true, track };
+      });
+  }
+
+  /** The access a person's device was given to somebody's lists, if any. */
+  const grantFor = (member, userId, device) => (device ? Object.values(member.protect.grants).find((g) => g.user === userId && g.device === device) : undefined);
+  /** Whether this device of this person may look at somebody's lists and history. */
+  const mayRead = (member, memberId, userId, device) => memberId === userId || !member.protect.readLock || !!grantFor(member, userId, device);
+  /** Whether it may change their playlists: given their password, or they let everybody at home (and lists aren't shut). */
+  const mayEdit = (member, memberId, userId, device) =>
+    memberId === userId || !!grantFor(member, userId, device) || (member.protect.othersEdit && !member.protect.readLock);
+
+  async function homeView(userId, device) {
+    const home = await homeFor(userId);
+    const profiles = [];
+    for (const id of home ? home.members : [userId]) {
+      const member = await userState(id);
+      const self = id === userId;
+      // Shut to this device: who they are, nothing of what they keep or play.
+      const shut = !mayRead(member, id, userId, device);
+      profiles.push({
+        id,
+        self,
+        profile: member.docs.profile?.doc ?? null,
+        devices: shut ? presenceOf(member).map((d) => ({ ...d, playing: false, track: null })) : presenceOf(member),
+        playlists: !shut && Array.isArray(member.docs.playlists?.doc?.playlists) ? member.docs.playlists.doc.playlists.length : 0,
+        likes: !shut && Array.isArray(member.docs.likes?.doc?.tracks) ? member.docs.likes.doc.tracks.length : 0,
+        ...(self ? {} : { protected: !!member.protect.hash, locked: shut, editable: mayEdit(member, id, userId, device), granted: !!grantFor(member, userId, device) }),
+      });
+    }
+    return { id: home?.id ?? null, self: userId, invites: !homeOf, profiles };
+  }
+
+  /** The person's own protection as their devices show it: never the password's hash. */
+  async function protectView(user) {
+    const p = user.protect;
+    const grants = [];
+    for (const g of Object.values(p.grants)) {
+      const who = await userState(g.user).catch(() => null);
+      grants.push({ id: g.id, device: g.device, name: g.name, at: g.at, profile: who?.docs.profile?.doc ?? null });
+    }
+    return { password: !!p.hash, setAt: p.setAt ?? 0, readLock: !!p.readLock, othersEdit: !!p.othersEdit, broken: !!p.broken, grants: grants.sort((a, b) => b.at - a.at) };
+  }
+
+  /** Unlock tries of one device for one person's lists: a few, then a pause. */
+  const unlockFails = new Map();
+
+  /** Another person at home, to look at: only somebody in the same home. */
+  async function memberOf(userId, other) {
+    if (other === userId) return userState(other);
+    const home = await homeFor(userId);
+    if (!home || !home.members.includes(other)) throw new HttpError(404, "Nobody of that name at home");
+    return userState(other);
+  }
+
+  /** What somebody played last and most (in the last half year), each song with how it looks. */
+  function playedBy(user, recent, top) {
+    const items = user.listens.items;
+    const look = (l) => ({ id: l.id, title: l.title, artist: l.artist, ...(l.album ? { album: l.album } : {}), ...(l.thumb ? { thumb: l.thumb } : {}) });
+    const last = [];
+    const seen = new Set();
+    for (let i = items.length - 1; i >= 0 && last.length < recent; i--) {
+      if (seen.has(items[i].id)) continue;
+      seen.add(items[i].id);
+      last.push({ ...look(items[i]), at: items[i].at });
+    }
+    const since = Date.now() - TOP_MS;
+    const counts = new Map();
+    for (const l of items) {
+      if (l.at < since) continue;
+      const row = counts.get(l.id) ?? { ...look(l), plays: 0, ms: 0 };
+      row.plays += 1;
+      row.ms += l.ms || 0;
+      if (l.thumb) row.thumb = l.thumb;
+      counts.set(l.id, row);
+    }
+    const most = [...counts.values()].sort((a, b) => b.plays - a.plays || b.ms - a.ms).slice(0, top);
+    return { recent: last, top: most };
+  }
+
   const summary = (user, device) => ({
     seq: user.seq,
     revs: {
@@ -714,16 +992,133 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
     // Behind a proxy or tunnel it shares Jellyfin's name, under this path.
     const pathname = url.pathname.replace(/^\/songsta-sync(?=\/)/, "");
     if (req.method === "GET" && pathname === "/health") {
-      return send(res, 200, { ok: true, service: "songsta-sync", api: 1, version: VERSION, docs: Object.keys(DOCS), features: ["listens", "listens-remove", "listens-generation", "commands-kept", "commands-started", "command-results", "lists"] });
+      const features = ["listens", "listens-remove", "listens-generation", "commands-kept", "commands-started", "command-results", "lists", "profiles", "protect"];
+      return send(res, 200, { ok: true, service: "songsta-sync", api: 1, version: VERSION, docs: Object.keys(DOCS), features: homeOf ? features : [...features, "home-invites"] });
     }
 
     const docMatch = /^\/v1\/docs\/([a-z]+)$/.exec(pathname);
     const deviceMatch = new RegExp(`^/v1/devices(?:/(${DEVICE_ID})(/commands(?:/([A-Za-z0-9._:-]{1,80}))?)?)?$`).exec(pathname);
     const listMatch = /^\/v1\/lists\/([^/]+)$/.exec(pathname);
-    if (pathname !== "/v1/changes" && pathname !== "/v1/listens" && !docMatch && !deviceMatch && !listMatch) throw new HttpError(404, "Not found");
+    const homeMatch = /^\/v1\/home(?:\/(invite|join|leave)|\/profiles\/([a-f0-9]{32})\/(?:docs\/([a-z]+)|(listens)|(unlock)))?$/.exec(pathname);
+    const protectMatch = /^\/v1\/protect(?:\/grants\/([a-f0-9]{16}))?$/.exec(pathname);
+    if (pathname !== "/v1/changes" && pathname !== "/v1/listens" && !docMatch && !deviceMatch && !listMatch && !homeMatch && !protectMatch) throw new HttpError(404, "Not found");
     if (docMatch && !Object.hasOwn(DOCS, docMatch[1])) throw new HttpError(404, "No such document");
 
-    const user = await userState(await authenticate(req));
+    const userId = await authenticate(req);
+    const user = await userState(userId);
+    // Which of the person's devices asks: what another person allowed is that device's (profile protection).
+    const said = req.headers["x-songsta-device"];
+    const device = typeof said === "string" && SONGSTA_DEVICE.test(said) ? said : null;
+
+    if (protectMatch) {
+      const [, grantId] = protectMatch;
+      if (grantId) {
+        if (req.method !== "DELETE") throw new HttpError(405, "Method not allowed");
+        const { [grantId]: _gone, ...grants } = user.protect.grants;
+        await writeProtect(user, { ...user.protect, grants });
+        return send(res, 200, await protectView(user));
+      }
+      if (req.method === "GET") return send(res, 200, await protectView(user));
+      if (req.method !== "PUT") throw new HttpError(405, "Method not allowed");
+      const body = await readBody(req);
+      if (!body || typeof body !== "object") throw new HttpError(400, "A change of protection is an object");
+      const next = { ...user.protect };
+      if ("password" in body) {
+        if (body.password === null) {
+          // No password: nothing shut any more; what devices were given stays theirs.
+          delete next.hash;
+          delete next.salt;
+          delete next.setAt;
+          next.readLock = false;
+        } else if (typeof body.password === "string" && body.password.length >= MIN_PASSWORD && body.password.length <= 200) {
+          next.salt = randomBytes(16).toString("hex");
+          next.hash = await hashPassword(body.password, next.salt);
+          next.setAt = Date.now();
+        } else throw new HttpError(400, `A password has at least ${MIN_PASSWORD} characters`);
+      }
+      if (typeof body.readLock === "boolean") {
+        if (body.readLock && !next.hash) throw new HttpError(409, "The read lock needs a password");
+        next.readLock = body.readLock;
+      }
+      if (typeof body.othersEdit === "boolean") next.othersEdit = body.othersEdit;
+      await writeProtect(user, next);
+      return send(res, 200, await protectView(user));
+    }
+
+    if (homeMatch) {
+      const [, action, other, docName, listens, unlock] = homeMatch;
+      if (action) {
+        if (req.method !== "POST") throw new HttpError(405, "Method not allowed");
+        if (action === "invite") return send(res, 200, await invite(userId));
+        if (action === "leave") return send(res, 200, await leave(userId));
+        const body = await readBody(req);
+        const code = typeof body?.code === "string" ? body.code.replace(/\s+/g, "") : "";
+        if (!/^\d{6}$/.test(code)) throw new HttpError(400, "A code has six digits");
+        return send(res, 200, await join(userId, code));
+      }
+      if (!other) {
+        if (req.method !== "GET") throw new HttpError(405, "Method not allowed");
+        return send(res, 200, await homeView(userId, device));
+      }
+      const member = await memberOf(userId, other);
+      if (unlock) {
+        if (other === userId) throw new HttpError(400, "Your own lists are yours already");
+        if (!device) throw new HttpError(400, "Which device asks?");
+        if (req.method === "DELETE") {
+          // Given back on this device ("Sperren"): its access goes.
+          const grants = Object.fromEntries(Object.entries(member.protect.grants).filter(([, g]) => !(g.user === userId && g.device === device)));
+          await writeProtect(member, { ...member.protect, grants });
+          return send(res, 200, { read: mayRead(member, other, userId, device), edit: mayEdit(member, other, userId, device) });
+        }
+        if (req.method !== "POST") throw new HttpError(405, "Method not allowed");
+        if (!member.protect.hash) throw new HttpError(409, "They have no password to give");
+        const key = `${other}|${userId}|${device}`;
+        const fails = unlockFails.get(key);
+        const pausing = fails && fails.until > Date.now() ? fails : null;
+        if (pausing && pausing.count >= UNLOCK_TRIES) return send(res, 429, { error: "Too many wrong passwords: try again in a few minutes", tries: 0, retryInMs: pausing.until - Date.now() });
+        const body = await readBody(req);
+        const given = await hashPassword(typeof body?.password === "string" ? body.password : "", member.protect.salt);
+        if (!timingSafeEqual(Buffer.from(given, "hex"), Buffer.from(member.protect.hash, "hex"))) {
+          const count = (pausing?.count ?? 0) + 1;
+          unlockFails.set(key, { count, until: Date.now() + UNLOCK_PAUSE_MS });
+          return send(res, 403, { error: "Wrong password", tries: Math.max(0, UNLOCK_TRIES - count) });
+        }
+        unlockFails.delete(key);
+        const had = grantFor(member, userId, device);
+        const id = had?.id ?? randomBytes(8).toString("hex");
+        const name = typeof body?.name === "string" && body.name.trim() ? body.name.trim().slice(0, 80) : device;
+        await writeProtect(member, { ...member.protect, grants: { ...member.protect.grants, [id]: { id, user: userId, device, name, at: Date.now() } } });
+        return send(res, 200, { read: true, edit: true });
+      }
+      if (listens) {
+        if (req.method !== "GET") throw new HttpError(405, "Method not allowed");
+        if (!mayRead(member, other, userId, device)) return send(res, 403, { error: "Their history is theirs alone", locked: true });
+        const recent = Math.min(MAX_RECENT, Math.max(0, Math.floor(Number(url.searchParams.get("recent")) || 20)));
+        const top = Math.min(MAX_TOP, Math.max(0, Math.floor(Number(url.searchParams.get("top")) || 50)));
+        return send(res, 200, playedBy(member, recent, top));
+      }
+      if (req.method === "PUT") {
+        // Another person's playlists changed: by whoever they gave their password, or everybody when they allowed it.
+        if (!HOME_WRITABLE.has(docName)) throw new HttpError(405, "Not something to change");
+        if (!mayEdit(member, other, userId, device)) return send(res, 403, { error: "Only with their password", locked: true });
+        if (member.broken.has(docName)) throw new HttpError(423, `The service can't read that ${docName} file`);
+        const body = await readBody(req);
+        if (!body || typeof body !== "object" || !body.doc || typeof body.doc !== "object" || Array.isArray(body.doc)) throw new HttpError(400, "A document is an object");
+        const result = await write(member, docName, body.rev, body.doc);
+        if (result.conflict) {
+          const { rev, updatedAt, doc } = result.current;
+          return send(res, 409, { rev, updatedAt, doc });
+        }
+        return send(res, 200, { rev: result.next.rev, seq: result.next.seq, updatedAt: result.next.updatedAt });
+      }
+      if (req.method !== "GET") throw new HttpError(405, "Method not allowed");
+      if (!HOME_READABLE.has(docName)) throw new HttpError(404, "Not something to look at");
+      // Shut: who they are stays to see, nothing they keep.
+      if (docName !== "profile" && !mayRead(member, other, userId, device)) return send(res, 403, { error: "Their lists are theirs alone", locked: true });
+      if (member.broken.has(docName)) throw new HttpError(423, `The service can't read that ${docName} file`);
+      const stored = member.docs[docName];
+      return send(res, 200, stored ? { rev: stored.rev, updatedAt: stored.updatedAt, doc: stored.doc } : { rev: 0, updatedAt: 0, doc: null });
+    }
 
     if (pathname === "/v1/changes") {
       if (req.method !== "GET") throw new HttpError(405, "Method not allowed");
@@ -848,16 +1243,29 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
       const { rev, updatedAt, doc } = result.current;
       return send(res, 409, { rev, updatedAt, doc });
     }
+    if (result.kept) {
+      const { rev, seq, updatedAt, doc } = result.current;
+      return send(res, 200, { rev, seq, updatedAt, doc, kept: true });
+    }
     return send(res, 200, { rev: result.next.rev, seq: result.next.seq, updatedAt: result.next.updatedAt });
   }
 
-  return (req, res) => {
+  const handler = (req, res) => {
     handle(req, res).catch((err) => {
       if (!(err instanceof HttpError)) console.error("[sync] request failed:", err);
       if (res.headersSent) return res.destroy();
       send(res, err instanceof HttpError ? err.status : 500, { error: err instanceof HttpError ? err.message : "Something went wrong" });
     });
   };
+  // For a computer's own service (electron/home-link-server.ts): what a profile holds, to show before a
+  // device joins it, and a new person's profile written when they pair.
+  handler.docOf = async (id, name) => (USER_ID.test(id) && Object.hasOwn(DOCS, name) ? ((await userState(id)).docs[name]?.doc ?? null) : null);
+  handler.listensOf = async (id) => (USER_ID.test(id) ? (await userState(id)).listens.items.length : 0);
+  handler.putProfile = async (id, doc) => {
+    if (!USER_ID.test(id) || !doc || typeof doc !== "object") return;
+    await write(await userState(id), "profile", undefined, doc);
+  };
+  return handler;
 }
 
 export function createSyncServer(options) {

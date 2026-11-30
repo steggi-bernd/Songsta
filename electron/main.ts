@@ -558,6 +558,8 @@ const RENDERER_STORES = new Set([
   // keys set by hand where the analysis heard another (stores/keyEdits.ts)
   "key-edits",
   "genre-edits",
+  // this person's profile: name and colour (stores/profiles.ts)
+  "own-profile",
 ]);
 /** "jf:<item>" / "ss:<song>" — a song on one of the servers. */
 function serverItem(id: unknown): { kind: "jf" | "ss"; raw: string } {
@@ -790,7 +792,7 @@ function registerIpc(): void {
   // Phones at home without a sync service: this computer is theirs (home-link.ts).
   ipc.handle("homeLink:status", () => homeLink.status());
   ipc.handle("homeLink:setEnabled", (_e, on: unknown) => homeLink.setEnabled(on === true));
-  ipc.handle("homeLink:openPairing", () => homeLink.openPairing());
+  ipc.handle("homeLink:openPairing", (_e, offer: unknown) => homeLink.openPairing(offer));
   ipc.handle("homeLink:closePairing", () => homeLink.closePairing());
   ipc.handle("homeLink:remove", (_e, id: unknown) => homeLink.removeDevice(String(id ?? "").slice(0, 80)));
 

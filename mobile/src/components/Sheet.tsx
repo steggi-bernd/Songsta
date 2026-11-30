@@ -5,7 +5,7 @@
  */
 import { Check, type LucideIcon } from "lucide-react-native";
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
-import { Animated, Modal, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Animated, KeyboardAvoidingView, Modal, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { T } from "../shared";
 import { feel, useSettings } from "../stores/settings";
@@ -18,7 +18,8 @@ const PULLED_AWAY_AT = 90;
 const FLICKED_AWAY_AT = 0.7;
 const DANGER = "#FF9D9D";
 
-export function SheetFrame({ visible, onClose, children }: { visible: boolean; onClose: () => void; children: ReactNode }) {
+/** `keyboard`: it has a field to type in, and moves up over the keyboard (a password, a search). */
+export function SheetFrame({ visible, onClose, children, keyboard }: { visible: boolean; onClose: () => void; children: ReactNode; keyboard?: boolean }) {
   const insets = useSafeAreaInsets();
   const y = useRef(new Animated.Value(0, { useNativeDriver: true })).current;
   const closing = useRef(onClose);
@@ -46,7 +47,7 @@ export function SheetFrame({ visible, onClose, children }: { visible: boolean; o
 
   return (
     <Modal visible={visible} transparent animationType="fade" statusBarTranslucent onRequestClose={onClose}>
-      <View style={styles.back}>
+      <KeyboardAvoidingView behavior="padding" enabled={!!keyboard} style={styles.back}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel={T("Close")} />
         <Animated.View {...pan.panHandlers} style={[styles.sheet, { paddingBottom: insets.bottom + 8, transform: [{ translateY: y }] }]}>
           <View style={styles.gripArea}>
@@ -54,7 +55,7 @@ export function SheetFrame({ visible, onClose, children }: { visible: boolean; o
           </View>
           {children}
         </Animated.View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

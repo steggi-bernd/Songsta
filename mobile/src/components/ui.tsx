@@ -295,6 +295,7 @@ export function TrackRow({
   showCover = true,
   subtitle,
   missing,
+  missingLine,
   list,
   onPress,
   onLongPress,
@@ -305,6 +306,8 @@ export function TrackRow({
   subtitle?: string;
   /** a playlist's song this library doesn't have */
   missing?: boolean;
+  /** where such a song is instead, when that's known: "Only on Living room PC" (src/lib/songPlace.ts) */
+  missingLine?: string;
   /** the list this row is part of: with it the row can be pulled left, into the queue or branching off */
   list?: RowList;
   onPress: () => void;
@@ -326,7 +329,7 @@ export function TrackRow({
     else useSongMenu.getState().open(track);
   };
   let line = subtitle ?? track.artist;
-  if (missing) line = T("Not on this server");
+  if (missing) line = missingLine ?? T("Not on this server");
   else if (download === "wifi") line = T("Waiting for Wi-Fi");
   else if (download === "failed") line = T("Didn't download");
   else if (download === "loading") line = percent === null ? T("Waiting to download") : percent < 0 ? T("Downloading…") : T("Downloading {percent}%", { percent });

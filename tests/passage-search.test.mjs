@@ -133,3 +133,25 @@ test("independent arrangements sharing a sustained bass and chord palette are re
   const seed=arrangement(100);
   for(let i=1;i<=16;i++) assert.deepEqual(dnaMatches(seed,arrangement(i),"other"),[]);
 });
+
+test("DNA says the same both ways: a chord held in one of the two songs asks the longer match of either (Codex, 2026-11-30)", () => {
+  // Twelve seconds of one melody; in one song a chord rings under it just loud enough to count as held, in the other just not.
+  function phrase(notes, chord) {
+    const data = new Uint8Array(Math.ceil(notes.length/4)*STRIDE);
+    notes.forEach((n,i) => {
+      if (n<0) return;
+      const at = Math.floor(i/4)*STRIDE+(i%4)*12;
+      data[at]=chord; data[at+7]=chord; data[at+n]=255;
+    });
+    return data;
+  }
+  const melody=[2,4,9,3,5,10,4,6,11,2,5,9];
+  const ranges = (list) => list.map(({strength,...range})=>range);
+  const a=phrase([-1,...melody,-1],200), b=phrase([-1,...melody,-1],180);
+  assert.deepEqual(ranges(dnaMatches(a,b,"b")), ranges(dnaMatches(b,a,"a")).map(m=>({...m,id:"b"})));
+  assert.deepEqual(dnaMatches(a,b,"b"),[]);
+  // Without the held chord in either, the twelve seconds count both ways.
+  const plainA=phrase([-1,...melody,-1],0), plainB=phrase([-1,...melody,-1],0);
+  assert.deepEqual(ranges(dnaMatches(plainA,plainB,"b")),[{id:"b",a:1,b:1,length:12,shift:0}]);
+  assert.deepEqual(ranges(dnaMatches(plainB,plainA,"a")),[{id:"a",a:1,b:1,length:12,shift:0}]);
+});

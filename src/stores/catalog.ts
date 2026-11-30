@@ -17,6 +17,7 @@ import type { JellyfinStatus } from "../../electron/jellyfin";
 import type { SubsonicStatus } from "../../electron/subsonic";
 import { applyAlbumLooks, applyAlbumMerges, applyArtistAliases, applySongEdits } from "../lib/albumEdits";
 import { mergeDuplicates } from "../lib/duplicates";
+import { sameIdFits, toWireTrack } from "../lib/playlistSync";
 import { recordingIndex, replacementRecording } from "../lib/recordingMatch";
 import { loadAllLibraryTracks } from "../lib/libraryTracks";
 import { relistOnce } from "../lib/serverRelist";
@@ -139,10 +140,15 @@ let matchedBase: Track[] | null = null;
 let recordings = new Map<string, Track[]>();
 export function versionsOf(track: Track): Track[] {
   const s = useCatalog.getState();
-  const known = s.versions.get(track.id);
-  if (known) return known;
   const exact = s.byId.get(track.id);
-  if (exact) return [exact];
+  // Another device's local file under an id one of this computer's files has (the same path there): another
+  // song, found by what it is or not at all, never this computer's file (Codex's second review, 2026-11-30).
+  const foreign = !!exact && exact !== track && track.id.startsWith("local:") && !sameIdFits(exact, toWireTrack(track));
+  if (!foreign) {
+    const known = s.versions.get(track.id);
+    if (known) return known;
+    if (exact) return [exact];
+  }
   // Old saved queue/playlist entries survive rescans and restarts. A vanished ID
   // must still find the recording and all of its currently known copies.
   if (matchedBase !== s.base) {
@@ -150,7 +156,9 @@ export function versionsOf(track: Track): Track[] {
     recordings = recordingIndex(s.base);
   }
   const replacement = replacementRecording(track, recordings);
-  return replacement ? s.versions.get(replacement.id) ?? [s.byId.get(replacement.id) ?? replacement] : [track];
+  if (replacement) return s.versions.get(replacement.id) ?? [s.byId.get(replacement.id) ?? replacement];
+  // Said by its id alone it would play this computer's file of that path: nothing here.
+  return foreign ? [] : [track];
 }
 
 /** One key per song: every copy of a merged song answers with the same key. */

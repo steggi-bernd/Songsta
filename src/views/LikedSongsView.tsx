@@ -5,22 +5,29 @@
  * drop of songs onto the open page go on as before.
  */
 import { FileDown, FileUp, Heart, ListPlus } from "lucide-react";
+import { useMemo } from "react";
 import { LikedCover } from "../components/LikedCover";
 import { PlaylistHero } from "../components/PlaylistHero";
 import { TrackList } from "../components/TrackList";
 import { Btn, EmptyState } from "../components/primitives";
 import { upgradeArtwork } from "../lib/artwork";
 import { fmtMinutes, plural } from "../lib/format";
+import { useHomeSync } from "../lib/homeSync";
 import { T } from "../lib/i18n";
 import { useArtworkPalette } from "../lib/palette";
 import { exportM3uPlaylist } from "../lib/playlistFiles";
 import { useListDates } from "../lib/listDates";
+import { withLikesElsewhere } from "../lib/songPlace";
+import { isElsewhere, useAvailabilityCheck } from "../stores/availability";
+import { songKey } from "../stores/catalog";
 import { useLibrary } from "../stores/library";
 import { usePlayer } from "../stores/player";
 import { useUI } from "../stores/ui";
 
 export function LikedSongsView() {
   const liked = useLibrary((s) => s.liked);
+  const likesOrder = useHomeSync((s) => s.likesOrder);
+  const available = useAvailabilityCheck();
   const navigate = useUI((s) => s.navigate);
   const openContextMenu = useUI((s) => s.openContextMenu);
   const toast = useUI((s) => s.toast);
@@ -28,17 +35,27 @@ export function LikedSongsView() {
   // The newest like's album cover stands behind the banner, as a playlist's does; the page tint reads from it too.
   const newestThumb = liked[0]?.thumb ?? null;
   useArtworkPalette(newestThumb);
+  // Liked on another device of the person and only there (mockup D3): among them, as songs that play here
+  // while that device is around and hands them out, skipped while it's away. None becomes a like here.
+  const shown = useMemo(() => withLikesElsewhere(liked, likesOrder, songKey, (t) => isElsewhere(t)), [liked, likesOrder, available]);
+  const fromElsewhere = shown.length > liked.length;
 
-  const totalSec = liked.reduce((acc, t) => acc + (t.duration || 0), 0);
-  const meta = [liked.length ? plural(liked.length, T("song"), T("songs")) : T("No songs yet"), totalSec > 0 ? fmtMinutes(totalSec) : ""].filter(Boolean).join(" · ");
+  const totalSec = shown.reduce((acc, t) => acc + (t.duration || 0), 0);
+  const meta = [
+    shown.length ? plural(shown.length, T("song"), T("songs")) : T("No songs yet"),
+    fromElsewhere ? T("{count} playable now", { count: shown.filter(available).length }) : "",
+    totalSec > 0 ? fmtMinutes(totalSec) : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   const play = (shuffle: boolean): void => {
-    if (!liked.length) return;
+    if (!shown.length) return;
     if (shuffle) {
       usePlayer.setState({ shuffle: true });
-      usePlayer.getState().playAll(liked, true);
+      usePlayer.getState().playAll(shown, true);
     } else {
-      usePlayer.getState().playAll(liked);
+      usePlayer.getState().playAll(shown);
     }
   };
 
@@ -50,7 +67,7 @@ export function LikedSongsView() {
               label: T("Add all to queue"),
               icon: ListPlus,
               action: () => {
-                usePlayer.getState().addToQueue(liked);
+                usePlayer.getState().addToQueue(shown);
                 toast(T("Liked Songs added to queue"));
               },
             },
@@ -78,8 +95,8 @@ export function LikedSongsView() {
         onMore={openMenu}
       />
       <div className="page-pad pb-12 pt-2">
-        {liked.length ? (
-          <TrackList tracks={liked} showAlbum sourceName={T("Liked Songs")} emptyTitle={T("No liked songs yet")} addedDates={dates} listKey="liked" newestFirst searchLabel={T("Search in Liked Songs")} />
+        {shown.length ? (
+          <TrackList tracks={shown} showAlbum sourceName={T("Liked Songs")} emptyTitle={T("No liked songs yet")} addedDates={dates} listKey="liked" newestFirst searchLabel={T("Search in Liked Songs")} />
         ) : (
           <EmptyState
             icon={Heart}

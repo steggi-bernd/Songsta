@@ -111,10 +111,13 @@ export function compareDna(left: ReturnType<typeof prepareDna>, bytes: Uint8Arra
         while (i+end<left.notes.length && j+end<right.notes.length && score(end)>=0.88) end++;
         if (end-start<span) continue;
         // Two pitch classes prominent throughout the window indicate a sustained
-        // chord. Require a longer uninterrupted match in that case.
-        let chord = 0xfff;
-        for (let t=start;t<end;t++) chord &= left.sustained[i+t];
-        if ((chord & (chord-1)) && end-start < 16) continue;
+        // chord. Require a longer uninterrupted match in that case. Both songs are
+        // asked, so A → B and B → A agree (Codex's review, 2026-11-30: a chord held
+        // just loud enough in one of them gave a match in one direction only).
+        let chordLeft = 0xfff, chordRight = 0xfff;
+        for (let t=start;t<end;t++) { chordLeft &= left.sustained[i+t]; chordRight &= right.sustained[j+t]; }
+        const held = (mask: number) => (mask & (mask-1)) !== 0;
+        if ((held(chordLeft) || held(chordRight)) && end-start < 16) continue;
         found.push({id,a:i+start,b:j+start,length:end-start,strength:(mean+motion)/2,shift});
         covered.set(delta,j+end);
       }

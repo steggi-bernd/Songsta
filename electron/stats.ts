@@ -83,6 +83,25 @@ export interface ReplaySummary {
   comebacks: Comeback[];
   /** artists heard for the first time in the period */
   newFaces: NewFace[];
+  /** how many of each in all (the lists hold the first few) */
+  comebackCount: number;
+  newFaceCount: number;
+  /** the period before (the month or the year before; none for all of it), when what's kept covers it whole */
+  before?: PeriodBefore;
+}
+
+/** The period before, for Replay's comparisons (src/lib/replayLines.ts works out genres from the library). */
+export interface PeriodBefore {
+  /** "2026-10", or "2025" for a year */
+  id: string;
+  /** this period and the one before are both over (last month against the one before it) */
+  complete: boolean;
+  totalMs: number;
+  activeDays: number;
+  /** the most listened artists, most first */
+  artists: NameEntry[];
+  /** every song of it, by id: how long */
+  every: { id: string; ms: number }[];
 }
 
 /** Where a month key ("2026-11") starts, local time. */
@@ -128,9 +147,9 @@ function monthKey(d = new Date()): string {
 }
 
 function lastMonthKey(): string {
+  // From the first of the month: on the 31st, going back a month by setMonth lands in this month again.
   const d = new Date();
-  d.setMonth(d.getMonth() - 1);
-  return monthKey(d);
+  return monthKey(new Date(d.getFullYear(), d.getMonth() - 1, 1));
 }
 
 function newBucket(month: string): MonthBucket {
@@ -412,6 +431,52 @@ function monthsForPeriod(period: ReplayPeriod): string[] {
   return [...open.keys()].sort();
 }
 
+/** The months of the period before: last month for this one, the one before for last month, last year for this year. */
+function monthsBefore(period: ReplayPeriod, now = new Date()): string[] {
+  const back = (n: number): string => monthKey(new Date(now.getFullYear(), now.getMonth() - n, 1));
+  if (period === "month") return [back(1)];
+  if (period === "lastMonth") return [back(2)];
+  if (period === "year") return Array.from({ length: 12 }, (_, m) => `${now.getFullYear() - 1}-${String(m + 1).padStart(2, "0")}`);
+  return [];
+}
+
+/**
+ * The period before, when what's kept covers it whole: the history has to start before it, else its first
+ * month may be only partly recorded (a gap in what's kept is no time without music).
+ */
+function periodBefore(period: ReplayPeriod, kept: string[]): PeriodBefore | undefined {
+  const months = monthsBefore(period);
+  if (!months.length || !kept.length || kept[0] >= months[0]) return undefined;
+  const tracks = new Map<string, number>();
+  const artists = new Map<string, NameEntry>();
+  let totalMs = 0;
+  let activeDays = 0;
+  for (const m of months) {
+    const b = open.get(m);
+    if (!b) continue;
+    for (const [id, t] of Object.entries(b.tracks)) {
+      tracks.set(id, (tracks.get(id) ?? 0) + t.ms);
+      totalMs += t.ms;
+    }
+    for (const [k, a] of Object.entries(b.artists)) {
+      if (k === "unknown artist") continue;
+      const cur = artists.get(k) ?? { ...a, ms: 0, plays: 0 };
+      cur.ms += a.ms;
+      cur.plays += a.plays;
+      artists.set(k, cur);
+    }
+    activeDays += Object.values(b.days).filter((ms) => ms > 0).length;
+  }
+  return {
+    id: period === "year" ? months[0].slice(0, 4) : months[0],
+    complete: period === "lastMonth",
+    totalMs,
+    activeDays,
+    artists: [...artists.values()].sort((x, y) => y.ms - x.ms).slice(0, 10),
+    every: [...tracks].map(([id, ms]) => ({ id, ms })),
+  };
+}
+
 /**
  * Plays and last-played time per track id over the whole kept history — the
  * "most played" input for artist pages, home mixes and smart playlists.
@@ -494,11 +559,11 @@ export function summary(period: ReplayPeriod): ReplaySummary {
     return last;
   };
   const artistsBefore = new Set(earlier.flatMap((b) => Object.keys(b.artists)));
-  const comebacks = period === "all" ? [] : comebacksOf(all, lastBefore, periodStart, keptSince);
+  const comebacks = period === "all" ? [] : comebacksOf(all, lastBefore, periodStart, keptSince, undefined, Infinity);
   const newFaces =
     period === "all"
       ? []
-      : newFacesOf([...artists.entries()].map(([key, a]) => ({ key, name: a.name, thumb: a.thumb, ms: a.ms })), (key) => artistsBefore.has(key), periodStart, keptSince);
+      : newFacesOf([...artists.entries()].map(([key, a]) => ({ key, name: a.name, thumb: a.thumb, ms: a.ms })), (key) => artistsBefore.has(key), periodStart, keptSince, undefined, Infinity);
   return {
     totalMs,
     plays,
@@ -514,8 +579,11 @@ export function summary(period: ReplayPeriod): ReplaySummary {
     days: [...days.entries()].sort((x, y) => x[0].localeCompare(y[0])).map(([date, ms]) => ({ date, ms })),
     period,
     months,
-    comebacks,
-    newFaces,
+    comebacks: comebacks.slice(0, 6),
+    newFaces: newFaces.slice(0, 5),
+    comebackCount: comebacks.length,
+    newFaceCount: newFaces.length,
+    before: periodBefore(period, kept),
   };
 }
 

@@ -333,7 +333,9 @@ test("an older app's look at the changes isn't disturbed by the new documents", 
   const body = await res.json();
   for (const name of ["playlists", "queue", "position", "likes", "muted", "devices"]) assert.equal(typeof body.revs[name], "number", name);
   const health = await (await fetch(`${base}/health`)).json();
-  assert.deepEqual(health.docs.slice(-6), ["order", "groups", "albumedits", "albumpictures", "sounds", "keys"]);
-  assert.deepEqual(health.features, ["listens", "listens-remove", "listens-generation", "commands-kept", "commands-started", "command-results", "lists"], "the shared listening history (1.8) and its generation, and commands kept until done, marked started, with what came of them, and lists of their own");
+  // The library's documents in their order, then a profile's (2026-11-28).
+  assert.deepEqual(health.docs.slice(-7), ["order", "groups", "albumedits", "albumpictures", "sounds", "keys", "profile"]);
+  assert.deepEqual(health.features.slice(0, 7), ["listens", "listens-remove", "listens-generation", "commands-kept", "commands-started", "command-results", "lists"], "the shared listening history (1.8) and its generation, and commands kept until done, marked started, with what came of them, and lists of their own");
+  assert.ok(health.features.includes("profiles"), "profiles and homes (2026-11-28)");
   assert.equal(typeof body.revs.listens, "number");
 });

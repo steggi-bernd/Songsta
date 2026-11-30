@@ -10,7 +10,8 @@
  * computer" in the devices area brings the music here and stops it there. Only a
  * second stream, asked for there as well, lets both go their own way.
  */
-import { songFromPhone } from "./peerSongs";
+import { phoneAddressOf, songFromPhone } from "./peerSongs";
+import { availabilityChanged, setElsewhereCheck } from "../stores/availability";
 import { create } from "zustand";
 import { songKey, useCatalog } from "../stores/catalog";
 import { useLibrary, type LibraryFolder, type Playlist } from "../stores/library";
@@ -19,7 +20,7 @@ import { setEditAhead, setSteering, usePlayer, type Steering } from "../stores/p
 import { useSettings } from "../stores/settings";
 import { useUI } from "../stores/ui";
 import type { Track } from "../types";
-import { songFinder, toPlaylistDoc, toWireTrack, withSyncedDeletions, type PlaylistDoc, type WireTrack } from "./playlistSync";
+import { sameIdFits, songFinder, toPlaylistDoc, toWireTrack, withSyncedDeletions, type PlaylistDoc, type WireTrack } from "./playlistSync";
 import { lineEndOf } from "./queueCore";
 import { applyEdits, createEntryBook, editsBetween, editsFromList, randomId, readOps, type EditPlayer, type QueueOp } from "./queueEntries";
 import { jumpTarget, lineInList, listAround, placeOf } from "./queueSections";
@@ -82,6 +83,19 @@ interface HomeSyncState {
   linked: boolean;
   /** the service is this computer's own, for phones at home (Settings → Phones at home) */
   home: boolean;
+  /**
+   * Liked Songs in the order the devices share, with the songs only another device of this person has
+   * among them (mockup D3): Liked Songs shows those too, and none of them becomes a like here.
+   */
+  likesOrder: Track[];
+}
+
+const likesOrderSets = new WeakMap<readonly Track[], ReadonlySet<string>>();
+/** The songs of the shared Liked Songs order, by id (one set per order, for every row of a list). */
+export function likesOrderIds(order: readonly Track[]): ReadonlySet<string> {
+  let ids = likesOrderSets.get(order);
+  if (!ids) likesOrderSets.set(order, (ids = new Set(order.map((t) => t.id))));
+  return ids;
 }
 
 export const useHomeSync = create<HomeSyncState>(() => ({
@@ -96,9 +110,30 @@ export const useHomeSync = create<HomeSyncState>(() => ({
   serviceProblem: null,
   linked: false,
   home: false,
+  likesOrder: [],
 }));
 
 export const isAround = (device: RemoteDevice): boolean => device.ageMs < DEVICE_ONLINE_MS;
+
+/** When each other device was last heard of here, for "away since" (mockup D3). */
+const heardAt = new Map<string, number>();
+/** Which of this person's phones are around, as last told to the lists. */
+let phonesSaid = "";
+
+/**
+ * This person's phone as the lists say it (mockup D3, profiles 2026-11-28): the one heard from last,
+ * whether it's around, and since when it's been away. Null without one.
+ */
+export function ownPhone(): { name: string; around: boolean; seenAt: number } | null {
+  const phone = useHomeSync
+    .getState()
+    .others.filter((d) => d.presence.kind === "phone")
+    .sort((a, b) => a.ageMs - b.ageMs)[0];
+  return phone ? { name: phone.presence.name, around: isAround(phone), seenAt: (heardAt.get(phone.id) ?? Date.now()) - phone.ageMs } : null;
+}
+
+/** A phone's own song plays here while that phone is around and has handed it out (lib/peerSongs.ts). */
+const phoneAround = (): boolean => useHomeSync.getState().others.some((d) => d.presence.kind === "phone" && isAround(d));
 
 /** What the devices area can ask of the other Songsta devices; set while the sync runs. */
 export const otherDevices = {
@@ -205,9 +240,23 @@ function findSong(wire: WireTrack): Track | undefined {
   return finder.find(wire);
 }
 
+/** A phone's songs handed out anew: the lists are told once, after the batch (stores/availability.ts). */
+let handedOutSaid = false;
+
 /** A song another device plays or sends: this library's, or one only a linked phone has, from there (lib/peerSongs.ts). */
 function playableSong(wire: WireTrack): Track | undefined {
-  return findSong(wire) ?? songFromPhone(wire);
+  const own = findSong(wire);
+  if (own) return own;
+  const before = phoneAddressOf(wire.id);
+  const song = songFromPhone(wire);
+  if (song && phoneAddressOf(wire.id) !== before && !handedOutSaid) {
+    handedOutSaid = true;
+    queueMicrotask(() => {
+      handedOutSaid = false;
+      availabilityChanged();
+    });
+  }
+  return song;
 }
 
 /**
@@ -217,7 +266,9 @@ function playableSong(wire: WireTrack): Track | undefined {
  */
 function ownTrack(wire: WireTrack, own: Map<string, Track>): Track {
   const mine = own.get(wire.id) ?? useCatalog.getState().byId.get(wire.id);
-  if (mine) return mine;
+  // Another device's local file under an id one of this computer's files has (the same path there) stays as
+  // it's described: never shown or played as this computer's song (Codex's second review, 2026-11-30).
+  if (mine && sameIdFits(mine, wire)) return mine;
   return { ...wire, thumb: findSong(wire)?.thumb ?? "" };
 }
 
@@ -242,6 +293,7 @@ export function readListensNow(): Promise<void> {
 export function watchHomeSync(): () => void {
   const bridge = window.bytune;
   if (!bridge?.homeSyncInfo) return () => undefined;
+  setElsewhereCheck((id) => !!phoneAddressOf(id) && phoneAround());
 
   let engine: SyncEngine | null = null;
   let closed = false;
@@ -704,7 +756,18 @@ export function watchHomeSync(): () => void {
   }
 
   function hearDevices(others: RemoteDevice[]): void {
+    const now = Date.now();
+    for (const d of others) heardAt.set(d.id, now);
     useHomeSync.setState({ others });
+    // A phone come or gone: its own songs play again, or grey out (stores/availability.ts).
+    const phones = others
+      .filter((d) => d.presence.kind === "phone")
+      .map((d) => `${d.id}:${isAround(d)}`)
+      .join();
+    if (phones !== phonesSaid) {
+      phonesSaid = phones;
+      availabilityChanged();
+    }
     if (claimWhenBack && others.length) {
       claimWhenBack = false;
       if (usePlayer.getState().playing && !followed && !useHomeSync.getState().secondStream) claimStream();
@@ -909,7 +972,7 @@ export function watchHomeSync(): () => void {
     if (otherService && engine && (homeService || info.home)) {
       engine.stop();
       engine = null;
-      useHomeSync.setState({ status: "off", service: null, serviceProblem: null, others: [] });
+      useHomeSync.setState({ status: "off", service: null, serviceProblem: null, others: [], likesOrder: [] });
     }
     homeService = info.home === true;
     serverKey = info.serverKey ?? null;
@@ -929,8 +992,8 @@ export function watchHomeSync(): () => void {
     if (!wanted) {
       engine?.stop();
       engine = null;
-      // Not linked any more: nothing to say about a service.
-      useHomeSync.setState({ status: "off", service: null, serviceProblem: null });
+      // Not linked any more: nothing to say about a service, nor of the other devices' liked songs.
+      useHomeSync.setState({ status: "off", service: null, serviceProblem: null, likesOrder: [] });
       return;
     }
     if (engine) {
@@ -968,10 +1031,19 @@ export function watchHomeSync(): () => void {
           return null;
         }
       },
-      keepLikesBase: (base) => store(LIKES_BASE_KEY, JSON.stringify({ server: serverKey, ...base })),
+      keepLikesBase(base) {
+        store(LIKES_BASE_KEY, JSON.stringify({ server: serverKey, ...base }));
+        // The order agreed on: a song taken out of it on another device leaves Liked Songs here too
+        // (adoptLikes brings the new ones).
+        const ids = new Set(base.ids);
+        const order = useHomeSync.getState().likesOrder;
+        if (order.some((t) => !ids.has(t.id))) useHomeSync.setState({ likesOrder: order.filter((t) => ids.has(t.id)) });
+      },
       // Put together with another computer's order: the songs liked here go by it. One liked here and not in
-      // it (taken out there, maybe unliked) stays, after the rest, till the favorites say otherwise.
+      // it (taken out there, maybe unliked) stays, after the rest, till the favorites say otherwise. The
+      // order itself is kept for Liked Songs, which shows the songs only another device has (mockup D3).
       adoptLikes(tracks) {
+        useHomeSync.setState({ likesOrder: tracks.map((wire) => ({ thumb: "", ...wire }) as Track) });
         const { liked } = useLibrary.getState();
         const place = new Map<string, number>();
         tracks.forEach((t, i) => {

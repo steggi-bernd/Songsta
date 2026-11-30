@@ -31,7 +31,8 @@ const out = await build({
             const state = () => globalThis.__catalog;
             export const useCatalog = { getState: state, subscribe: () => () => undefined };
             export const songKey = (id) => globalThis.__catalog.versions.get(id) ?? id;
-            export const versionsOf = () => [];`)
+            export const versionsOf = () => [];
+            export const CATALOG_EVENTS = [];`)
         );
         b.onLoad({ filter: /[\\/]stores[\\/]library\.ts$/ }, () =>
           stub(`

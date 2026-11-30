@@ -15,6 +15,7 @@ import { enoughGenreCoverage } from "../../../src/lib/genreProfile";
 import { replayFirstHeard, replayLineHeight, replayText, replayTextUnits, replayWordLength } from "../../../src/lib/replayCopy";
 import { replayHeadline } from "../../../src/lib/replayVariants";
 import { periodId, type Comeback, type NewFace } from "../../../src/lib/replayStories";
+import { albumRunOf, replayChange, replayFacts, replayHas, replayLine, replayLineOf, replayLinesSpoken, type ReplayCategory, type ReplayLine } from "../../../src/lib/replayLines";
 import { countText, unitCount } from "../../../src/lib/counts";
 import { LinearGradient } from "expo-linear-gradient";
 import { StatusBar } from "expo-status-bar";
@@ -36,11 +37,11 @@ import {
   type ViewStyle,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Svg, { Text as SvgText } from "react-native-svg";
+import Svg, { Circle, Text as SvgText } from "react-native-svg";
 import { PullDownToClose } from "../components/PullDownToClose";
 import { Cover } from "../components/ui";
 import { artistPhotoUrl } from "../jellyfin";
-import { pulseRows, shareParts, storyFacts, type PulseRow, type StoryFacts } from "../replayStory";
+import { phoneBefore, phoneReplayInput, pulseRows, shareParts, storyFacts, type PulseRow, type StoryFacts } from "../replayStory";
 import { plural, T, textLocale } from "../shared";
 import { useLibrary } from "../stores/library";
 import { periodRange, summarize, useListens, type PhoneListen, type ReplayPeriod, type ReplaySummary, type ReplayTop } from "../stores/listens";
@@ -78,6 +79,8 @@ const LOOK = {
   fresh: { back: "#7dd3fc", ink: "#082f49" },
   back: { back: "#93c5fd", ink: "#0b1b3a" },
   face: { back: "#f9a8d4", ink: "#3b0a24" },
+  week: { back: "#c4b5fd", ink: "#1e1b4b" },
+  change: { back: "#fdba74", ink: "#431407" },
   mostly: { back: "#ede9fe", ink: "#1e1b4b" },
   ticket: { back: "#4c1d95", ink: "#ffffff", pick: "#c4b5fd", dark: true },
 } satisfies Record<string, Look>;
@@ -290,10 +293,11 @@ function OpenSlide(props: {
   name: string;
   covers: string[];
   numbers: { value: number; label: string }[];
+  intro?: ReplayLine | null;
 }) {
-  const { k, W, has, source, period, onPeriod, name, covers, numbers } = props;
+  const { k, W, has, source, period, onPeriod, name, covers, numbers, intro } = props;
   const look = LOOK.open;
-  const headline = has ? replayHeadline("intro", periodId(period, new Date())) : T("Nothing here yet");
+  const headline = has ? intro?.headline ?? replayHeadline("intro", periodId(period, new Date())) : T("Nothing here yet");
   const size = fitType(headline, W, 64 * k, 2);
   const numberSize = Math.round(52 * k);
   return (
@@ -371,8 +375,23 @@ function CoverFan({ covers, k, W, back }: { covers: string[]; k: number; W: numb
   );
 }
 
-/** N°1: the album of the period, tilted, with its badge; the songs liked best from it. */
-function FirstSlide({ k, W, eyebrow, album, favs, onPlay }: { k: number; W: number; eyebrow: string; album: ReplayTop; favs: ReplayTop[]; onPlay?: () => void }) {
+/** A ring that fills as far as `part` (0–1), its words in the middle: an album's songs heard. */
+function Ring({ part, size, ink, label }: { part: number; size: number; ink: string; label: string }) {
+  const r = size / 2 - 4;
+  const round = 2 * Math.PI * r;
+  return (
+    <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
+      <Svg width={size} height={size} style={{ position: "absolute", transform: [{ rotate: "-90deg" }] }}>
+        <Circle cx={size / 2} cy={size / 2} r={r} stroke={alpha(ink, 0.18)} strokeWidth={5} fill="none" />
+        <Circle cx={size / 2} cy={size / 2} r={r} stroke={ink} strokeWidth={5} fill="none" strokeLinecap="round" strokeDasharray={`${round} ${round}`} strokeDashoffset={round * (1 - Math.min(1, Math.max(0, part)))} />
+      </Svg>
+      <Text style={{ color: ink, fontSize: 11, fontWeight: "900" }}>{label}</Text>
+    </View>
+  );
+}
+
+/** N°1: the album of the period, tilted, with its badge; how much of it was heard; the songs liked best from it. */
+function FirstSlide({ k, W, eyebrow, album, favs, onPlay, run, runSay }: { k: number; W: number; eyebrow: string; album: ReplayTop; favs: ReplayTop[]; onPlay?: () => void; run?: { heard: number; total: number }; runSay?: string }) {
   const look = LOOK.first;
   const [room, onLayout] = useRoom();
   const side = Math.round(Math.min(300 * k, W * 0.88, room - 40 * k));
@@ -403,6 +422,15 @@ function FirstSlide({ k, W, eyebrow, album, favs, onPlay }: { k: number; W: numb
         <Text numberOfLines={2} style={[styles.meta, { color: look.ink }]}>
           {[album.sub, fmtHours(album.ms), plural(album.plays, T("play"), T("plays"))].filter(Boolean).join(" · ")}
         </Text>
+        {run && run.heard >= 3 ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginTop: 12 }}>
+            <Ring part={run.heard / run.total} size={Math.round(48 * Math.max(0.85, k))} ink={look.ink} label={`${run.heard}/${run.total}`} />
+            <View style={{ flex: 1 }}>
+              {runSay ? <Text style={{ color: look.ink, fontSize: 15, fontWeight: "900" }}>{runSay}</Text> : null}
+              <Text style={{ color: look.ink, fontSize: 13, opacity: 0.75 }}>{T("{heard} of {total} songs heard", { heard: run.heard, total: run.total })}</Text>
+            </View>
+          </View>
+        ) : null}
       </Rise>
       {!!onPlay && (
         <Rise delay={300}>
@@ -433,7 +461,7 @@ function FirstSlide({ k, W, eyebrow, album, favs, onPlay }: { k: number; W: numb
 }
 
 /** Five songs, by how often they played: the first big, ranks in outline. */
-function FiveSlide({ k, W, five, onPlay, pid }: { k: number; W: number; five: ReplayTop[]; onPlay: (at: number) => void; pid: string }) {
+function FiveSlide({ k, W, five, onPlay, pid, say }: { k: number; W: number; five: ReplayTop[]; onPlay: (at: number) => void; pid: string; say?: ReplayLine | null }) {
   const look = LOOK.five;
   const [room, onLayout] = useRoom();
   const r = Math.min(k, room / (150 + (five.length - 1) * 92));
@@ -441,7 +469,7 @@ function FiveSlide({ k, W, five, onPlay, pid }: { k: number; W: number; five: Re
   return (
     <>
       <Rise>
-        <Headline look={look} size={40 * k} width={W} text={replayHeadline("topSongs", pid)} />
+        <Headline look={look} size={40 * k} width={W} text={say?.headline ?? replayHeadline("topSongs", pid)} />{say?.body ? <Text style={[styles.sayBody, { color: look.ink }]}>{say.body}</Text> : null}
       </Rise>
       <View style={[styles.flex, styles.middle]} onLayout={onLayout}>
         {room > 0 &&
@@ -481,7 +509,7 @@ function FiveSlide({ k, W, five, onPlay, pid }: { k: number; W: number; five: Re
 }
 
 /** Prime time, hour by hour from midnight down, along a line from night through the day to night again. */
-function PrimeSlide({ k, W, hours }: { k: number; W: number; hours: number[] }) {
+function PrimeSlide({ k, W, hours, say }: { k: number; W: number; hours: number[]; say?: ReplayLine | null }) {
   const look = LOOK.prime;
   const [room, onLayout] = useRoom();
   const peak = hours.reduce((best, ms, h, all) => (ms > all[best] ? h : best), 0);
@@ -492,7 +520,7 @@ function PrimeSlide({ k, W, hours }: { k: number; W: number; hours: number[] }) 
   return (
     <>
       <Rise>
-        <Headline look={look} pick size={42 * k} width={W} text={replayText("peakHour", { time: clock(peak) })} />
+        <Headline look={look} pick size={42 * k} width={W} text={say?.headline ?? replayText("peakHour", { time: clock(peak) })} />{say?.body ? <Text style={[styles.sayBody, { color: look.ink }]}>{say.body}</Text> : null}
       </Rise>
       <Rise delay={80}>
         <Text style={[styles.note, { color: look.ink }]}>{T("Each bar is an hour, from midnight at the top to 23:00 at the bottom.")}</Text>
@@ -523,7 +551,7 @@ function PrimeSlide({ k, W, hours }: { k: number; W: number; hours: number[] }) 
 }
 
 /** The pulse: a row for every day (or month), the bar as wide as you listened; the top one wears its song. */
-function PulseSlide({ k, W, rows, cover }: { k: number; W: number; rows: PulseRow[]; cover?: string }) {
+function PulseSlide({ k, W, rows, cover, say }: { k: number; W: number; rows: PulseRow[]; cover?: string; say?: ReplayLine | null }) {
   const look = LOOK.pulse;
   const [room, onLayout] = useRoom();
   const max = Math.max(1, ...rows.map((r) => r.ms));
@@ -536,7 +564,7 @@ function PulseSlide({ k, W, rows, cover }: { k: number; W: number; rows: PulseRo
   return (
     <>
       <Rise>
-        <Headline look={look} size={62 * k} width={W} text={replayText("pulse")} />
+        <Headline look={look} size={62 * k} width={W} text={say?.headline ?? replayText("pulse")} />{say?.body ? <Text style={[styles.sayBody, { color: look.ink }]}>{say.body}</Text> : null}
       </Rise>
       <Rise delay={80}>
         <Text style={[styles.note, { color: look.ink }]}>{rows[0]?.unit === "month" ? T("Each row is a month. The wider, the more played.") : T("Each row is a day. The wider, the more played.")}</Text>
@@ -576,7 +604,7 @@ function PulseSlide({ k, W, rows, cover }: { k: number; W: number; rows: PulseRo
 }
 
 /** Your day of the week: seven blocks, the day itself dark; the one close behind told at the foot. */
-function DaySlide({ k, W, weekdays, names }: { k: number; W: number; weekdays: number[]; names: { long: string }[] }) {
+function DaySlide({ k, W, weekdays, names, say }: { k: number; W: number; weekdays: number[]; names: { long: string }[]; say?: ReplayLine | null }) {
   const look = LOOK.day;
   const [room, onLayout] = useRoom();
   const best = weekdays.reduce((b, ms, i, all) => (ms > all[b] ? i : b), 0);
@@ -590,7 +618,7 @@ function DaySlide({ k, W, weekdays, names }: { k: number; W: number; weekdays: n
   return (
     <>
       <Rise>
-        <Headline look={look} size={50 * k} width={W} text={replayText("weekHighlight", { weekday: names[best].long })} />
+        <Headline look={look} size={50 * k} width={W} text={say?.headline ?? replayText("weekHighlight", { weekday: names[best].long })} />{say?.body ? <Text style={[styles.sayBody, { color: look.ink }]}>{say.body}</Text> : null}
       </Rise>
       <View style={[styles.flex, styles.middle]} onLayout={onLayout}>
         {room > 0 &&
@@ -617,7 +645,7 @@ function DaySlide({ k, W, weekdays, names }: { k: number; W: number; weekdays: n
 }
 
 /** The faces: the first as a big picture, the next four in rows with their time. */
-function FacesSlide({ k, W, faces, photo, total, onOpen }: { k: number; W: number; faces: ReplayTop[]; photo: (a: ReplayTop) => string; total: number; onOpen: (name: string) => void }) {
+function FacesSlide({ k, W, faces, photo, total, onOpen, say }: { k: number; W: number; faces: ReplayTop[]; photo: (a: ReplayTop) => string; total: number; onOpen: (name: string) => void; say?: ReplayLine | null }) {
   const look = LOOK.faces;
   const [room, onLayout] = useRoom();
   const first = faces[0];
@@ -628,7 +656,7 @@ function FacesSlide({ k, W, faces, photo, total, onOpen }: { k: number; W: numbe
   return (
     <>
       <Rise>
-        <Headline look={look} size={48 * k} width={W} text={replayText("artists")} />
+        <Headline look={look} size={48 * k} width={W} text={say?.headline ?? replayText("artists")} />{say?.body ? <Text style={[styles.sayBody, { color: look.ink }]}>{say.body}</Text> : null}
       </Rise>
       <View style={[styles.flex, styles.middle]} onLayout={onLayout}>
         {room > 0 && (
@@ -673,7 +701,7 @@ function FacesSlide({ k, W, faces, photo, total, onOpen }: { k: number; W: numbe
 }
 
 /** New to you: how many, as big as it goes, and the songs to play. */
-function FreshSlide({ k, W, total, fresh, onPlay }: { k: number; W: number; total: number; fresh: ReplayTop[]; onPlay: (at: number) => void }) {
+function FreshSlide({ k, W, total, fresh, onPlay, say }: { k: number; W: number; total: number; fresh: ReplayTop[]; onPlay: (at: number) => void; say?: ReplayLine | null }) {
   const look = LOOK.fresh;
   const [room, onLayout] = useRoom();
   const rowH = Math.round(46 * Math.min(1, k));
@@ -681,7 +709,7 @@ function FreshSlide({ k, W, total, fresh, onPlay }: { k: number; W: number; tota
   return (
     <>
       <Rise>
-        <Headline look={look} size={48 * k} width={W} text={replayFirstHeard(total)} />
+        <Headline look={look} size={48 * k} width={W} text={say?.headline ?? replayFirstHeard(total)} />{say?.body ? <Text style={[styles.sayBody, { color: look.ink }]}>{say.body}</Text> : null}
       </Rise>
       <View style={[styles.flex, styles.middle]} onLayout={onLayout}>
         {shown.map((t, i) => (
@@ -708,8 +736,81 @@ function FreshSlide({ k, W, total, fresh, onPlay }: { k: number; W: number; tota
   );
 }
 
+/** The week's rhythm: an average weekday against an average weekend day, of the days the period had. */
+function WeekSlide({ k, W, say, weekday, weekend }: { k: number; W: number; say: ReplayLine; weekday: number; weekend: number }) {
+  const look = LOOK.week;
+  const most = Math.max(1, weekday, weekend);
+  return (
+    <>
+      <Rise>
+        <Headline look={look} size={46 * k} width={W} text={say.headline} />
+        {say.body ? <Text style={[styles.sayBody, { color: look.ink }]}>{say.body}</Text> : null}
+      </Rise>
+      <View style={[styles.flex, styles.center, { alignSelf: "stretch", gap: 22 * k }]}>
+        {[
+          { label: T("Monday to Friday"), minutes: weekday },
+          { label: T("Weekend"), minutes: weekend },
+        ].map((row, i) => (
+          <Rise key={row.label} delay={160 + i * 120} style={{ alignSelf: "stretch" }}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+              <Text style={{ color: look.ink, fontSize: 15, fontWeight: "800" }}>{row.label}</Text>
+              <Text style={{ color: look.ink, fontSize: 14, opacity: 0.75 }}>{T("{minutes} min a day", { minutes: row.minutes })}</Text>
+            </View>
+            <View style={{ height: 14, borderRadius: 7, backgroundColor: alpha(look.ink, 0.12), marginTop: 8, overflow: "hidden" }}>
+              <View style={{ height: 14, borderRadius: 7, width: `${Math.max(3, (row.minutes / most) * 100)}%`, backgroundColor: look.ink }} />
+            </View>
+          </Rise>
+        ))}
+      </View>
+    </>
+  );
+}
+
+/** What changed (Codex's concept): last month against the one before it, in minutes, and the leading genres' shares. */
+function ChangeSlide({ k, W, say, rows, genres }: { k: number; W: number; say: ReplayLine; rows: { label: string; minutes: number }[]; genres: { genre: string; before: number; now: number }[] }) {
+  const look = LOOK.change;
+  const most = Math.max(1, ...rows.map((r) => r.minutes));
+  const percent = (x: number): string => `${Math.round(x * 100)} %`;
+  return (
+    <>
+      <Rise>
+        <Text style={[styles.eyebrow, { color: look.ink }]}>{T("WHAT CHANGED")}</Text>
+        <Headline look={look} size={46 * k} width={W} text={say.headline} />
+        {say.body ? <Text style={[styles.sayBody, { color: look.ink }]}>{say.body}</Text> : null}
+      </Rise>
+      <View style={[styles.flex, styles.center, { alignSelf: "stretch", gap: 20 * k }]}>
+        {rows.map((row, i) => (
+          <Rise key={row.label} delay={160 + i * 120} style={{ alignSelf: "stretch" }}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+              <Text style={{ color: look.ink, fontSize: 15, fontWeight: "800" }}>{row.label}</Text>
+              <Text style={{ color: look.ink, fontSize: 14, opacity: 0.75 }}>{T("{minutes} min", { minutes: count(row.minutes) })}</Text>
+            </View>
+            <View style={{ height: 14, borderRadius: 7, backgroundColor: alpha(look.ink, 0.12), marginTop: 8, overflow: "hidden" }}>
+              <View style={{ height: 14, borderRadius: 7, width: `${Math.max(3, (row.minutes / most) * 100)}%`, backgroundColor: i === rows.length - 1 ? look.ink : alpha(look.ink, 0.4) }} />
+            </View>
+          </Rise>
+        ))}
+        {genres.length ? (
+          <Rise delay={420} style={{ alignSelf: "stretch", marginTop: 6 * k }}>
+            <Text style={{ color: look.ink, fontSize: 12, fontWeight: "900", letterSpacing: 2, opacity: 0.7, marginBottom: 6 }}>{T("GENRES")}</Text>
+            {genres.slice(0, 4).map((g) => (
+              <View key={g.genre} style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "baseline", paddingVertical: 3, gap: 12 }}>
+                <Text numberOfLines={1} style={{ flex: 1, color: look.ink, fontSize: 15, fontWeight: "800" }}>{g.genre}</Text>
+                <Text style={{ color: look.ink, fontSize: 14 }}>
+                  <Text style={{ opacity: 0.7 }}>{percent(g.before)} → </Text>
+                  <Text style={{ fontWeight: "900" }}>{percent(g.now)}</Text>
+                </Text>
+              </View>
+            ))}
+          </Rise>
+        ) : null}
+      </View>
+    </>
+  );
+}
+
 /** Back after a long pause: the song, and the pause as a line from then to now; the others to play. */
-function ComebackSlide({ k, W, pid, songs, onPlay }: { k: number; W: number; pid: string; songs: Comeback[]; onPlay: (at: number) => void }) {
+function ComebackSlide({ k, W, pid, songs, onPlay, say }: { k: number; W: number; pid: string; songs: Comeback[]; onPlay: (at: number) => void; say?: ReplayLine | null }) {
   const look = LOOK.back;
   const top = songs[0];
   const side = Math.round(Math.min(W * 0.62, 230 * k));
@@ -717,7 +818,7 @@ function ComebackSlide({ k, W, pid, songs, onPlay }: { k: number; W: number; pid
   return (
     <>
       <Rise>
-        <Headline look={look} size={50 * k} width={W} text={replayHeadline("comeback", pid)} />
+        <Headline look={look} size={50 * k} width={W} text={say?.headline ?? replayHeadline("comeback", pid)} />{say?.body ? <Text style={[styles.sayBody, { color: look.ink }]}>{say.body}</Text> : null}
       </Rise>
       <View style={[styles.flex, styles.center]}>
         <Rise delay={140}>
@@ -752,14 +853,14 @@ function ComebackSlide({ k, W, pid, songs, onPlay }: { k: number; W: number; pid
 }
 
 /** A new face: an artist heard for the first time, where they stand among the period's artists, and the others. */
-function NewFaceSlide({ k, W, pid, faces, photo, onOpen }: { k: number; W: number; pid: string; faces: NewFace[]; photo: (name: string) => string; onOpen: (name: string) => void }) {
+function NewFaceSlide({ k, W, pid, faces, photo, onOpen, say }: { k: number; W: number; pid: string; faces: NewFace[]; photo: (name: string) => string; onOpen: (name: string) => void; say?: ReplayLine | null }) {
   const look = LOOK.face;
   const top = faces[0];
   const side = Math.round(Math.min(W * 0.58, 220 * k));
   return (
     <>
       <Rise>
-        <Headline look={look} size={46 * k} width={W} text={replayHeadline("newFace", pid, { artist: top.name })} />
+        <Headline look={look} size={46 * k} width={W} text={say?.headline ?? replayHeadline("newFace", pid, { artist: top.name })} />{say?.body ? <Text style={[styles.sayBody, { color: look.ink }]}>{say.body}</Text> : null}
       </Rise>
       <View style={[styles.flex, styles.center]}>
         <Rise delay={140}>
@@ -787,7 +888,7 @@ function NewFaceSlide({ k, W, pid, faces, photo, onOpen }: { k: number; W: numbe
 }
 
 /** Mostly which genre, as one tall bar in parts; how it sounded and where it came from under it. */
-function MostlySlide({ k, W, genre, genres, formats, sources }: { k: number; W: number; genre?: string; genres: Part[]; formats: Part[]; sources: Part[] }) {
+function MostlySlide({ k, W, genre, genres, formats, sources, say }: { k: number; W: number; genre?: string; genres: Part[]; formats: Part[]; sources: Part[]; say?: ReplayLine | null }) {
   const look = LOOK.mostly;
   const [room, onLayout] = useRoom();
   const minH = 30;
@@ -796,7 +897,7 @@ function MostlySlide({ k, W, genre, genres, formats, sources }: { k: number; W: 
   const column = Math.round(112 * k);
   return (
     <>
-      <Rise><Headline look={look} size={58 * k} width={W} text={genre ? replayText("genreFocus", { genre }) : T("How it sounded")} /></Rise>
+      <Rise><Headline look={look} size={58 * k} width={W} text={say?.headline ?? (genre ? replayText("genreFocus", { genre }) : T("How it sounded"))} />{say?.body ? <Text style={[styles.sayBody, { color: look.ink }]}>{say.body}</Text> : null}</Rise>
       <View style={[styles.flex, styles.middle]} onLayout={onLayout}>
         {room > 0 && genres.length > 0 && (
           <Rise delay={160}>
@@ -843,8 +944,9 @@ function TicketSlide(props: {
   onKeep: () => void;
   onHistory: () => void;
   pid: string;
+  say?: ReplayLine | null;
 }) {
-  const { k, W, periodName, line, headliner, album, cover, onTop, onKeep, onHistory, pid } = props;
+  const { k, W, periodName, line, headliner, album, cover, onTop, onKeep, onHistory, pid, say } = props;
   const look = LOOK.ticket;
   const [room, onLayout] = useRoom();
   const cardW = Math.round(W - 24 * k);
@@ -853,7 +955,7 @@ function TicketSlide(props: {
   return (
     <>
       <Rise>
-        <Headline look={look} pick size={44 * k} width={W} text={replayHeadline("outro", pid)} />
+        <Headline look={look} pick size={44 * k} width={W} text={say?.headline ?? replayHeadline("outro", pid)} />{say?.body ? <Text style={[styles.sayBody, { color: look.ink }]}>{say.body}</Text> : null}
       </Rise>
       <View style={[styles.flex, styles.center]} onLayout={onLayout}>
         {room > 0 && (
@@ -940,6 +1042,19 @@ export function ReplayScreen() {
     return storyFacts(all, from, to, (id) => byId.get(id));
   }, [all, period, libraryTracks]);
   const pulse = useMemo(() => pulseRows(all, period, new Date()), [all, period]);
+  // The period's facts for Codex's lines (src/lib/replayLines.ts).
+  const story = useMemo(() => {
+    const byId = new Map(libraryTracks.map((t) => [t.id, t]));
+    const lookup = (id: string) => byId.get(id);
+    const [from, to] = periodRange(period, new Date());
+    const input = phoneReplayInput(all, from, to, lookup, facts, phoneBefore(all, period, new Date(), lookup));
+    // The top album's run (Codex's "Ein Album am Stück"): the library's album of that name and artist, its
+    // songs played in the period.
+    const top = data.albums[0];
+    const albumHere = top ? albums.find((a) => a.title.toLowerCase() === top.name.toLowerCase() && (!top.sub || a.artist.toLowerCase() === top.sub.toLowerCase())) : undefined;
+    const played = new Set(all.filter((l) => l.at >= from && l.at < to).map((l) => l.id));
+    return replayFacts({ ...input, albumRun: albumRunOf(albumHere, played) });
+  }, [all, period, libraryTracks, facts, data, albums]);
   const names = useMemo(weekdayNames, []);
   // The other devices that played something in this period (the computer, mostly), and their latest play.
   const others = useMemo(() => {
@@ -1015,6 +1130,7 @@ export function ReplayScreen() {
 
   // Headlines take turns from one calendar period to the next (src/lib/replayVariants.ts).
   const pid = periodId(period, new Date());
+  const line = (category: ReplayCategory, values: Record<string, string | number | undefined> = {}): ReplayLine | null => (has ? replayLine(category, story, pid, values) : null);
   const slides = useMemo<StorySlide[]>(() => {
     const list: StorySlide[] = [];
     // The opening's covers: the top albums, then the top songs' where there are fewer than three.
@@ -1040,6 +1156,7 @@ export function ReplayScreen() {
           }}
           name={openName}
           covers={fan}
+          intro={line("intro")}
           numbers={[
             { value: minutes, label: T("MINUTES") },
             { value: data.plays, label: T("PLAYS") },
@@ -1058,37 +1175,54 @@ export function ReplayScreen() {
         seconds: 7,
         look: LOOK.first,
         render: () => (
-          <FirstSlide k={k} W={W} eyebrow={eyebrow} album={topAlbum} favs={albumFavs} onPlay={albumHere ? () => usePlayer.getState().playTracks(albumHere.tracks, 0, albumHere.title) : undefined} />
+          <FirstSlide
+            k={k}
+            W={W}
+            eyebrow={eyebrow}
+            album={topAlbum}
+            favs={albumFavs}
+            onPlay={albumHere ? () => usePlayer.getState().playTracks(albumHere.tracks, 0, albumHere.title) : undefined}
+            run={story.albumTracks && replayLinesSpoken() ? { heard: story.albumHeard, total: story.albumTracks } : undefined}
+            runSay={story.albumHeard < story.albumTracks ? replayLineOf("topAlbum.full", story, { album: topAlbum.name })?.headline : undefined}
+          />
         ),
       });
     }
 
     const five = data.tracks.slice(0, 5);
-    if (five.length) list.push({ key: "five", seconds: 10, look: LOOK.five, render: () => <FiveSlide k={k} W={W} five={five} pid={pid} onPlay={(at) => playList(five, at)} /> });
+    if (five.length) list.push({ key: "five", seconds: 10, look: LOOK.five, render: () => <FiveSlide k={k} W={W} five={five} pid={pid} say={line("topTrack", { song: five[0]?.name, artist: five[0]?.sub, plays: five[0]?.plays })} onPlay={(at) => playList(five, at)} /> });
 
     // Back after a long pause (src/lib/replayStories.ts): only with history reaching back past it.
     if (facts.comebacks.length) {
       const back = facts.comebacks.map((c) => ({ ...c, thumb: songCover({ id: c.id, name: c.title, sub: c.artist, thumb: c.thumb }, covers) }));
       const asTop = back.map((c) => ({ id: c.id, name: c.title, sub: c.artist, thumb: c.thumb, ms: c.ms, plays: c.plays }));
-      list.push({ key: "back", seconds: 8, look: LOOK.back, render: () => <ComebackSlide k={k} W={W} pid={pid} songs={back} onPlay={(at) => playList(asTop, at)} /> });
+      list.push({ key: "back", seconds: 8, look: LOOK.back, render: () => <ComebackSlide k={k} W={W} pid={pid} songs={back} say={line("comeback", { song: back[0]?.title })} onPlay={(at) => playList(asTop, at)} /> });
     }
 
-    if (data.hours.some((ms) => ms > 0)) list.push({ key: "prime", seconds: 8, look: LOOK.prime, render: () => <PrimeSlide k={k} W={W} hours={data.hours} /> });
+    if (data.hours.some((ms) => ms > 0)) list.push({ key: "prime", seconds: 8, look: LOOK.prime, render: () => <PrimeSlide k={k} W={W} hours={data.hours} say={line("timeOfDay", { time: clock(story.peakHour) })} /> });
 
     if (pulse.filter((r) => r.ms > 0).length >= 2) {
       const peak = pulse.reduce((best, r) => (r.ms > best.ms ? r : best), pulse[0]);
       const cover = peak.top ? songCover({ id: peak.top.id, name: peak.top.title, sub: peak.top.artist, thumb: peak.top.thumb }, covers) : topAlbum?.thumb;
-      list.push({ key: "pulse", seconds: 8, look: LOOK.pulse, render: () => <PulseSlide k={k} W={W} rows={pulse} cover={cover} /> });
+      list.push({ key: "pulse", seconds: 8, look: LOOK.pulse, render: () => <PulseSlide k={k} W={W} rows={pulse} cover={cover} say={line("pulse", { date: story.largestDay ? new Date(`${story.largestDay}T12:00:00`).toLocaleDateString(textLocale(), { day: "numeric", month: "long" }) : undefined })} /> });
     }
 
-    if (data.weekdays.some((ms) => ms > 0)) list.push({ key: "day", seconds: 7, look: LOOK.day, render: () => <DaySlide k={k} W={W} weekdays={data.weekdays} names={names} /> });
+    // The week's rhythm (Codex's concept): only when its lines hold. With it there, the day of the week
+    // doesn't say "weekend" or "midweek" as well: one thought once.
+    const weekSaid = replayHas("weekend", story) ? line("weekend") : null;
+    if (data.weekdays.some((ms) => ms > 0)) {
+      const best = names[data.weekdays.reduce((b, ms, i) => (ms > data.weekdays[b] ? i : b), 0)]?.long;
+      const daySaid = has ? replayLine("weekday", story, pid, { weekday: best }, weekSaid ? ["weekday.weekend", "weekday.weekday"] : []) : null;
+      list.push({ key: "day", seconds: 7, look: LOOK.day, render: () => <DaySlide k={k} W={W} weekdays={data.weekdays} names={names} say={daySaid} /> });
+    }
+    if (weekSaid) list.push({ key: "week", seconds: 7, look: LOOK.week, render: () => <WeekSlide k={k} W={W} say={weekSaid} weekday={story.weekdayMinutes} weekend={story.weekendMinutes} /> });
 
     if (data.artists.length) {
       list.push({
         key: "faces",
         seconds: 9,
         look: LOOK.faces,
-        render: () => <FacesSlide k={k} W={W} faces={data.artists} photo={photo} total={data.counts.artists} onOpen={(name) => nav.navigate("Artist", { name })} />,
+        render: () => <FacesSlide k={k} W={W} faces={data.artists} photo={photo} total={data.counts.artists} say={line("topArtist", { artist: data.artists[0]?.name, count: data.counts.artists })} onOpen={(name) => nav.navigate("Artist", { name })} />,
       });
     }
 
@@ -1099,7 +1233,7 @@ export function ReplayScreen() {
         seconds: 8,
         look: LOOK.face,
         render: () => (
-          <NewFaceSlide k={k} W={W} pid={pid} faces={facts.newFaces} photo={(name) => photo({ name, sub: "", thumb: "", ms: 0, plays: 0 })} onOpen={(name) => nav.navigate("Artist", { name })} />
+          <NewFaceSlide k={k} W={W} pid={pid} faces={facts.newFaces} say={line("newArtist", { artist: facts.newFaces[0]?.name, count: facts.newFaceCount })} photo={(name) => photo({ name, sub: "", thumb: "", ms: 0, plays: 0 })} onOpen={(name) => nav.navigate("Artist", { name })} />
         ),
       });
     }
@@ -1107,7 +1241,7 @@ export function ReplayScreen() {
     // New to you; over all of it, every song was, so then there's nothing to tell.
     if (facts.freshCount > 0 && period !== "all") {
       const fresh = facts.fresh.map((t) => ({ ...t, thumb: songCover(t, covers) }));
-      list.push({ key: "fresh", seconds: 10, look: LOOK.fresh, render: () => <FreshSlide k={k} W={W} total={facts.freshCount} fresh={fresh} onPlay={(at) => playList(fresh, at)} /> });
+      list.push({ key: "fresh", seconds: 10, look: LOOK.fresh, render: () => <FreshSlide k={k} W={W} total={facts.freshCount} fresh={fresh} say={line("discoveries", { count: facts.freshCount })} onPlay={(at) => playList(fresh, at)} /> });
     }
 
     const formatTotal = facts.formats.hires + facts.formats.lossless + facts.formats.lossy;
@@ -1130,7 +1264,29 @@ export function ReplayScreen() {
         key: "mostly",
         seconds: 10,
         look: LOOK.mostly,
-        render: () => <MostlySlide k={k} W={W} genre={hasGenres ? facts.genres[0]?.[0] : undefined} genres={genres} formats={formats} sources={sources} />,
+        render: () => <MostlySlide k={k} W={W} genre={hasGenres ? facts.genres[0]?.[0] : undefined} genres={genres} formats={formats} sources={sources} say={hasGenres ? line("genre", { genre: facts.genres[0]?.[0], genreA: facts.genres[0]?.[0], genreB: facts.genres[Math.min(facts.genres.length - 1, 4)]?.[0] }) : null} />,
+      });
+    }
+
+    // What changed: last month against the one before it, both over, with enough music each.
+    const change = period === "lastMonth" ? replayChange(story, pid, monthName(2)) : null;
+    if (change) {
+      list.push({
+        key: "change",
+        seconds: 8,
+        look: LOOK.change,
+        render: () => (
+          <ChangeSlide
+            k={k}
+            W={W}
+            say={change}
+            rows={[
+              { label: monthName(2), minutes: story.beforeMinutes },
+              { label: monthName(1), minutes: story.minutes },
+            ]}
+            genres={story.genreShifts}
+          />
+        ),
       });
     }
 
@@ -1151,13 +1307,14 @@ export function ReplayScreen() {
           onKeep={keepTop}
           onHistory={() => setHistoryOpen(true)}
           pid={pid}
+          say={line("closing")}
         />
       ),
     });
     return list;
     // The slides read everything above; they're built again when what they show changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, facts, pulse, period, has, source, width, height, artistIds, session, albumHere, albumFavs, covers, names]);
+  }, [data, facts, story, pulse, period, has, source, width, height, artistIds, session, albumHere, albumFavs, covers, names]);
 
   // Where the story is: a period changed or fewer slides keep it within them.
   useEffect(() => {
@@ -1288,6 +1445,8 @@ function HistoryList({ listens, covers, onClose, top, bottom }: { listens: Phone
 }
 
 const styles = StyleSheet.create({
+  /** a card's second line under its headline (Codex's lines have one) */
+  sayBody: { fontSize: 15, lineHeight: 21, fontWeight: "600", opacity: 0.8, marginTop: 8 },
   screen: { flex: 1, overflow: "hidden" },
   stage: { flex: 1 },
   flex: { flex: 1 },

@@ -22,7 +22,15 @@
  * ties. No merge consults wall time or invents an addition.
  */
 export const TOMBSTONE_LIMIT = 512;
-export type DeletionGroup = "liked" | "playlists" | "tracks" | "folders" | "followedArtists" | "history" | "searches";
+/**
+ * "order": when a playlist's songs were last put in another order, apart from its name and the rest, so a
+ * rename on one device and a new order on another both stay (Codex's review, 2026-11-30).
+ * "cover", "pin", "folder": the same for a playlist's picture, its pin and its folder: a new cover on one
+ * device brought back the old name over a rename on another (Codex's second review, 2026-11-30).
+ */
+export type DeletionGroup = "liked" | "playlists" | "tracks" | "folders" | "followedArtists" | "history" | "searches" | "order" | "cover" | "pin" | "folder";
+/** A playlist's parts with a time of their own, apart from its name. */
+export const PLAYLIST_PARTS = ["order", "cover", "pin", "folder"] as const;
 export interface DeletionSync {
   schema: 1;
   clock: number;
@@ -38,7 +46,8 @@ export interface DeletionChange {
   id?: string;
   parent?: string;
 }
-const groups = new Set(["liked", "playlists", "tracks", "folders", "followedArtists", "history", "searches"]);
+const groups = new Set(["liked", "playlists", "tracks", "folders", "followedArtists", "history", "searches", "order", "cover", "pin", "folder"]);
+const partOfPlaylist = new Set<string>(PLAYLIST_PARTS);
 const object = (value: unknown): Record<string, any> =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, any> : {};
 const time = (value: unknown): number =>
@@ -81,13 +90,16 @@ export function joinDeletionSync(a: DeletionSync, b: DeletionSync): DeletionSync
 function liveKeys(state: unknown): Set<string> {
   const s = object(state), keys = new Set<string>();
   for (const group of groups) {
-    if (group === "tracks") continue;
+    if (group === "tracks" || partOfPlaylist.has(group)) continue;
     for (const item of Array.isArray(s[group]) ? s[group] : []) {
       const id = group === "searches" ? (typeof item === "string" ? searchKey(item) : "") : object(item).id;
       if (typeof id !== "string" || !id) continue;
       keys.add(deletionKey(group as DeletionGroup, id));
-      if (group === "playlists") for (const track of Array.isArray(item.tracks) ? item.tracks : []) {
-        if (typeof track?.id === "string" && track.id) keys.add(deletionKey("tracks", track.id, id));
+      if (group === "playlists") {
+        for (const part of PLAYLIST_PARTS) keys.add(deletionKey(part, id));
+        for (const track of Array.isArray(item.tracks) ? item.tracks : []) {
+          if (typeof track?.id === "string" && track.id) keys.add(deletionKey("tracks", track.id, id));
+        }
       }
     }
   }

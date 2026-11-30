@@ -72,6 +72,10 @@ import { SongDnaView } from "./views/SongDnaView";
 import { SoundsLikeView } from "./views/SoundsLikeView";
 import { SetupPages } from "./components/SetupPages";
 import { SettingsView } from "./views/SettingsView";
+import { ProfileView } from "./views/ProfileView";
+import { TogetherView } from "./views/TogetherView";
+import { GuestStrip } from "./components/ProfileButton";
+import { watchProfiles } from "./stores/profiles";
 
 /**
  * The middle panel's artwork wash — the morphing gradient at the top of the
@@ -329,6 +333,10 @@ function CurrentView(): ReactNode {
       return <SpotifyImportView key={view.param ?? "liked"} param={view.param} />;
     case "settings":
       return <SettingsView />;
+    case "profile":
+      return <ProfileView key={view.param} param={view.param ?? ""} />;
+    case "together":
+      return <TogetherView key={view.param} param={view.param ?? ""} />;
     default:
       return homeWithLibrary ? <LibraryHomeView /> : <ClassicHomeView />;
   }
@@ -380,6 +388,8 @@ export default function App() {
   useEffect(() => watchDiscordPresence(), []);
   useEffect(() => watchServerSync(), []);
   useEffect(() => watchHomeSync(), []);
+  // This computer's person, the others at home, and somebody else's world while visiting (stores/profiles.ts).
+  useEffect(() => watchProfiles(), []);
   useEffect(() => watchMutedSongs(), []);
   useEffect(() => watchArchiveDrops(), []);
   useEffect(() => watchNewVersion(), []);
@@ -529,6 +539,7 @@ export default function App() {
             <LyricsCenter />
           ) : (
             <>
+              <GuestStrip />
               <div className="flex-1 min-h-0 overflow-y-auto scroll-host relative" id="view-scroll">
                 <div>
                   {/* The reload nonce rides in the key: a bump remounts the current

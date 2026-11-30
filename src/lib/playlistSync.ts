@@ -76,7 +76,7 @@ const records = (value: unknown): Record<string, any>[] =>
   (Array.isArray(value) ? value : []).filter((item) => typeof object(item).id === "string" && object(item).id);
 
 /** Only what concerns playlists travels: the desktop's versions cover its likes and history too. */
-const SYNCED_GROUPS = new Set(["playlists", "tracks", "folders"]);
+const SYNCED_GROUPS = new Set(["playlists", "tracks", "folders", "order", "cover", "pin", "folder"]);
 function onlySynced(times: Record<string, number>): Record<string, number> {
   return Object.fromEntries(Object.entries(times).filter(([key]) => SYNCED_GROUPS.has(JSON.parse(key)[0])));
 }
@@ -139,6 +139,70 @@ export function likedInOrder(
   return [...fresh, ...known];
 }
 
+/**
+ * A following device's own likes in the order all devices share (a phone; Codex's review, 2026-11-30: a
+ * like of the phone's own file never reached the others). Each of its liked songs the order lacks comes
+ * in right before the next older of its likes the order has, at the end when there's none. A song it put
+ * there before, or a file only it has, that it no longer likes goes out; one it doesn't know stays, so it
+ * never takes out what another device liked. `liked`: its likes, newest first; `mine`: what it put there
+ * before. Gives the order and what it has put there, or null when nothing changes.
+ *
+ * `here`: this device's song with an id. A local file's id comes from its path, and another device's
+ * different song can have the same one: that entry is the other device's and stays, and this device's own
+ * song goes in beside it under an id of its own (otherFileId) instead of a second entry with that id
+ * (Codex's second review, 2026-11-30: the computer's favourite went, or two titles had one id).
+ */
+export function withOwnLikes(
+  order: readonly WireTrack[],
+  liked: readonly Track[],
+  mine: ReadonlySet<string>,
+  ownFile: (id: string) => boolean,
+  known: (id: string) => boolean,
+  here?: (id: string) => Track | undefined
+): { order: WireTrack[]; mine: Set<string> } | null {
+  const likedIds = new Set(liked.map((t) => t.id));
+  const putThere = new Set(mine);
+  let changed = false;
+  /** This device's own id for an entry: its id, its song's id under an id of its own, or null for another device's song. */
+  const ownIdOf = (w: WireTrack): string | null => {
+    if (!here) return w.id;
+    const song = here(w.id);
+    if (song) return sameIdFits(song, w) ? w.id : null;
+    const apart = /^(local:[0-9a-f]+)-[0-9a-f]{8}$/.exec(w.id);
+    const base = apart ? here(apart[1]) : undefined;
+    return base && otherFileId(toWireTrack(base)) === w.id ? apart![1] : w.id;
+  };
+  const out: WireTrack[] = order.filter((t) => {
+    const own = ownIdOf(t);
+    if (own === null || likedIds.has(own)) return true;
+    if ((own === t.id && !known(t.id)) || !(putThere.has(t.id) || ownFile(own))) return true;
+    putThere.delete(t.id);
+    changed = true;
+    return false;
+  });
+  // Which of its likes the order has already, maybe as another copy of the song.
+  const find = songFinder(out.map((w) => ({ thumb: "", ...w }) as Track));
+  const present = new Map<string, string>();
+  for (const t of liked) {
+    const hit = find(toWireTrack(t));
+    if (hit) present.set(t.id, hit.id);
+  }
+  liked.forEach((t, i) => {
+    if (present.has(t.id)) return;
+    const next = liked.slice(i + 1).find((x) => present.has(x.id));
+    const at = next ? out.findIndex((w) => w.id === present.get(next.id)) : -1;
+    let wire = toWireTrack(t);
+    // Its id held by another device's song (the same path there): in under an id of its own, never twice one id.
+    const holder = out.find((w) => w.id === wire.id);
+    if (holder && !sameIdFits(t, holder)) wire = { ...wire, id: otherFileId(wire) };
+    out.splice(at < 0 ? out.length : at, 0, wire);
+    present.set(t.id, wire.id);
+    putThere.add(wire.id);
+    changed = true;
+  });
+  return changed ? { order: out, mine: putThere } : null;
+}
+
 /** A list of song ids with every song once: of two copies the first stays. */
 export function oneCopyEach(ids: string[], songOf: (id: string) => Track | undefined): string[] {
   const seen = new Map<string, Track[]>();
@@ -177,7 +241,67 @@ function inOrder<T extends { id: string }>(first: T[], second: T[], survivors: T
   return out;
 }
 
-export function mergePlaylistDocs(local: PlaylistDoc, remote: PlaylistDoc): PlaylistDoc {
+/**
+ * Two different songs under one local id in a playlist: a local file's id comes from its path, and the same
+ * path on two computers (or two phones) can hold two songs. Of the songs under such an id, the one described
+ * first keeps it and every other goes under an id of its own (otherFileId), on both sides and with the time it
+ * was put in, so neither is lost and every device makes the same of it (Codex's second review, 2026-11-30:
+ * two songs added apart, and only the later one stayed).
+ */
+function apartById(local: PlaylistDoc, remote: PlaylistDoc): [PlaylistDoc, PlaylistDoc] {
+  const look = (w: WireTrack): string => `${songIdentity({ thumb: "", ...w } as Track)}|${Math.round(w.duration || 0)}|${w.title}`;
+  const fits = (a: WireTrack, b: WireTrack): boolean => sameIdFits({ thumb: "", ...a } as Track, b);
+  /** per playlist, per local id held by more than one song: those songs, the one that keeps the id first */
+  const shared = new Map<string, Map<string, WireTrack[]>>();
+  for (const id of new Set([...local.playlists, ...remote.playlists].map((p) => p.id))) {
+    const byId = new Map<string, WireTrack[]>();
+    for (const doc of [local, remote]) {
+      for (const w of doc.playlists.find((p) => p.id === id)?.tracks ?? []) {
+        if (!w.id.startsWith("local:") || !w.title) continue;
+        const songs = byId.get(w.id) ?? [];
+        // One description per song, the same one on every device (the first by look), whatever came first.
+        const same = songs.findIndex((s) => fits(s, w));
+        if (same < 0) songs.push(w);
+        else if (compare(look(w), look(songs[same])) < 0) songs[same] = w;
+        byId.set(w.id, songs);
+      }
+    }
+    for (const [trackId, songs] of byId) {
+      if (songs.length < 2) continue;
+      songs.sort((a, b) => compare(look(a), look(b)));
+      if (!shared.has(id)) shared.set(id, new Map());
+      shared.get(id)!.set(trackId, songs);
+    }
+  }
+  if (!shared.size) return [local, remote];
+  const apart = (doc: PlaylistDoc): PlaylistDoc => {
+    const meta = readDeletionSync(doc.deletionSync);
+    const adds = { ...meta.adds };
+    const playlists = doc.playlists.map((p) => {
+      const held = shared.get(p.id);
+      if (!held) return p;
+      return {
+        ...p,
+        tracks: p.tracks.map((w) => {
+          const songs = held.get(w.id);
+          const at = songs ? songs.findIndex((s) => fits(s, w)) : -1;
+          if (!songs || at <= 0) return w;
+          const id = otherFileId(songs[at]);
+          // Put in when the id was, on this side: an entry without a time of its own could be lost to an old deletion.
+          const was = adds[deletionKey("tracks", w.id, p.id)];
+          const key = deletionKey("tracks", id, p.id);
+          if (was !== undefined) adds[key] = Math.max(adds[key] ?? 0, was);
+          return { ...w, id };
+        }),
+      };
+    });
+    return { ...doc, playlists, deletionSync: { ...meta, adds } };
+  };
+  return [apart(local), apart(remote)];
+}
+
+export function mergePlaylistDocs(localDoc: PlaylistDoc, remoteDoc: PlaylistDoc): PlaylistDoc {
+  const [local, remote] = apartById(localDoc, remoteDoc);
   const am = readDeletionSync(local.deletionSync);
   const bm = readDeletionSync(remote.deletionSync);
   const joined = joinDeletionSync(am, bm);
@@ -205,13 +329,30 @@ export function mergePlaylistDocs(local: PlaylistDoc, remote: PlaylistDoc): Play
     const alive = (list: WireTrack[], meta: DeletionSync): WireTrack[] => (membershipSurvives(meta, joined, "playlists", p.id) ? list : []);
     const a = alive(mine, am);
     const b = alive(theirs, bm);
-    const key = deletionKey("playlists", p.id);
-    // Whoever edited the list last decides its order; on a tie the shared copy does, so devices agree.
+    // Whoever put its songs in order last decides the order; on a tie the shared copy does, so devices agree.
+    // The order has its own time apart from the name (Codex's review, 2026-11-30: a new order on one device
+    // brought back the old name over a rename on another). Lists from before that go by the list's time.
+    const orderKey = deletionKey("order", p.id);
+    const ordered = am.edits[orderKey] !== undefined || bm.edits[orderKey] !== undefined;
+    const key = ordered ? orderKey : deletionKey("playlists", p.id);
     const [first, second] = (am.edits[key] ?? 0) > (bm.edits[key] ?? 0) ? [a, b] : [b, a];
     const next: WirePlaylist = {
       ...p,
       tracks: inOrder(first, second, mergeDeletionRecords<WireTrack>(a, b, am, bm, joined, "tracks", idOf, p.id)),
     };
+    // The cover, the pin and the folder have times of their own, apart from the name: whoever changed one last
+    // decides it, on a tie the shared copy (Codex's second review, 2026-11-30: a new cover on one device
+    // brought back the old name over a rename on another). Lists from before that go by the list's time.
+    const here = local.playlists.find((item) => item.id === p.id);
+    const there = remote.playlists.find((item) => item.id === p.id);
+    for (const [group, field] of [["cover", "cover"], ["pin", "pinned"], ["folder", "folderId"]] as const) {
+      const fieldKey = deletionKey(group, p.id);
+      if (am.edits[fieldKey] === undefined && bm.edits[fieldKey] === undefined) continue;
+      const from = (am.edits[fieldKey] ?? 0) > (bm.edits[fieldKey] ?? 0) ? (here ?? there) : (there ?? here);
+      if (!from) continue;
+      if (from[field] === undefined) delete next[field];
+      else (next as unknown as Record<string, unknown>)[field] = from[field];
+    }
     // Deleted folders unfile their playlists, never delete them.
     if (next.folderId && !folders.some((f) => f.id === next.folderId)) delete next.folderId;
     return next;
@@ -262,8 +403,34 @@ export function songFinder<T extends Track>(tracks: T[]): (wire: WireTrack) => T
   }
   return (wire) => {
     const exact = ids.get(wire.id);
-    if (exact) return exact;
+    if (exact && sameIdFits(exact, wire)) return exact;
     const asTrack = { thumb: "", ...wire } as Track;
     return identities.get(songIdentity(asTrack))?.find((t) => sameSong(t, asTrack));
   };
+}
+
+/**
+ * Whether a song here with the same id is the song another device meant: always for a server's song; for a
+ * local file, whose id comes from its path, only when title, artist and length fit as well. The same path on
+ * two computers can hold two different songs (Codex's review, 2026-11-30: C:\Music\Track01.mp3 put the
+ * computer's own song into a copied playlist). A song said by its id alone is taken by its id.
+ */
+/**
+ * An id of its own for another device's local file that isn't here but shares its id (its path) with one of
+ * this device's: copied into a list here, it never plays as this device's song. The same song gets the same id.
+ */
+export function otherFileId(wire: WireTrack): string {
+  let h = 0x811c9dc5;
+  for (const ch of `${wire.title}|${wire.artist}|${Math.round(wire.duration || 0)}`) {
+    h ^= ch.charCodeAt(0);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `${wire.id}-${h.toString(16).padStart(8, "0")}`;
+}
+
+export function sameIdFits(t: Pick<Track, "title" | "artist" | "albumArtist" | "duration">, wire: WireTrack): boolean {
+  if (!wire.id.startsWith("local:") || !wire.title) return true;
+  const w = { thumb: "", ...wire } as Track;
+  if (songIdentity(t) !== songIdentity(w)) return false;
+  return !(t.duration > 0 && w.duration > 0 && Math.abs(t.duration - w.duration) > 3);
 }

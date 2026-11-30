@@ -160,3 +160,18 @@ test("short faint passages next to clear ones are left out; alone, the best of t
   );
   assert.deepEqual(alone.passages.map((p) => p.a), [48]);
 });
+
+test("an echo mix at its change: paused it waits, and it goes over only into the song it planned for (Codex, 2026-11-30)", async () => {
+  const { echoStep } = await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString("base64")}`);
+  const at = (over) => echoStep({ playing: true, position: 80, leave: 80, nextLeg: "b", nextInQueue: "b", ...over });
+  assert.equal(at({ position: 78 }), "wait");
+  assert.equal(at({}), "change");
+  // Paused right at the change, or moved there while paused: nothing happens till it plays again.
+  assert.equal(at({ playing: false }), "wait");
+  assert.equal(at({ playing: false, position: 95 }), "wait");
+  // "Play next" put another song in between: that one isn't started at the other's passage.
+  assert.equal(at({ nextInQueue: "c" }), "letGo");
+  assert.equal(at({ nextInQueue: undefined }), "letGo");
+  // The planned song isn't in the library any more.
+  assert.equal(at({ nextLeg: undefined }), "letGo");
+});

@@ -5,8 +5,9 @@
  * at the same spot, and the echo mix, which does that from song to song (the user's pick, 2026-11-27).
  */
 import { create } from "zustand";
-import { nextLeg, passageAt, relativesOf, type DnaPassage, type DnaRelative, type SongFacts } from "../lib/songDna";
+import { echoStep, nextLeg, passageAt, relativesOf, type DnaPassage, type DnaRelative, type SongFacts } from "../lib/songDna";
 import { getPlaybackPosition } from "../lib/audio";
+import { passageFinished } from "../lib/autoPassages";
 import { useCatalog } from "./catalog";
 import { usePlayer } from "./player";
 import type { Track } from "../types";
@@ -15,6 +16,8 @@ export interface DnaEntry {
   indexed: boolean;
   compared: number;
   relatives: DnaRelative[];
+  /** the round of the passage index it was asked in (DnaState.round) */
+  round: number;
 }
 
 /** One song of an echo mix: heard from `enter`, left at `leave` for the next one (the last plays out). */
@@ -26,10 +29,17 @@ export interface EchoLeg {
 
 interface DnaState {
   entries: Record<string, DnaEntry>;
+  /** goes up each time a scan of the passage index ends: entries asked before are asked again when next wanted */
+  round: number;
   mix: { legs: EchoLeg[]; at: number } | null;
 }
 
-export const useSongDna = create<DnaState>(() => ({ entries: {}, mix: null }));
+export const useSongDna = create<DnaState>(() => ({ entries: {}, round: 0, mix: null }));
+
+// A scan that ended may have analysed songs asked about before, or songs they share passages with: what's
+// kept stays on show and is asked again when next wanted (Codex's review, 2026-11-30: the player kept "not
+// indexed" for a song analysed meanwhile, while the open page already showed its relatives).
+if (typeof window !== "undefined") window.addEventListener(passageFinished, () => useSongDna.setState((s) => ({ round: s.round + 1 })));
 
 /** The colours of a song's relatives, in their order: the same on the page and on the seek bar. */
 export const DNA_COLORS = ["#fbbf24", "#60a5fa", "#4ade80", "#f472b6", "#a78bfa", "#2dd4bf", "#fb923c", "#f87171"];
@@ -49,11 +59,15 @@ export function dnaKnows(id: string | undefined): id is string {
   return !!id && LIBRARY_ID.test(id);
 }
 
-/** The song's relatives: from the analysis once, then from here. `fresh` asks the analysis again. */
+/**
+ * The song's relatives: from the analysis once, then from here while the passage index stays as it was.
+ * `fresh` asks the analysis again.
+ */
 export function loadDna(id: string, fresh = false): Promise<DnaEntry | null> {
   if (!dnaKnows(id)) return Promise.resolve(null);
-  const kept = useSongDna.getState().entries[id];
-  if (kept && !fresh) return Promise.resolve(kept);
+  const { entries, round } = useSongDna.getState();
+  const kept = entries[id];
+  if (kept && kept.round === round && !fresh) return Promise.resolve(kept);
   const running = asking.get(id);
   if (running) return running;
   const job = line
@@ -61,11 +75,14 @@ export function loadDna(id: string, fresh = false): Promise<DnaEntry | null> {
     .then(async (): Promise<DnaEntry | null> => {
       const api = window.bytune;
       if (!api?.songDna) return null;
+      // A scan ending while this is asked makes the answer one of the round before.
+      const asked = useSongDna.getState().round;
       const result = await api.songDna(id);
       const entry: DnaEntry = {
         indexed: result.indexed,
         compared: result.compared,
         relatives: relativesOf(result.matches, factsOf(id) ?? { seconds: 0 }, factsOf),
+        round: asked,
       };
       useSongDna.setState((s) => {
         const entries = { ...s.entries, [id]: entry };
@@ -176,17 +193,20 @@ function follow(): void {
     return stopEchoMix();
   }
   if (leg.leave === null || closeIn) return;
+  // Paused: no change comes; the wait starts when the music goes on (this runs on every player change).
+  if (!s.playing) return;
   // Close to the change: the audio clock decides, not the store's few updates a second.
   if (leg.leave - s.position <= 2) {
     closeIn = setInterval(() => {
       const now = usePlayer.getState();
       const m = useSongDna.getState().mix;
-      if (!m || now.queue[now.index]?.id !== leg.id) return stopCloseIn();
-      if (getPlaybackPosition() < (leg.leave as number) - 0.03) return;
-      stopCloseIn();
+      if (!m || now.queue[now.index]?.id !== leg.id || !now.playing) return stopCloseIn();
       const next = m.legs[m.at + 1];
       const track = useCatalog.getState().byId.get(next?.id ?? "");
-      if (!next || !track) return;
+      const step = echoStep({ playing: now.playing, position: getPlaybackPosition(), leave: leg.leave as number, nextLeg: track ? next?.id : undefined, nextInQueue: now.queue[now.index + 1]?.id });
+      if (step === "wait") return;
+      stopCloseIn();
+      if (step === "letGo" || !next || !track) return stopEchoMix();
       useSongDna.setState({ mix: { ...m, at: m.at + 1 } });
       now.jumpTo(now.index + 1);
       startAt(track, next.enter);

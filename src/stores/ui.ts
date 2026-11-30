@@ -25,7 +25,11 @@ export type ViewName =
   | "check"
   | "loose"
   | "spotify"
-  | "settings";
+  | "settings"
+  /** another person at home: their page while visiting (param: their profile's id) */
+  | "profile"
+  /** listening together with another person (param: their profile's id) */
+  | "together";
 
 export interface View {
   name: ViewName;

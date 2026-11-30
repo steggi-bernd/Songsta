@@ -8,7 +8,22 @@ export interface SyncServiceOptions {
   jellyfinUrl?: string;
   /** whose documents a request is about (a 32-hex user id) instead of asking Jellyfin; nothing: not let in */
   authenticate?: (req: IncomingMessage) => string | null | undefined | Promise<string | null | undefined>;
+  /**
+   * The home a user is in, with everybody in it, instead of homes made by invitation codes (a computer's
+   * own service: the people it paired); null: in none.
+   */
+  home?: (userId: string) => { id: string; members: string[] } | null | Promise<{ id: string; members: string[] } | null>;
 }
 
-export declare function createSyncHandler(options: SyncServiceOptions): RequestListener;
+/** The service's handler, with what a computer's own service needs from it besides requests. */
+export interface SyncHandler extends RequestListener {
+  /** a profile's document as stored, or null */
+  docOf(userId: string, name: string): Promise<unknown>;
+  /** how many plays a profile's history holds */
+  listensOf(userId: string): Promise<number>;
+  /** a profile's "profile" document written (a person who just paired a device here) */
+  putProfile(userId: string, doc: unknown): Promise<void>;
+}
+
+export declare function createSyncHandler(options: SyncServiceOptions): SyncHandler;
 export declare function createSyncServer(options: SyncServiceOptions): Server;

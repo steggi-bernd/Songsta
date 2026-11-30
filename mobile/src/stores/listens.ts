@@ -171,9 +171,13 @@ export const useListens = create<ListensState>((set, get) => ({
   },
   useServer(server) {
     if (get().server === server) return;
-    // Another service: it hasn't got this phone's plays, and it's read from the start. What came from
-    // the old one stays; the same plays coming again are left out.
-    set({ server, sentCount: 0, sentFloor: 0, readUpTo: 0, generation: null });
+    // Another service, or another profile at the same computer: it hasn't got this phone's plays, and it's
+    // read from the start. What came from the old one goes: it may be somebody else's history, and the
+    // new one brings back what's theirs to bring (Codex's review, 2026-11-30: another profile's play stayed
+    // in Replay). This phone's own plays stay. Those taken off a service on asking stay off every one: off,
+    // then to another profile and back, and they were waiting to go up again (Codex's second review).
+    sharedKeys = null;
+    set((s) => ({ server, shared: [], sentCount: s.sentFloor, readUpTo: 0, generation: null }));
     afresh = null;
     saveShared();
   },

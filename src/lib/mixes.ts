@@ -12,6 +12,7 @@ import type { SoundFacts } from "../../electron/sound-analysis";
 import type { Track } from "../types";
 import { decadeOf, genresOf, type PlayCounts } from "./catalogBuild";
 import { flowOrder } from "./flowOrder";
+import { genreNeighbours } from "./genreGraph";
 import { T } from "./i18n";
 
 export interface Mix {
@@ -62,11 +63,32 @@ export function genreMixes(tracks: Track[], limit = 8, genres: (t: Track) => str
       byGenre.set(key, cur);
     }
   }
+  const names = [...byGenre.values()].map((v) => v.name);
   return [...byGenre.entries()]
     .filter(([, v]) => v.tracks.length >= MIN_TRACKS)
     .sort((a, b) => b[1].tracks.length - a[1].tracks.length)
     .slice(0, limit)
-    .map(([key, v]) => make(`genre:${key}`, `${v.name} Mix`, T("{count} songs", { count: v.tracks.length }), v.tracks));
+    .map(([key, v]) => {
+      const id = `genre:${key}`;
+      if (v.tracks.length >= MIX_SIZE) return make(id, `${v.name} Mix`, T("{count} songs", { count: v.tracks.length }), v.tracks);
+      // Too few for a whole mix: its own songs first, then its sub-genres', then its closest related genres'
+      // (the genre graph, lib/genreGraph.ts). Those keep their genre; the subtitle says where they're from.
+      const { under, near } = genreNeighbours(v.name, names);
+      const own = new Set(v.tracks.map((t) => t.id));
+      const extra: Track[] = [];
+      const from: string[] = [];
+      for (const n of [...under, ...near.filter((g) => g.weight >= 0.6)]) {
+        if (v.tracks.length + extra.length >= MIX_SIZE) break;
+        const more = (byGenre.get(n.name.toLowerCase())?.tracks ?? []).filter((t) => !own.has(t.id));
+        if (!more.length) continue;
+        for (const t of more) own.add(t.id);
+        extra.push(...more);
+        from.push(n.name);
+      }
+      if (!extra.length) return make(id, `${v.name} Mix`, T("{count} songs", { count: v.tracks.length }), v.tracks);
+      const tracks = [...seededShuffle(v.tracks, `${id}|${today()}`), ...seededShuffle(extra, `${id}|more|${today()}`)].slice(0, MIX_SIZE);
+      return { id, title: `${v.name} Mix`, subtitle: T("{count} songs · with {genres}", { count: tracks.length, genres: from.slice(0, 2).join(", ") }), tracks };
+    });
 }
 
 export function decadeMixes(tracks: Track[]): Mix[] {

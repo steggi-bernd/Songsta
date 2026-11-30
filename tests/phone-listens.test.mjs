@@ -91,9 +91,10 @@ test("taken off the sync service on asking: those plays never go there again, ne
   // The shorter history makes every device read it again: this phone sends its own again, apart from those.
   useListens.getState().take([], {}, 0, true);
   assert.deepEqual(ids(useListens.getState().pending(5)), ["c"]);
-  // Another service is a fresh start: everything goes there.
+  // Another service gets this phone's plays from the start, apart from those taken off on asking: they stay
+  // on this phone (Codex's second review of 2026-11-30).
   useListens.getState().useServer("another");
-  assert.deepEqual(ids(useListens.getState().pending(5)), ["a", "b", "c"]);
+  assert.deepEqual(ids(useListens.getState().pending(5)), ["c"]);
 });
 
 test("Delete my plays: everything kept on the phone goes; what was read of the shared history isn't read again", () => {
@@ -154,4 +155,22 @@ test("another version of the shared history: read from its start, this phone's p
   assert.deepEqual(ids(useListens.getState().shared), ["pc1", "pc2"], "what came in stays");
   useListens.getState().useServer("another");
   assert.deepEqual(useListens.getState().versionRead(), { read: null, afresh: null }, "another service: no version read yet");
+});
+
+test("plays taken off the service stay off after a change of profile and back; later plays go to each (Codex, 2026-11-30)", () => {
+  fresh();
+  useListens.getState().useServer("home|pc|own");
+  useListens.getState().note(song("a"), T0);
+  useListens.getState().markSent(useListens.getState().pending(5)[0]);
+  useListens.getState().keepOwnHere();
+  assert.equal(useListens.getState().pending(5).length, 0, "nothing waits after keeping them here");
+  // To a profile of its own at the same computer, and back again.
+  useListens.getState().useServer("home|pc|lea");
+  assert.equal(useListens.getState().pending(5).length, 0, "not to the other profile either");
+  useListens.getState().note(song("b"), T0 + 1);
+  assert.deepEqual(ids(useListens.getState().pending(5)), ["b"]);
+  useListens.getState().markSent(useListens.getState().pending(5)[0]);
+  useListens.getState().useServer("home|pc|own");
+  assert.deepEqual(ids(useListens.getState().pending(5)), ["b"], "back again: only what came after the keeping");
+  assert.equal(useListens.getState().sentFloor, 1);
 });

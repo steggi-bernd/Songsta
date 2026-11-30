@@ -34,6 +34,7 @@ import { useSettings } from "../stores/settings";
 import { ListeningCalendar } from "../components/ListeningCalendar";
 import { replayFirstHeard, replayLineHeight, replayText, replayTextUnits, replayWordLength } from "../lib/replayCopy";
 import { replayHeadline } from "../lib/replayVariants";
+import { albumRunOf, decadeName, replayChange, replayFacts, replayHas, replayLine, replayLineOf, replayLinesSpoken, type ReplayCategory } from "../lib/replayLines";
 import { periodId } from "../lib/replayStories";
 import { countText, unitCount } from "../lib/counts";
 
@@ -65,6 +66,44 @@ interface Summary {
   comebacks?: (Entry & { lastBefore: number; days: number })[];
   /** artists heard for the first time in the period */
   newFaces?: { key: string; name: string; thumb?: string; ms: number; rank: number }[];
+  comebackCount?: number;
+  newFaceCount?: number;
+  /** the period before, when what's kept covers it whole (electron/stats.ts) */
+  before?: { id: string; complete: boolean; totalMs: number; activeDays: number; artists: { name: string; ms: number }[]; every: { id: string; ms: number }[] };
+}
+
+/** The period's first day and its last so far, for how many of each weekday it had. */
+function periodSpan(period: string, now: Date, months: string[]): [number, number] {
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  if (period === "lastMonth") return [new Date(y, m - 1, 1).getTime(), new Date(y, m, 0).getTime()];
+  if (period === "year") return [new Date(y, 0, 1).getTime(), now.getTime()];
+  if (period === "all") {
+    const [fy, fm] = (months[0] ?? "").split("-").map(Number);
+    return [fy ? new Date(fy, (fm || 1) - 1, 1).getTime() : now.getTime(), now.getTime()];
+  }
+  return [new Date(y, m, 1).getTime(), now.getTime()];
+}
+
+/** A ring that fills as far as `part` (0–1), its words in the middle: an album's songs heard. */
+function Ring({ part, size, label }: { part: number; size: number; label: string }) {
+  const r = size / 2 - 5;
+  const round = 2 * Math.PI * r;
+  return (
+    <span className="relative shrink-0 grid place-items-center" style={{ width: size, height: size }}>
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="absolute inset-0 -rotate-90" aria-hidden>
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="rgba(255,255,255,0.16)" strokeWidth={6} />
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="rgb(var(--accent))" strokeWidth={6} strokeLinecap="round" strokeDasharray={round} strokeDashoffset={round * (1 - Math.min(1, Math.max(0, part)))} />
+      </svg>
+      <span className="relative text-[13px] font-black tabular-nums text-white">{label}</span>
+    </span>
+  );
+}
+
+/** A card's second line (Codex's lines have one): calm, under the headline. */
+function Sub({ text, right = false }: { text?: string; right?: boolean }) {
+  if (!text) return null;
+  return <p className={`mt-3 max-w-[760px] text-[17px] leading-snug text-zinc-300 ${right ? "ml-auto text-right" : ""}`}>{text}</p>;
 }
 
 const PERIODS = [
@@ -441,6 +480,54 @@ export function ReplayView() {
     return { genres: [...genres.entries()].sort((a, b) => b[1] - a[1]), genreTotal, formats, sources };
   }, [data, byId, profiles]);
 
+  // The period before's genres, from the library as the period's own (for Codex's comparisons).
+  const beforeGenres = useMemo(() => {
+    const genres = new Map<string, number>();
+    for (const e of data?.before?.every ?? []) {
+      const t = byId.get(e.id);
+      if (t) creditGenres(genres, genreProfileOf(t, profiles), e.ms);
+    }
+    return { genres: [...genres.entries()].sort((a, b) => b[1] - a[1]), genreTotal: [...genres.values()].reduce((a, b) => a + b, 0) };
+  }, [data, byId, profiles]);
+
+  // The period's facts for Codex's lines (lib/replayLines.ts): which of a card's lines is true.
+  const story = useMemo(() => {
+    if (!data || data.totalMs <= 0) return null;
+    const [from, to] = periodSpan(period, new Date(), data.months);
+    const before = data.before;
+    // The top album's run (Codex's "Ein Album am Stück"): the library's album of that name and artist, its
+    // songs played at least once.
+    const top = data.albums[0];
+    const albumHere = top ? libAlbums.find((a) => a.title.toLowerCase() === top.name.toLowerCase() && (!top.artist || a.artist.toLowerCase() === top.artist.toLowerCase())) : undefined;
+    const albumRun = albumRunOf(albumHere, new Set((data.every ?? data.tracks).filter((e) => e.plays > 0).map((e) => e.id)));
+    return replayFacts({
+      totalMs: data.totalMs,
+      plays: data.plays,
+      tracks: (data.every ?? data.tracks).map((e) => ({ id: e.id, ms: e.ms, plays: e.plays, year: byId.get(e.id)?.year })),
+      artists: data.artists,
+      albums: data.albums,
+      artistCount: data.counts?.artists,
+      albumCount: data.counts?.albums,
+      hours: data.hours,
+      days: data.days,
+      freshCount: data.freshCount ?? 0,
+      genres: facts.genres,
+      genreTotal: facts.genreTotal,
+      formats: facts.formats,
+      sources: facts.sources,
+      comebacks: data.comebacks ?? [],
+      comebackCount: data.comebackCount ?? data.comebacks?.length ?? 0,
+      newFaces: data.newFaces ?? [],
+      newFaceCount: data.newFaceCount ?? data.newFaces?.length ?? 0,
+      from,
+      to,
+      before: before
+        ? { id: before.id, complete: before.complete, totalMs: before.totalMs, activeDays: before.activeDays, artists: before.artists, genres: beforeGenres.genres, genreTotal: beforeGenres.genreTotal }
+        : undefined,
+      albumRun,
+    });
+  }, [data, facts, byId, period, beforeGenres, libAlbums]);
+
   if (error) {
     return <ErrorState title={T("Replay didn't load")} body={T("Give it another try.")} onRetry={() => setNonce((n) => n + 1)} />;
   }
@@ -448,7 +535,9 @@ export function ReplayView() {
   const hasData = !!data && data.totalMs > 0;
   // Headlines take turns from one calendar period to the next (lib/replayVariants.ts).
   const pid = periodId(period, new Date());
-  const openingText = hasData ? replayHeadline("intro", pid) : T("Nothing here yet");
+  const line = (category: ReplayCategory, values: Record<string, string | number | undefined> = {}) => (story ? replayLine(category, story, pid, values) : null);
+  const intro = line("intro");
+  const openingText = hasData ? intro?.headline ?? replayHeadline("intro", pid) : T("Nothing here yet");
   const comebacks = data?.comebacks ?? [];
   const newFaces = data?.newFaces ?? [];
   const periodName = period === "month" ? T("This month") : period === "lastMonth" ? T("Last month") : period === "year" ? String(new Date().getFullYear()) : T("All of it");
@@ -468,6 +557,30 @@ export function ReplayView() {
   const maxDay = Math.max(1, ...weekdays.map((d) => d.ms));
   const faces = (data?.artists ?? []).slice(0, 5).map((a) => ({ ...a, photo: a.thumb || artistThumbs[a.name] || "" }));
   const hourTotal = (data?.hours ?? []).reduce((a, b) => a + b, 0);
+  const topLine = five[0] ? line("topTrack", { song: five[0].title, artist: five[0].artist, plays: five[0].plays }) : null;
+  const pulseLine = line("pulse", { date: story?.largestDay ? new Date(`${story.largestDay}T12:00:00`).toLocaleDateString(textLocale(), { day: "numeric", month: "long" }) : undefined });
+  // With the week's rhythm card there, the day of the week doesn't say "weekend" or "midweek" as well: one
+  // thought once (Codex's concept).
+  const weekShown = !!story && replayHas("weekend", story) && !!line("weekend");
+  const dayLine = story ? replayLine("weekday", story, pid, { weekday: weekdays[bestDay]?.long }, weekShown ? ["weekday.weekend", "weekday.weekday"] : []) : null;
+  const artistLine = line("topArtist", { artist: faces[0]?.name, count: data?.counts?.artists });
+  const freshLine = line("discoveries", { count: data?.freshCount });
+  const genreLine = facts.genres.length
+    ? line("genre", { genre: facts.genres[0][0], genreA: facts.genres[0][0], genreB: facts.genres[Math.min(facts.genres.length - 1, 4)][0] })
+    : null;
+  const closingLine = line("closing");
+  const topDecade = story?.topDecade ? decadeName(story.topDecade) : undefined;
+  const decadeLine = story && replayHas("decades", story) ? line("decades", { decade: topDecade }) : null;
+  const weekLine = story && replayHas("weekend", story) ? line("weekend") : null;
+  // What changed (Codex's concept): last month against the one before it, both over, with enough music each.
+  const monthLong = (back: number): string => {
+    const today = new Date();
+    return new Date(today.getFullYear(), today.getMonth() - back, 1).toLocaleDateString(textLocale(), { month: "long" });
+  };
+  const change = story && period === "lastMonth" ? replayChange(story, pid, monthLong(2)) : null;
+  const percent = (x: number): string => `${Math.round(x * 100)} %`;
+  const comebackLine = comebacks.length ? line("comeback", { song: comebacks[0].title }) : null;
+  const newFaceLine = newFaces.length ? line("newArtist", { artist: newFaces[0].name, count: data?.newFaceCount }) : null;
   const peakHour = (data?.hours ?? []).reduce((best, ms, h, all) => (ms > all[best] ? h : best), 0);
   const formatTotal = facts.formats.hires + facts.formats.lossless + facts.formats.lossy;
   const sourceTotal = facts.sources.local + facts.sources.jf + facts.sources.ss;
@@ -476,6 +589,8 @@ export function ReplayView() {
     libAlbums.find((a) => a.title.toLowerCase() === name.toLowerCase() && (!artist || a.artist.toLowerCase() === artist.toLowerCase())) ??
     libAlbums.find((a) => a.title.toLowerCase() === name.toLowerCase());
   const topAlbumInLibrary = topAlbum ? albumOf(topAlbum.name, topAlbum.artist) : undefined;
+  // "Almost cover to cover" only while it's almost: with every song heard, the count says it.
+  const albumRunLine = story && topAlbum && story.albumHeard < story.albumTracks ? replayLineOf("topAlbum.full", story, { album: topAlbum.name }) : null;
 
   const playSongs = (list: Entry[], start = 0): void => {
     const tracks = list.map((e) => asTrack(e));
@@ -634,6 +749,7 @@ export function ReplayView() {
           <span className="block text-[18px] tracking-normal mb-3">{periodName}</span>
           <span className="text-accent" style={{ fontStyle: replayLineHeight() > 1 ? "normal" : "italic" }}>{openingText}</span>
         </h1>
+        {hasData && <Sub text={intro?.body} />}
         {loading && <div className="skeleton rounded-2xl mt-8" style={{ height: Math.round(Math.min(260, h * 0.4)) }} />}
         {!loading && !hasData && (
           <div className="mt-8">
@@ -705,6 +821,16 @@ export function ReplayView() {
                       </button>
                     )}
                   </div>
+                  {/* How much of it the period heard (Codex's "Ein Album am Stück"): a ring for its songs. */}
+                  {story && story.albumHeard >= 3 && replayLinesSpoken() && (
+                    <div className="mt-6 flex items-center gap-4">
+                      <Ring part={story.albumCompletion} size={64} label={`${story.albumHeard}/${story.albumTracks}`} />
+                      <div className="min-w-0">
+                        {albumRunLine && <div className="text-[17px] font-black text-white">{albumRunLine.headline}</div>}
+                        <div className="text-[14px] text-zinc-300">{T("{heard} of {total} songs heard", { heard: story.albumHeard, total: story.albumTracks })}</div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </Slide>
@@ -713,7 +839,8 @@ export function ReplayView() {
           {/* Five songs, by how often they played: side by side, never over each other. */}
           {five.length > 0 && (
             <Slide height={H} pad={padY}>
-              <Headline room={w} size={headSize} text={replayHeadline("topSongs", pid)} />
+              <Headline room={w} size={headSize} text={topLine?.headline ?? replayHeadline("topSongs", pid)} />
+              <Sub text={topLine?.body} />
               <div
                 className={roomy ? "grid mt-10 justify-center" : "flex overflow-x-auto snap-x snap-mandatory mt-8 pb-4"}
                 style={roomy ? { gap: cardGap, gridTemplateColumns: `repeat(5, ${fiveW}px)` } : { gap: cardGap }}
@@ -752,7 +879,8 @@ export function ReplayView() {
           {/* Back after a long pause: the song, and the pause as a line from then to now. */}
           {comebacks.length > 0 && (
             <Slide height={H} pad={padY} className="bg-[#0c1624]">
-              <Headline room={w} size={headSize} text={replayHeadline("comeback", pid)} />
+              <Headline room={w} size={headSize} text={comebackLine?.headline ?? replayHeadline("comeback", pid)} />
+              <Sub text={comebackLine?.body} />
               <div className={`mt-10 flex ${roomy ? "items-center gap-12" : "flex-col gap-6"}`}>
                 <button
                   onClick={() => playSongs(comebacks, 0)}
@@ -809,7 +937,7 @@ export function ReplayView() {
             <Slide height={H} pad={padY} className="bg-[#101013]">
               <div className={wide ? "flex items-center gap-12" : "flex flex-col gap-8"}>
                 <div className="flex-1 min-w-0">
-                  <Headline room={wide ? w - clockSize - 48 : w} size={wide ? Math.round(Math.min(px(38, 0.2, 112, w - clockSize - 48), headSize * 1.1)) : headSize} text={replayText("peakHour", { time: fmtClock(peakHour) })} />
+                  <Headline room={wide ? w - clockSize - 48 : w} size={wide ? Math.round(Math.min(px(38, 0.2, 112, w - clockSize - 48), headSize * 1.1)) : headSize} text={line("timeOfDay", { time: fmtClock(peakHour) })?.headline ?? replayText("peakHour", { time: fmtClock(peakHour) })} />
                   <p className="text-[16px] text-ink-dim mt-4 max-w-[440px]">{T("Each ray is an hour of the day, as long as you listened then. Point at one.")}</p>
                 </div>
                 <HourClock hours={data.hours} size={clockSize} />
@@ -820,7 +948,8 @@ export function ReplayView() {
           {/* The pulse: the period as records on a wave, the bigger the more played. */}
           {pulse.length > 2 && (
             <Slide height={H} pad={padY}>
-              <Headline room={w} size={headSize} text={replayText("pulse")} />
+              <Headline room={w} size={headSize} text={pulseLine?.headline ?? replayText("pulse")} />
+              <Sub text={pulseLine?.body} />
               <p className="text-[16px] text-ink-dim mt-5 min-h-[24px]">
                 {pulseAt !== null ? T("{label}: {time}", { label: pulse[pulseAt].label, time: fmtHours(pulse[pulseAt].ms) }) : T("The bigger the record, the more played then.")}
               </p>
@@ -851,7 +980,8 @@ export function ReplayView() {
           {/* Your day of the week. */}
           {weekdays.some((d) => d.ms > 0) && (
             <Slide height={H} pad={padY} className="bg-[#101013]">
-              <Headline room={w} size={headSize} text={replayText("weekHighlight", { weekday: weekdays[bestDay].long })} />
+              <Headline room={w} size={headSize} text={dayLine?.headline ?? replayText("weekHighlight", { weekday: weekdays[bestDay].long })} />
+              <Sub text={dayLine?.body} />
               <div className="flex items-end gap-3 mt-8" style={{ height: barsH }} onPointerMove={pickDay} onPointerLeave={() => setDayAt(null)}>
                 {weekdays.map((d, i) => {
                   const lit = dayAt === i || (dayAt === null && i === bestDay);
@@ -870,6 +1000,30 @@ export function ReplayView() {
             </Slide>
           )}
 
+          {/* The week's rhythm: an average weekday against an average weekend day, of the days the period had. */}
+          {weekLine && story && (
+            <Slide height={H} pad={padY}>
+              <Headline room={w} size={headSize} text={weekLine.headline} />
+              <Sub text={weekLine.body} />
+              <div className="mt-12 flex flex-col gap-6 max-w-[860px]">
+                {[
+                  { label: T("Monday to Friday"), minutes: story.weekdayMinutes, color: "#a78bfa" },
+                  { label: T("Weekend"), minutes: story.weekendMinutes, color: "#fbbf24" },
+                ].map((row) => (
+                  <div key={row.label}>
+                    <div className="flex items-baseline justify-between text-[15px] font-bold text-white">
+                      <span>{row.label}</span>
+                      <span className="tabular-nums text-zinc-300">{T("{minutes} min a day", { minutes: row.minutes })}</span>
+                    </div>
+                    <div className="mt-2 h-4 rounded-full bg-white/[0.08] overflow-hidden">
+                      <div className="h-full rounded-full" style={{ width: `${Math.max(2, (row.minutes / Math.max(1, story.weekdayMinutes, story.weekendMinutes)) * 100)}%`, background: row.color }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Slide>
+          )}
+
           {/* The listening calendar: the year as days, the brighter the more you listened. */}
           {allDays.some((d) => d.ms > 0) && (
             <Slide
@@ -884,7 +1038,8 @@ export function ReplayView() {
           {/* The faces: the top artists side by side, the first the largest. */}
           {faces.length > 0 && (
             <Slide height={H} pad={padY}>
-              <Headline right room={w} size={headSize} text={replayText("artists")} />
+              <Headline right room={w} size={headSize} text={artistLine?.headline ?? replayText("artists")} />
+              <Sub right text={artistLine?.body} />
               <div className={facesNarrow ? "flex items-end overflow-x-auto snap-x snap-mandatory mt-8 pb-4" : "flex items-end justify-center mt-8"} style={{ gap: 20 }}>
                 {faces.map((a, i) => {
                   const size = faceSize(i);
@@ -916,7 +1071,8 @@ export function ReplayView() {
           {/* A new face: an artist heard for the first time, and where they stand among the period's artists. */}
           {newFaces.length > 0 && (
             <Slide height={H} pad={padY}>
-              <Headline room={w} size={headSize} text={replayHeadline("newFace", pid, { artist: newFaces[0].name })} />
+              <Headline room={w} size={headSize} text={newFaceLine?.headline ?? replayHeadline("newFace", pid, { artist: newFaces[0].name })} />
+              <Sub text={newFaceLine?.body} />
               <div className={`mt-10 flex ${roomy ? "items-center gap-12" : "flex-col gap-6"}`}>
                 <button
                   onClick={() => openArtist(newFaces[0].name)}
@@ -958,7 +1114,8 @@ export function ReplayView() {
           {/* New to you. */}
           {(data.freshCount ?? 0) > 0 && freshShown.length > 0 && (
             <Slide height={H} pad={padY} className="bg-[#101013]">
-              <Headline room={w} size={headSize} text={replayFirstHeard(data.freshCount ?? 0)} />
+              <Headline room={w} size={headSize} text={freshLine?.headline ?? replayFirstHeard(data.freshCount ?? 0)} />
+              <Sub text={freshLine?.body} />
               <div className="grid gap-3 mt-8" style={{ gridTemplateColumns: `repeat(${freshCols}, minmax(0, 1fr))` }}>
                 {freshShown.map((t, i, list) => (
                   <button key={t.id} onClick={() => playSongs(list, i)} className="flex items-center gap-3 p-2 pr-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] transition-colors text-left min-w-0">
@@ -976,7 +1133,8 @@ export function ReplayView() {
           {/* Mostly which genre, and how it sounded and where it came from. */}
           {hasGenres && (
             <Slide height={H} pad={padY}>
-              <Headline room={w} size={headSize} text={replayText("genreFocus", { genre: facts.genres[0][0] })} />
+              <Headline room={w} size={headSize} text={genreLine?.headline ?? replayText("genreFocus", { genre: facts.genres[0][0] })} />
+              <Sub text={genreLine?.body} />
               <div className="mt-8">{genreBar}</div>
               {soundsTogether && <div className="mt-11">{soundBars}</div>}
             </Slide>
@@ -987,11 +1145,73 @@ export function ReplayView() {
             </Slide>
           )}
 
+          {/* Through the decades: where the period's music comes from in time (songs with a known year). */}
+          {decadeLine && story && (
+            <Slide height={H} pad={padY} className="bg-[#15110b]">
+              <Headline room={w} size={headSize} text={decadeLine.headline} />
+              <Sub text={decadeLine.body} />
+              <div className="mt-10 flex items-end gap-3 max-w-[980px]" style={{ height: Math.round(Math.max(160, h * 0.34)) }}>
+                {story.decadeList.map(([dec, ms]) => {
+                  const dated = story.decadeList.reduce((sum, [, m]) => sum + m, 0);
+                  const most = Math.max(...story.decadeList.map(([, m]) => m));
+                  return (
+                    <div key={dec} className="flex-1 min-w-0 h-full flex flex-col items-center justify-end">
+                      <span className="mb-2 text-[13px] font-bold tabular-nums text-zinc-300">{Math.round((ms / dated) * 100)} %</span>
+                      <span className="w-full rounded-t-xl" style={{ height: `${Math.max(3, (ms / most) * 100)}%`, background: dec === story.topDecade ? "#fbbf24" : "rgba(251,191,36,0.35)" }} />
+                      <span className="mt-3 text-[15px] font-black text-white">{T("{decade}s", { decade: decadeName(dec) })}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </Slide>
+          )}
+
+          {/* What changed: last month against the one before it, in minutes, and the leading genres' shares. */}
+          {change && story && (
+            <Slide height={H} pad={padY}>
+              <div className="mb-3 text-[13px] font-black tracking-[0.2em] text-accent">{T("WHAT CHANGED")}</div>
+              <Headline room={w} size={headSize} text={change.headline} />
+              <Sub text={change.body} />
+              <div className="mt-10 flex flex-col gap-6 max-w-[860px]">
+                {[
+                  { label: monthLong(2), minutes: story.beforeMinutes, color: "rgba(255,255,255,0.32)" },
+                  { label: monthLong(1), minutes: story.minutes, color: "rgb(var(--accent))" },
+                ].map((row) => (
+                  <div key={row.label}>
+                    <div className="flex items-baseline justify-between text-[15px] font-bold text-white">
+                      <span>{row.label}</span>
+                      <span className="tabular-nums text-zinc-300">{T("{minutes} min", { minutes: row.minutes.toLocaleString(textLocale()) })}</span>
+                    </div>
+                    <div className="mt-2 h-4 rounded-full bg-white/[0.08] overflow-hidden">
+                      <div className="h-full rounded-full" style={{ width: `${Math.max(2, (row.minutes / Math.max(1, story.minutes, story.beforeMinutes)) * 100)}%`, background: row.color }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {story.genreShifts.length > 0 && h - headH > 380 && (
+                <div className="mt-10 max-w-[860px]">
+                  <div className="text-[13px] font-black tracking-[0.2em] text-zinc-400">{T("GENRES")}</div>
+                  <div className="mt-3 grid gap-x-12 gap-y-2" style={{ gridTemplateColumns: wide ? "repeat(2, minmax(0, 1fr))" : "minmax(0, 1fr)" }}>
+                    {story.genreShifts.map((g) => (
+                      <div key={g.genre} className="flex items-baseline justify-between gap-4 text-[15px]">
+                        <span className="min-w-0 truncate font-bold text-white">{g.genre}</span>
+                        <span className="shrink-0 tabular-nums text-zinc-400">
+                          {percent(g.before)} → <b className={g.now >= g.before + 0.02 ? "text-accent" : "text-white"}>{percent(g.now)}</b>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </Slide>
+          )}
+
           {/* The ending: a ticket for the period, and its songs to play or keep. */}
           <Slide height={H} pad={padY} className="bg-[#101013]">
             <div className={ticketRow ? "flex items-center gap-12" : "flex flex-col gap-8"}>
               <div className="flex-1 min-w-0">
-                <Headline room={ticketRow ? w - ticketW - 48 : w} size={headSize} text={replayHeadline("outro", pid)} />
+                <Headline room={ticketRow ? w - ticketW - 48 : w} size={headSize} text={closingLine?.headline ?? replayHeadline("outro", pid)} />
+                <Sub text={closingLine?.body} />
                 <div className="flex gap-3 mt-7 flex-wrap">
                   <Btn variant="white" size="md" icon={Play} onClick={() => playSongs(topSongs)}>{T("Play your top songs")}</Btn>
                   <Btn variant="glass" size="md" icon={ListPlus} onClick={keepAsPlaylist}>{T("Keep them as a playlist")}</Btn>

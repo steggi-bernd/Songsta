@@ -15,7 +15,7 @@ import * as jellyfin from "./jellyfin";
 import * as locallib from "./local-library";
 import * as subsonic from "./subsonic";
 import { setHomeLinkLogin } from "./home-link-login";
-import { createHomeLink, homeLinkAuthorization, HOME_LINK_PORT, newHomeLinkState, type HomeLink, type HomeLinkState } from "./home-link-server";
+import { createHomeLink, homeLinkAuthorization, HOME_LINK_PORT, newHomeLinkState, type HomeLink, type HomeLinkState, type PairingOffer } from "./home-link-server";
 import * as persist from "./persist";
 
 const STORE = "home-link";
@@ -35,8 +35,10 @@ export interface HomeLinkStatus {
   name: string;
   /** where phones reach it: this computer's addresses at home */
   addresses: string[];
-  pairing: { code: string; until: number } | null;
-  devices: { id: string; name: string; kind: "phone" | "computer"; pairedAt: number }[];
+  /** the code shown, and whether it pairs a device of this computer's person or of somebody else */
+  pairing: ({ code: string; until: number } & PairingOffer) | null;
+  /** `own`: this computer's person's device; `pending`: paired, its profile not chosen on it yet */
+  devices: { id: string; name: string; kind: "phone" | "computer"; pairedAt: number; own: boolean; pending: boolean }[];
 }
 
 let saved: Saved | null = null;
@@ -140,7 +142,7 @@ export function status(): HomeLinkStatus {
     name: computerName(),
     addresses: addresses(),
     pairing: link?.pairing() ?? null,
-    devices: s.state.devices.map(({ id, name, kind, pairedAt }) => ({ id, name, kind, pairedAt })),
+    devices: s.state.devices.map(({ id, name, kind, pairedAt, profile, pending }) => ({ id, name, kind, pairedAt, own: !pending && (profile ?? s.state.userId) === s.state.userId, pending: pending === true })),
   };
 }
 
@@ -155,6 +157,13 @@ export function start(): void {
     write: (state) => save({ ...read(), state }),
     changed: tell,
     serveFile,
+    songCount: () => {
+      try {
+        return locallib.readLocalLibrary().tracks.length;
+      } catch {
+        return 0;
+      }
+    },
   });
   link = made;
   made.server.on("error", (err: NodeJS.ErrnoException) => {
@@ -192,9 +201,11 @@ export function setEnabled(on: boolean): HomeLinkStatus {
   return status();
 }
 
-export function openPairing(): HomeLinkStatus {
+/** A code for a device: of this computer's person (one profile) or of somebody else (a profile of their own). */
+export function openPairing(offer?: unknown): HomeLinkStatus {
   if (!link) start();
-  link?.openPairing();
+  const o = offer && typeof offer === "object" ? (offer as { suggest?: unknown; name?: unknown }) : {};
+  link?.openPairing({ suggest: o.suggest === "new" ? "new" : "same", ...(typeof o.name === "string" ? { name: o.name.slice(0, 40) } : {}) });
   return status();
 }
 
@@ -203,9 +214,14 @@ export function closePairing(): HomeLinkStatus {
   return status();
 }
 
-/** A phone taken off: its token doesn't get in any more. */
+/**
+ * A phone taken off: its token doesn't get in any more. When it was the last device of somebody else's
+ * profile, they're out of this home too (their documents stay on disk, unreachable).
+ */
 export function removeDevice(id: string): HomeLinkStatus {
   const s = read();
-  save({ ...s, state: { ...s.state, devices: s.state.devices.filter((d) => d.id !== id) } });
+  const devices = s.state.devices.filter((d) => d.id !== id);
+  const profiles = (s.state.profiles ?? []).filter((p) => devices.some((d) => d.profile === p));
+  save({ ...s, state: { ...s.state, devices, profiles } });
   return status();
 }

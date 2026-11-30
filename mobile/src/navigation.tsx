@@ -19,6 +19,8 @@ import { LyricsScreen } from "./screens/LyricsScreen";
 import { QueueScreen } from "./screens/QueueScreen";
 import { SearchScreen } from "./screens/SearchScreen";
 import { ReplayScreen } from "./screens/ReplayScreen";
+import { ProfileScreen } from "./screens/ProfileScreen";
+import { TogetherScreen } from "./screens/TogetherScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { SoundsLikeScreen } from "./screens/SoundsLikeScreen";
 import { colors } from "./theme";
@@ -47,6 +49,8 @@ function tabStack(name: string, First: ComponentType) {
         <Pages.Screen name="Equalizer" component={EqualizerScreen} />
         <Pages.Screen name="Replay" component={ReplayScreen} options={pullDownPage} />
         <Pages.Screen name="SoundsLike" component={SoundsLikeScreen} options={pullDownPage} />
+        <Pages.Screen name="Profile" component={ProfileScreen} options={pullDownPage} />
+        <Pages.Screen name="Together" component={TogetherScreen} options={pullDownPage} />
       </Pages.Navigator>
     );
   };

@@ -304,6 +304,9 @@ export function PullRefreshScroll({
         contentOffset={{ x: 0, y: ROOM }}
         contentContainerStyle={contentContainerStyle}
         overScrollMode="never"
+        // The profile sheets open from Home's header and lie inside this list in React's tree: without this,
+        // a tap on their buttons with the keyboard up (a password, a name) only put the keyboard away.
+        keyboardShouldPersistTaps="handled"
         decelerationRate={inRoom ? 0 : "normal"}
         showsVerticalScrollIndicator={false}
         scrollEventThrottle={16}

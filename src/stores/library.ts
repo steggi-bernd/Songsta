@@ -239,13 +239,14 @@ export const useLibrary = create<LibraryState>()(
             const { cover: _old, ...rest } = p;
             return cover ? { ...rest, cover } : rest;
           }),
-        }, [{ kind: "edit", group: "playlists", id }]);
+          // The cover's own change, not the list's: a rename elsewhere stays (lib/deletion-sync.ts "cover").
+        }, [{ kind: "edit", group: "cover", id }]);
       },
 
       togglePinPlaylist(id) {
         withChanges(set, get, {
           playlists: get().playlists.map((p) => (p.id === id ? { ...p, pinned: !p.pinned } : p)),
-        }, [{ kind: "edit", group: "playlists", id }]);
+        }, [{ kind: "edit", group: "pin", id }]);
       },
 
       deletePlaylist(id) {
@@ -274,7 +275,8 @@ export const useLibrary = create<LibraryState>()(
         const next = uniqueById(tracks);
         const had = new Set(target.tracks.map((t) => t.id));
         const kept = new Set(next.map((t) => t.id));
-        const changes: DeletionChange[] = [{ kind: "edit", group: "playlists", id: playlistId }];
+        // A new order is its own change, not the list's: a rename elsewhere stays (lib/deletion-sync.ts "order").
+        const changes: DeletionChange[] = [{ kind: "edit", group: "order", id: playlistId }];
         for (const t of next) if (!had.has(t.id)) changes.push({ kind: "add", group: "tracks", id: t.id, parent: playlistId });
         for (const t of target.tracks) if (!kept.has(t.id)) changes.push({ kind: "delete", group: "tracks", id: t.id, parent: playlistId });
         withChanges(set, get, { playlists: get().playlists.map((p) => (p.id === playlistId ? { ...p, tracks: next } : p)) }, changes);
@@ -287,7 +289,7 @@ export const useLibrary = create<LibraryState>()(
         const swapped = (list: Track[]): Track[] => uniqueById(list.map((t) => swaps.get(t.id) ?? t));
         const playlists = get().playlists.map((p) => {
           if (!p.tracks.some((t) => swaps.has(t.id))) return p;
-          changes.push({ kind: "edit", group: "playlists", id: p.id });
+          changes.push({ kind: "edit", group: "order", id: p.id });
           for (const t of p.tracks) {
             const to = swaps.get(t.id);
             if (to) changes.push({ kind: "delete", group: "tracks", id: t.id, parent: p.id }, { kind: "add", group: "tracks", id: to.id, parent: p.id });
@@ -349,7 +351,7 @@ export const useLibrary = create<LibraryState>()(
         if (target?.folderId === nextFolderId) return;
         withChanges(set, get, {
           playlists: get().playlists.map((p) => (p.id === playlistId ? { ...p, folderId: nextFolderId } : p)),
-        }, [{ kind: "edit", group: "playlists", id: playlistId }]);
+        }, [{ kind: "edit", group: "folder", id: playlistId }]);
       },
 
       pushHistory(track) {

@@ -8,6 +8,7 @@
  * Pins, their order, the sort and the groups are the same on every device
  * (stores/librarySync.ts).
  */
+import { ProfileButton } from "../components/ProfileParts";
 import { useNavigation } from "@react-navigation/native";
 import { ArrowDownAZ, ArrowUpDown, CalendarPlus, ChevronDown, ChevronRight, CircleArrowDown, FolderMinus, FolderOpen, FolderPlus, Heart, History, Pencil, Pin, PinOff, Play, Plus, Shuffle, Ungroup, User, type LucideIcon } from "lucide-react-native";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -587,6 +588,7 @@ export function LibraryScreen() {
         <Pressable onPress={() => setNaming(true)} accessibilityLabel={T("New playlist")} style={styles.plus}>
           <Plus size={26} color={colors.ink} />
         </Pressable>
+        <ProfileButton />
       </View>
       <View style={styles.chips}>
         {chip(T("Playlists"), "playlists")}

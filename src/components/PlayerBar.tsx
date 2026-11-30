@@ -292,11 +292,13 @@ export function PlayerBar() {
   const track = usePlayer((s) => s.queue[s.index] ?? null);
   // Song DNA for the song on, once it has played a little: marks on the seek bar, the passage line.
   const dna = useSongDna((s) => (track ? s.entries[track.id] : undefined));
+  // A scan of the passage index ended since it was asked: asked again (the marks shown stay till then).
+  const round = useSongDna((s) => s.round);
   const heard = usePlayer((s) => s.position >= 8);
   useEffect(() => {
-    if (track && heard && !dna && dnaKnows(track.id)) void loadDna(track.id).catch(() => undefined);
+    if (track && heard && (!dna || dna.round !== round) && dnaKnows(track.id)) void loadDna(track.id).catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [track?.id, heard, dna]);
+  }, [track?.id, heard, dna, round]);
   const dnaMarks = useMemo(
     () =>
       (dna?.relatives.filter((r) => !r.weak) ?? []).flatMap((r, i) =>

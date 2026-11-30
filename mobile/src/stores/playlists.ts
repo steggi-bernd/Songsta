@@ -7,7 +7,9 @@
  */
 import { create } from "zustand";
 import {
+  otherFileId,
   recordDeletionChanges,
+  sameIdFits,
   songFinder,
   toPlaylistDoc,
   toWireTrack,
@@ -35,7 +37,8 @@ interface PlaylistsState extends PlaylistDoc {
   picking: Track | null;
   setPicking(track: Track | null): void;
   restore(): Promise<void>;
-  create(name: string): string;
+  /** A new playlist, with its songs and picture when it has them, in one change (one write, however long). */
+  create(name: string, tracks?: Track[], cover?: string): string;
   rename(id: string, name: string): void;
   /** The picture chosen for it, here and on the computer; null goes back to its songs' covers. */
   setCover(id: string, cover: string | null): void;
@@ -79,9 +82,15 @@ export const usePlaylists = create<PlaylistsState>((set, get) => {
       return restored;
     },
 
-    create(name) {
+    create(name, tracks = [], cover) {
       const id = uid();
-      change({ playlists: [{ id, name: name.trim() || T("New Playlist"), tracks: [], createdAt: Date.now() }, ...get().playlists] }, [{ kind: "add", group: "playlists", id }]);
+      // Each song once, all of them in this one change (Codex's review, 2026-11-30: a copy of 500 songs wrote the file 501 times).
+      const seen = new Set<string>();
+      const wires = tracks.map(toWireTrack).filter((t) => !seen.has(t.id) && !!seen.add(t.id));
+      change({ playlists: [{ id, name: name.trim() || T("New Playlist"), tracks: wires, createdAt: Date.now(), ...(cover ? { cover } : {}) }, ...get().playlists] }, [
+        { kind: "add", group: "playlists", id },
+        ...wires.map((t): DeletionChange => ({ kind: "add", group: "tracks", id: t.id, parent: id })),
+      ]);
       return id;
     },
 
@@ -97,12 +106,13 @@ export const usePlaylists = create<PlaylistsState>((set, get) => {
             return cover ? { ...rest, cover } : rest;
           }),
         },
-        [{ kind: "edit", group: "playlists", id }]
+        // The cover's own change, not the list's: a rename elsewhere stays (lib/deletion-sync.ts "cover").
+        [{ kind: "edit", group: "cover", id }]
       );
     },
 
     togglePin(id) {
-      change({ playlists: edit(id, (p) => ({ ...p, pinned: !p.pinned })) }, [{ kind: "edit", group: "playlists", id }]);
+      change({ playlists: edit(id, (p) => ({ ...p, pinned: !p.pinned })) }, [{ kind: "edit", group: "pin", id }]);
     },
 
     remove(id) {
@@ -116,8 +126,16 @@ export const usePlaylists = create<PlaylistsState>((set, get) => {
 
     addTrack(id, track) {
       const target = get().playlists.find((p) => p.id === id);
-      if (!target || target.tracks.some((t) => t.id === track.id)) return;
-      change({ playlists: edit(id, (p) => ({ ...p, tracks: [...p.tracks, toWireTrack(track)] })) }, [{ kind: "add", group: "tracks", id: track.id, parent: id }]);
+      if (!target) return;
+      let wire = toWireTrack(track);
+      const holder = target.tracks.find((t) => t.id === wire.id);
+      if (holder) {
+        if (sameIdFits(track, holder)) return;
+        // Its id held by another device's song (the same path there): in under an id of its own (Codex, 2026-11-30).
+        wire = { ...wire, id: otherFileId(wire) };
+        if (target.tracks.some((t) => t.id === wire.id)) return;
+      }
+      change({ playlists: edit(id, (p) => ({ ...p, tracks: [...p.tracks, wire] })) }, [{ kind: "add", group: "tracks", id: wire.id, parent: id }]);
     },
 
     removeTrack(id, trackId) {
@@ -155,4 +173,5 @@ export function playlistTracks(p: WirePlaylist): PlaylistTrack[] {
 
 /** This song's entry in a playlist, under whichever id the playlist knows it. */
 export const entryOf = (p: WirePlaylist, track: Track): WireTrack | undefined =>
-  p.tracks.find((t) => t.id === track.id || findSong(t)?.id === track.id);
+  // By the id only where it's the same song: another device's file can have this one's id (its path).
+  p.tracks.find((t) => (t.id === track.id && sameIdFits(track, t)) || findSong(t)?.id === track.id);

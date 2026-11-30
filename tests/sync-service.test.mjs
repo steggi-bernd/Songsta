@@ -1612,3 +1612,108 @@ for (const restart of [false, true]) {
     assert.ok(inboxReads.length > 0 && inboxReads.every((url) => url === route + "?keep=1"));
   });
 }
+
+import { withOwnLikes } from "../.test-build/playlistSync.mjs";
+
+test("a phone's like of its own file reaches the order every device shares, and so does taking it back; the computer's likes stay (Codex, 2026-11-30)", async (t) => {
+  const token = "own-likes-" + Math.random().toString(36).slice(2);
+  TOKENS[token] = Math.random().toString(16).slice(2).padEnd(32, "1").slice(0, 32);
+  const pcLiked = [song("a"), song("b")];
+  const file = { ...song("local:phone-file"), title: "Kitchen Window", localPath: "content://x" };
+  let phoneLiked = [song("b"), file];
+  const mine = new Set();
+  const host = (id, extra) => ({
+    deviceId: id,
+    request: (method, url, body) => call(method, url, { token, body }),
+    readPlaylists: () => toPlaylistDoc({ playlists: [], folders: [] }),
+    applyPlaylists() {},
+    readPlayback: () => null,
+    wantsPlayback: () => false,
+    adoptPlayback() {},
+    ...extra,
+  });
+  let pcBase = null;
+  let pcSees = null;
+  const pc = createSyncEngine(host("pc", { readLikes: () => pcLiked.map(toWireTrack), likesBase: () => pcBase, keepLikesBase: (b) => (pcBase = b), adoptLikes: (tracks) => (pcSees = tracks.map((x) => x.id)) }));
+  let order = null;
+  const phone = createSyncEngine(
+    host("phone", {
+      applyLikes: (tracks) => (order = tracks.map((x) => x.id)),
+      ownLikes(theirs) {
+        const r = withOwnLikes(theirs, phoneLiked, mine, (id) => id.startsWith("local:"), () => true);
+        if (!r) return null;
+        mine.clear();
+        for (const x of r.mine) mine.add(x);
+        return r.order;
+      },
+    })
+  );
+  t.after(() => {
+    pc.stop();
+    phone.stop();
+  });
+  pc.start();
+  await until(() => pcBase?.ids.join() === "a,b", "the computer's order");
+  phone.start();
+  await until(() => order?.join() === "a,b,local:phone-file", "the phone's own file in the order");
+  // The computer keeps it in the order it arranges, and never takes it out.
+  pc.likesChanged();
+  await until(() => pcSees?.join() === "a,b,local:phone-file", "the computer sees it");
+  // Taken back on the phone: out of the order, the computer's likes as they were.
+  phoneLiked = [song("b")];
+  phone.likesChanged();
+  await until(() => order?.join() === "a,b", "taken back");
+  assert.deepEqual([...mine], []);
+});
+
+test("a like the phone put in and takes back goes out even when another device writes in between and the phone tries again (Codex, 2026-11-30)", async (t) => {
+  const token = "own-likes-race-" + Math.random().toString(36).slice(2);
+  TOKENS[token] = Math.random().toString(16).slice(2).padEnd(32, "2").slice(0, 32);
+  // The order every device shares: the computer's two likes.
+  const first = await call("GET", "/v1/docs/likes", { token });
+  await call("PUT", "/v1/docs/likes", { token, body: { rev: first.body.rev, doc: { tracks: [song("a"), song("b")].map(toWireTrack) } } });
+  let phoneLiked = [song("b"), song("jf:x")];
+  let mine = new Set();
+  let proposed = null;
+  let between = 0;
+  let order = null;
+  const phone = createSyncEngine({
+    deviceId: "phone",
+    async request(method, url, body) {
+      if (between === 1 && method === "PUT" && url.endsWith("/v1/docs/likes")) {
+        // Another device likes "c" right before the phone's write arrives: the phone wrote on an old revision.
+        between = 2;
+        const now = await call("GET", "/v1/docs/likes", { token });
+        await call("PUT", "/v1/docs/likes", { token, body: { rev: now.body.rev, doc: { tracks: [...now.body.doc.tracks, toWireTrack(song("c"))] } } });
+      }
+      return call(method, url, { token, body });
+    },
+    readPlaylists: () => toPlaylistDoc({ playlists: [], folders: [] }),
+    applyPlaylists() {},
+    readPlayback: () => null,
+    wantsPlayback: () => false,
+    adoptPlayback() {},
+    applyLikes: (tracks) => (order = tracks.map((x) => x.id)),
+    // As the phone does it: what it put there counts once the service has that order (sync.ts likesWritten).
+    ownLikes(theirs) {
+      const r = withOwnLikes(theirs, phoneLiked, mine, (id) => id.startsWith("local:"), () => true);
+      proposed = r ? new Set(r.mine) : null;
+      return r ? r.order : null;
+    },
+    ownLikesWritten() {
+      if (proposed) mine = proposed;
+      proposed = null;
+    },
+  });
+  t.after(() => phone.stop());
+  phone.start();
+  await until(() => order?.join() === "a,b,jf:x", "the phone's like of a server song in the order");
+  assert.deepEqual([...mine], ["jf:x"]);
+  // Taken back on the phone, while another device likes "c".
+  phoneLiked = [song("b")];
+  between = 1;
+  phone.likesChanged();
+  await until(() => order?.join() === "a,b,c", "taken back, the other's like kept");
+  assert.equal(between, 2, "the other device wrote in between");
+  assert.deepEqual([...mine], []);
+});

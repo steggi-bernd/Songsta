@@ -18,7 +18,9 @@ import { MenuSheet } from "../components/Sheet";
 import { DownloadButton, useSongMenu } from "../components/SongMenu";
 import { LIKED_LIST, playlistListKey } from "../shared";
 import { CoverGrid, picture as pictureSource, SearchField, TrackRow } from "../components/ui";
-import { artistTracks, fmtTime, matchesQuery, plural, type Track } from "../shared";
+import { artistTracks, fmtTime, matchesQuery, plural, songFinder, type Track, type WireTrack } from "../shared";
+import { byPlace, elsewhereLine, placeFilterLabels, type OtherDevice, type PlaceFilter } from "../../../src/lib/songPlace";
+import { useDevices } from "../stores/devices";
 import { sizeLine, useDownloads } from "../stores/downloads";
 import { likedSongIds, useArtistPhoto, useLibrary } from "../stores/library";
 import { usePlayer } from "../stores/player";
@@ -28,6 +30,28 @@ import { colors, PAGE_END } from "../theme";
 import { useLiked } from "./ArtistScreen";
 import { T } from "../shared";
 
+/**
+ * Liked Songs with the computer's own songs among them (mockup D3, profiles 2026-11-28): the songs this
+ * library has as they stand, and in the computer's order the ones only it has, as songs this phone can't
+ * play; liked here and not in that order yet: on top.
+ */
+function withComputersLikes(here: Track[], order: readonly WireTrack[], library: Track[]): PlaylistTrack[] {
+  if (!order.length) return here;
+  const find = songFinder(library);
+  const hereIds = new Set(here.map((t) => t.id));
+  const used = new Set<string>();
+  const out: PlaylistTrack[] = [];
+  for (const wire of order) {
+    const found = find(wire);
+    if (found && hereIds.has(found.id)) {
+      if (used.has(found.id)) continue;
+      used.add(found.id);
+      out.push(found);
+    } else if (!found) out.push({ thumb: "", ...wire, missing: true } as PlaylistTrack);
+  }
+  return [...here.filter((t) => !used.has(t.id)), ...out];
+}
+
 type Params = { kind: "playlist"; id: string } | { kind: "liked" } | { kind: "downloads" } | { kind: "local" } | { kind: "mix"; id: string } | { kind: "genre"; key: string } | { kind: "artistLiked"; name: string };
 
 export function CollectionScreen() {
@@ -35,6 +59,7 @@ export function CollectionScreen() {
   const params = useRoute<any>().params as Params;
   const insets = useSafeAreaInsets();
   const data = useLibrary((s) => s.data);
+  const likedOrder = useLibrary((s) => s.likedOrder);
   const shownTracks = useLibrary((s) => s.tracks);
   const byId = useLibrary((s) => s.byId);
   const mixes = useLibrary((s) => s.mixes);
@@ -69,7 +94,7 @@ export function CollectionScreen() {
       case "playlist":
         return { title: playlist?.name ?? T("Playlist"), tracks: playlist ? playlistTracks(playlist) : [] };
       case "liked":
-        return { title: T("Liked Songs"), tracks: likedSongIds(data.favorites, byId).map((id) => byId.get(id)).filter((t): t is Track => !!t) };
+        return { title: T("Liked Songs"), tracks: withComputersLikes(likedSongIds(data.favorites, byId).map((id) => byId.get(id)).filter((t): t is Track => !!t), likedOrder, data.tracks) };
       case "downloads":
         return {
           title: T("Downloads"),
@@ -88,13 +113,29 @@ export function CollectionScreen() {
       case "artistLiked":
         return { title: T("Liked songs by {name}", { name: params.name }), tracks: artistLiked };
     }
-  }, [params, playlist, shownTracks, data.favorites, byId, mixes, genres, artistLiked, kept, onItsWay]);
+  }, [params, playlist, shownTracks, data.favorites, data.tracks, likedOrder, byId, mixes, genres, artistLiked, kept, onItsWay]);
   // What can play: a playlist's song this library doesn't have stays in the list only.
   const tracks = useMemo(() => shown.filter((t) => !t.missing), [shown]);
+  // Songs only the computer has (mockup D3): where they are, whether it's around, and a filter.
+  const computer = useDevices((s) => {
+    const pc = s.others.filter((d) => d.presence.kind === "computer").sort((a, b) => a.ageMs - b.ageMs)[0];
+    return pc ? `${pc.presence.name}|${pc.ageMs < 100_000}|${Math.round(pc.ageMs / 60_000)}` : "";
+  });
+  const elsewhere = useMemo((): OtherDevice | null => {
+    if (!computer) return null;
+    const [name, around, minutes] = computer.split("|");
+    return { name, around: around === "true", seenAt: Date.now() - Number(minutes) * 60_000 };
+  }, [computer]);
+  const missingLine = elsewhere ? elsewhereLine(elsewhere, false) : undefined;
+  const [place, setPlace] = useState<PlaceFilter>("all");
+  const anyMissing = shown.some((t) => t.missing);
   // Looking for one song: it still plays on through the whole list from there.
   const [finding, setFinding] = useState(false);
   const [query, setQuery] = useState("");
-  const found = useMemo(() => (finding && query.trim() ? shown.filter((t) => matchesQuery(t, query)) : shown), [finding, query, shown]);
+  const found = useMemo(() => {
+    const searched = finding && query.trim() ? shown.filter((t) => matchesQuery(t, query)) : shown;
+    return anyMissing ? byPlace(searched, place, (t) => !t.missing, (t) => !!t.missing) : searched;
+  }, [finding, query, shown, anyMissing, place]);
   const swipeList = useMemo(() => ({ tracks, name: title }), [tracks, title]);
 
   // Exactly this list playing: its button pauses, not while an album plays one of its songs.
@@ -102,8 +143,16 @@ export function CollectionScreen() {
   const pause = playingHere && playWhenReady;
   const seconds = tracks.reduce((sum, t) => sum + t.duration, 0);
   const keptBytes = params.kind === "downloads" ? Object.values(kept).reduce((sum, k) => sum + k.bytes, 0) : 0;
-  const meta = [params.kind === "downloads" || params.kind === "local" ? T("On this phone") : T("Playlist"), shown.length ? plural(shown.length, T("song"), T("songs")) : "", keptBytes ? sizeLine(keptBytes) : seconds > 0 ? `about ${fmtTime(seconds)}` : ""]
+  const meta = [
+    params.kind === "downloads" || params.kind === "local" ? T("On this phone") : T("Playlist"),
+    shown.length ? plural(shown.length, T("song"), T("songs")) : "",
+    // Some only elsewhere (mockup D3): how many play here now.
+    anyMissing ? T("{count} playable now", { count: tracks.length }) : "",
+    keptBytes ? sizeLine(keptBytes) : seconds > 0 ? `about ${fmtTime(seconds)}` : "",
+  ]
     .filter(Boolean)
+    // A line too long for the screen breaks between its parts, not inside one.
+    .map((part) => part.replace(/ /g, " "))
     .join(" • ")
     .toUpperCase();
   const picture = playlist?.cover ?? photo ?? tracks.find((t) => t.thumb)?.thumb;
@@ -162,6 +211,19 @@ export function CollectionScreen() {
               {title}
             </Text>
             <Text style={styles.meta}>{meta}</Text>
+            {/* Some songs only on the computer (mockup D3): all, what plays here, what's only there. */}
+            {anyMissing && (
+              <View style={styles.places}>
+                {(() => {
+                  const labels = placeFilterLabels(shown, (t) => !t.missing, (t) => !!t.missing, elsewhere?.name ?? T("the other device"));
+                  return (["all", "playable", "elsewhere"] as const).map((k) => (
+                    <Pressable key={k} onPress={() => setPlace(k)} accessibilityRole="button" accessibilityState={{ selected: place === k }} style={[styles.place, place === k && styles.placeOn]}>
+                      <Text style={[styles.placeText, place === k && styles.placeTextOn]}>{labels[k]}</Text>
+                    </Pressable>
+                  ));
+                })()}
+              </View>
+            )}
             <View style={styles.controls}>
               {params.kind !== "downloads" && tracks.some((t) => !t.localPath) && <DownloadButton tracks={tracks} list={params.kind === "playlist" ? playlistListKey(params.id) : params.kind === "liked" ? LIKED_LIST : undefined} size={20} style={styles.roundWide} />}
               <Pressable
@@ -184,6 +246,7 @@ export function CollectionScreen() {
             track={item}
             list={swipeList}
             missing={item.missing}
+            missingLine={missingLine}
             onLongPress={
               playlist
                 ? () =>
@@ -248,6 +311,11 @@ const styles = StyleSheet.create({
   topButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   topGap: { flex: 1 },
   title: { color: colors.ink, fontSize: 28, fontWeight: "800", letterSpacing: -0.8, lineHeight: 34, textAlign: "center" },
+  places: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 8, marginTop: 12 },
+  place: { height: 32, paddingHorizontal: 12, borderRadius: 16, backgroundColor: "rgba(255,255,255,0.13)", justifyContent: "center" },
+  placeOn: { backgroundColor: "#ffffff" },
+  placeText: { color: "#ffffff", fontSize: 13, fontWeight: "700" },
+  placeTextOn: { color: "#000000" },
   meta: { color: "rgba(255,255,255,0.78)", fontSize: 11, fontWeight: "600", letterSpacing: 1.5, marginTop: 6, textAlign: "center" },
   controls: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 14 },
   round: {

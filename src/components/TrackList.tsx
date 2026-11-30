@@ -1,6 +1,8 @@
 import { Fragment, memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { AlertCircle, ArrowDownCircle, Check, ChevronDown, ChevronUp, FolderOpen, Heart, List, Loader2, MoreHorizontal, Pause, Play, Plus, Search, X } from "lucide-react";
-import { sourceOf, useAvailabilityCheck } from "../stores/availability";
+import { AlertCircle, ArrowDownCircle, Check, ChevronDown, ChevronUp, FolderOpen, Heart, List, Loader2, MoreHorizontal, Pause, Play, Plus, Search, Smartphone, X } from "lucide-react";
+import { isElsewhere, sourceOf, useAvailabilityCheck } from "../stores/availability";
+import { likesOrderIds, ownPhone, useHomeSync } from "../lib/homeSync";
+import { byPlace, elsewhereLine, placeFilterLabels, type PlaceFilter } from "../lib/songPlace";
 import { sameSong, songKey, useCatalog, versionsOf } from "../stores/catalog";
 import { useSettings } from "../stores/settings";
 import { addedLabel } from "../lib/exploreRows";
@@ -158,6 +160,8 @@ interface TrackRowProps {
   /** the list's name and songs (stable references, so the row memo holds): Branch off continues there */
   sourceName?: string;
   sourceTracks?: Track[];
+  /** a song only another device of the person has: where it is and whether that's around (lib/songPlace.ts) */
+  elsewhere?: string;
 }
 
 /**
@@ -179,8 +183,11 @@ const TrackRow = memo(function TrackRow({
   facts,
   sourceName,
   sourceTracks,
+  elsewhere,
 }: TrackRowProps) {
   const liked = useLibrary((s) => likedIdSet(s.liked).has(track.id));
+  // Liked on another device of the person, and only there (mockup D3): a like of this profile, changed there.
+  const likedThere = useHomeSync((s) => !liked && !!elsewhere && likesOrderIds(s.likesOrder).has(track.id));
   const toggleLike = useLibrary((s) => s.toggleLike);
   const muted = useIsMuted(track.id);
   const openContextMenu = useUI((s) => s.openContextMenu);
@@ -196,6 +203,7 @@ const TrackRow = memo(function TrackRow({
   const activate = (): void => {
     if (isCurrent) usePlayer.getState().toggle();
     else if (available) onPlay(index);
+    else if (elsewhere) useUI.getState().toast(T("\"{title}\" can't play here right now: {where}", { title: track.title, where: elsewhere }), "warning");
     else useUI.getState().toast(T("\"{title}\" can't be reached right now — its drive or server is away", { title: track.title }), "warning");
   };
 
@@ -209,7 +217,7 @@ const TrackRow = memo(function TrackRow({
         e.stopPropagation();
         openMenu(e.clientX, e.clientY);
       }}
-      title={available ? undefined : T("Not available right now — its drive or server can't be reached")}
+      title={available ? undefined : elsewhere ?? T("Not available right now — its drive or server can't be reached")}
       aria-disabled={!available || undefined}
       // Long lists: rows off screen are neither laid out nor painted.
       style={{ contentVisibility: "auto", containIntrinsicSize: "auto 60px" }}
@@ -253,11 +261,20 @@ const TrackRow = memo(function TrackRow({
           <span className="truncate">{track.title}</span>
           <BranchMark id={track.id} />
         </div>
-        <div className="text-[14px] truncate text-ink-dim mt-0.5">
-          {track.artistId?.startsWith("lib:artist:") ? (
-            <ArtistLinks artist={track.artist} className="hover:text-ink transition-colors" />
-          ) : (
-            track.artist
+        <div className="flex min-w-0 items-center gap-2 text-[14px] text-ink-dim mt-0.5">
+          <span className="min-w-0 truncate">
+            {track.artistId?.startsWith("lib:artist:") ? (
+              <ArtistLinks artist={track.artist} className="hover:text-ink transition-colors" />
+            ) : (
+              track.artist
+            )}
+          </span>
+          {/* Only on another device of the person (mockup D3): where, and since when it's away. */}
+          {elsewhere && (
+            <span className="flex min-w-0 max-w-[60%] shrink items-center gap-1 text-[12.5px] text-ink-faint">
+              <Smartphone className="h-3 w-3 shrink-0" />
+              <span className="truncate">{elsewhere}</span>
+            </span>
           )}
         </div>
       </div>
@@ -307,13 +324,14 @@ const TrackRow = memo(function TrackRow({
         <button
           onClick={(e) => {
             e.stopPropagation();
-            toggleLike(track);
+            if (likedThere) useUI.getState().toast(T("A liked song on {device} — change it there", { device: ownPhone()?.name ?? T("the other device") }));
+            else toggleLike(track);
           }}
-          title={liked ? T("Remove from Liked Songs") : T("Add to Liked Songs")}
-          aria-label={liked ? T("Remove from Liked Songs") : T("Add to Liked Songs")}
-          className={`p-1.5 rounded-md text-ink-faint hover:text-ink-hi hover:bg-ink-hi/[0.07] transition-[color,background-color,opacity] ${liked ? "" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"}`}
+          title={likedThere ? T("Liked on {device}", { device: ownPhone()?.name ?? T("the other device") }) : liked ? T("Remove from Liked Songs") : T("Add to Liked Songs")}
+          aria-label={likedThere ? T("Liked on {device}", { device: ownPhone()?.name ?? T("the other device") }) : liked ? T("Remove from Liked Songs") : T("Add to Liked Songs")}
+          className={`p-1.5 rounded-md text-ink-faint hover:text-ink-hi hover:bg-ink-hi/[0.07] transition-[color,background-color,opacity] ${liked || likedThere ? "" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"}`}
         >
-          <Heart key={liked ? "liked" : "unliked"} className={`w-4 h-4 animate-icon-pop ${liked ? "fill-accent text-accent" : ""}`} />
+          <Heart key={liked || likedThere ? "liked" : "unliked"} className={`w-4 h-4 animate-icon-pop ${liked || likedThere ? "fill-accent text-accent" : ""}`} />
         </button>
         <FileButton track={track} />
         <button
@@ -564,6 +582,18 @@ export function TrackList({
   // The sound analysis' facts, only while a column or the order needs them.
   const wantsSound = choice.shown.includes("tempo") || choice.shown.includes("key") || sort?.key === "tempo" || sort?.key === "key" || sort?.key === "flow";
   const facts = useSound((s) => (wantsSound ? s.facts : NO_FACTS));
+  const available = useAvailabilityCheck();
+  // Songs only another device of the person has (mockup D3): which, where that device is, and a filter.
+  const phoneSaid = useHomeSync((s) =>
+    s.others
+      .filter((d) => d.presence.kind === "phone")
+      .map((d) => `${d.presence.name}|${d.ageMs < 100_000}|${Math.round(d.ageMs / 60_000)}`)
+      .join()
+  );
+  const elsewhereIds = useMemo(() => new Set(tracks.filter((t) => isElsewhere(t)).map((t) => t.id)), [tracks, available]);
+  const phone = useMemo(() => ownPhone(), [phoneSaid]);
+  const [placeFilter, setPlaceFilter] = useState<PlaceFilter>("all");
+  const elsewhereOf = useCallback((t: Track): string | undefined => (elsewhereIds.has(t.id) ? elsewhereLine(phone, available(t)) : undefined), [elsewhereIds, phone, available]);
   // A column nobody here could fill stays away, whatever is switched on.
   const has = useMemo(
     () => ({
@@ -584,7 +614,7 @@ export function TrackList({
   const widths = useMemo(() => Object.fromEntries(TRACK_COLUMNS.map((c) => [`--col-${c.key}`, `${widthOf(choice, c.key)}px`])) as CSSProperties, [choice]);
 
   // The songs as they show: in the order asked for, then what the search lets through.
-  const shown = useMemo(() => {
+  const ordered = useMemo(() => {
     let list = tracks;
     if (sort) {
       const order = sort.key === "added" ? addedForOrder(tracks.map((t) => addedOf(t)), newestFirst) : null;
@@ -602,6 +632,11 @@ export function TrackList({
     }
     return query.trim() ? list.filter((t) => matchesSearch(t, query)) : list;
   }, [tracks, sort, addedOf, newestFirst, playCounts, query, facts]);
+  // Then the filter by where songs are, when some are only on another device.
+  const shown = useMemo(
+    () => (elsewhereIds.size && placeFilter !== "all" ? byPlace(ordered, placeFilter, available, (t) => elsewhereIds.has(t.id)) : ordered),
+    [ordered, placeFilter, elsewhereIds, available]
+  );
 
   const pull = useCallback((key: TrackColumn, width: number) => {
     const spec = TRACK_COLUMNS.find((c) => c.key === key)!;
@@ -727,7 +762,6 @@ export function TrackList({
   const currentId = usePlayer((s) => s.queue[s.index]?.id ?? null);
   const playing = usePlayer((s) => s.playing);
   const playQueue = usePlayer((s) => s.playQueue);
-  const available = useAvailabilityCheck();
   // Songs that can't play right now stay out of the queue (the clicked one can). What plays is
   // what shows: the list in the order chosen, as far as the search lets it through.
   // Stable across renders, so the memoized rows don't all re-render with it.
@@ -804,6 +838,24 @@ export function TrackList({
             {sort ? SORT_LABEL[sort.key] : T("Custom order")}
             <List className="w-4 h-4" />
           </button>
+        </div>
+      )}
+      {/* Some songs only on another device of the person (mockup D3): all, what plays now, what's only there. */}
+      {elsewhereIds.size > 0 && (
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          {(() => {
+            const labels = placeFilterLabels(ordered, available, (t) => elsewhereIds.has(t.id), phone?.name ?? T("the other device"));
+            return (["all", "playable", "elsewhere"] as const).map((k) => (
+              <button
+                key={k}
+                onClick={() => setPlaceFilter(k)}
+                aria-pressed={placeFilter === k}
+                className={`h-8 rounded-full px-3.5 text-[13px] font-semibold transition-colors ${placeFilter === k ? "bg-white text-black" : "bg-ink-hi/[0.08] text-ink-hi hover:bg-ink-hi/[0.14]"}`}
+              >
+                {labels[k]}
+              </button>
+            ));
+          })()}
         </div>
       )}
       {showHeader && (
@@ -902,6 +954,7 @@ export function TrackList({
                 facts={showsSound ? soundOf(track, facts) : undefined}
                 sourceName={sourceName}
                 sourceTracks={shown}
+                elsewhere={elsewhereOf(track)}
               />
               {/* Hairline divider, inset to the title column — mobile's
                   ROW_DIVIDER_INSET clears the 52dp artwork the same way. */}

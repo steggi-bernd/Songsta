@@ -31,6 +31,7 @@ import { useListens } from "../stores/listens";
 import { usePlayed } from "../stores/played";
 import { colors, PAGE_END } from "../theme";
 import { T } from "../shared";
+import { ProfileChoice } from "../components/ProfileChoice";
 
 const SYNC_LINE: Record<SyncStatus, string> = {
   off: T("Off"),
@@ -283,9 +284,15 @@ export function SettingsScreen() {
   const [computers, setComputers] = useState<FoundComputer[] | null>(null);
   const [lookingForComputers, setLookingForComputers] = useState(false);
   const [pairingWith, setPairingWith] = useState<FoundComputer | null>(null);
+  // Paired, the profile still to choose (profiles, 2026-11-28): one with the computer's person, or its own.
+  const [choosing, setChoosing] = useState(false);
   // Read from storage at the start; a page opened before that shows it once it's read.
   useEffect(() => {
-    void loadHomeLink().then(() => setLinkedTo(homeLink()));
+    void loadHomeLink().then(() => {
+      setLinkedTo(homeLink());
+      // A choice left open (the app went away before it): asked again.
+      if (homeLink()?.pending) setChoosing(true);
+    });
   }, []);
   // Your own sync service links the devices already: the computer is for homes without one.
   const externalSync = !!session && syncLinked && !linkedTo;
@@ -302,6 +309,8 @@ export function SettingsScreen() {
     if (result === "paired") {
       setLinkedTo(homeLink());
       setComputers(null);
+      // A computer that knows profiles waits for this phone's choice; an older one links it as always.
+      if (homeLink()?.pending) return setChoosing(true);
       restartSync();
       toast(T("Linked to {name}", { name: computer.name }));
     } else if (result === "wrong") showDialog(T("That code doesn't fit"), T("Look at the code on the computer and try again."));
@@ -1063,6 +1072,30 @@ export function SettingsScreen() {
 
       {section ? pages[section] : overview}
 
+      <ProfileChoice
+        visible={choosing}
+        onDone={(mode, asked) => {
+          setChoosing(false);
+          setLinkedTo(homeLink());
+          restartSync();
+          const computer = homeLink()?.name ?? "";
+          // The computer had taken the other one already (an answer lost on the way): it says so plainly.
+          if (mode !== asked) {
+            showDialog(
+              mode === "new" ? T("{name} gave this phone a profile of its own", { name: computer }) : T("{name} joined this phone to its person's profile", { name: computer }),
+              T("It had taken that choice the first time; the answer didn't arrive here. To change it, connect the phone again.")
+            );
+            return;
+          }
+          toast(mode === "new" ? T("Linked to {name}, with a profile of your own", { name: computer }) : T("Linked to {name}", { name: computer }));
+        }}
+        onCancel={() => {
+          // Not chosen: not linked either; the computer's waiting device opens nothing.
+          setChoosing(false);
+          forgetHomeLink();
+          setLinkedTo(null);
+        }}
+      />
       <NameDialog
         visible={!!pairingWith}
         title={T("The code on {name}", { name: pairingWith?.name ?? "" })}

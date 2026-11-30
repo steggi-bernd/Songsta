@@ -39,6 +39,7 @@ import brandLogo from "../assets/brand/songsta-logo.svg";
 import { T } from "../lib/i18n";
 import { refreshEverything } from "../lib/refreshAll";
 import { useNewerVersion } from "../lib/newVersionWatch";
+import { ProfileButton } from "./ProfileButton";
 
 /** A completion under the search field. */
 interface SearchSuggestion {
@@ -89,7 +90,7 @@ function ClusterButton({
   );
 }
 
-/** The library sources and the settings gear (where the profile avatar used to sit). */
+/** The profile button (back where the avatar used to sit, 2026-11-28), the library sources and the settings gear. */
 function SourcesAndSettings() {
   const view = useUI((s) => s.view);
   const navigate = useUI((s) => s.navigate);
@@ -102,6 +103,7 @@ function SourcesAndSettings() {
   const newer = useNewerVersion();
   return (
     <div className="app-no-drag ml-1 mr-2 flex items-center gap-0.5">
+      <ProfileButton />
       <ClusterButton
         icon={FolderOpen}
         label={offlineFolders ? T("Local Music — {offlineFolders} {value} can't be reached", { offlineFolders, value: offlineFolders === 1 ? T("folder") : T("folders") }) : T("Local Music")}

@@ -50,7 +50,8 @@ export function comebacksOf(
   lastBefore: (id: string) => number | undefined,
   periodStart: number,
   keptSince: number | undefined,
-  minMs = 90_000
+  minMs = 90_000,
+  limit = 6
 ): Comeback[] {
   if (!historyReaches(keptSince, periodStart)) return [];
   const out: Comeback[] = [];
@@ -60,7 +61,7 @@ export function comebacksOf(
     const days = Math.floor((periodStart - last) / DAY);
     if (days >= PAUSE_DAYS) out.push({ ...s, lastBefore: last, days });
   }
-  return out.sort((x, y) => y.ms - x.ms || y.days - x.days).slice(0, 6);
+  return out.sort((x, y) => y.ms - x.ms || y.days - x.days).slice(0, limit);
 }
 
 /** Artists of the period never heard before it (in what's kept), with real time listened, the most first. */
@@ -69,7 +70,8 @@ export function newFacesOf(
   heardBefore: (key: string) => boolean,
   periodStart: number,
   keptSince: number | undefined,
-  minMs = 5 * 60_000
+  minMs = 5 * 60_000,
+  limit = 5
 ): NewFace[] {
   if (!historyReaches(keptSince, periodStart)) return [];
   return [...artists]
@@ -77,7 +79,7 @@ export function newFacesOf(
     .sort((x, y) => y.ms - x.ms)
     .map((a, i) => ({ ...a, rank: i + 1 }))
     .filter((a) => a.ms >= minMs && !heardBefore(a.key))
-    .slice(0, 5);
+    .slice(0, limit);
 }
 
 /**

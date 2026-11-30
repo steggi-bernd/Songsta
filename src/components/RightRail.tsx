@@ -12,10 +12,12 @@
  * (see LyricsCenter.tsx), not here.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, Music2, Split, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Music2, Smartphone, Split, X } from "lucide-react";
 import { usePlayer } from "../stores/player";
 import { useUI } from "../stores/ui";
-import { useAvailabilityCheck } from "../stores/availability";
+import { isElsewhere, useAvailabilityCheck } from "../stores/availability";
+import { ownPhone } from "../lib/homeSync";
+import { elsewhereLine } from "../lib/songPlace";
 import { Artwork, EqBars, IconBtn } from "./primitives";
 import { handRows } from "../lib/queueSections";
 import { draggedCollection, draggedTrack, dragHasCollection, dragHasQueueRow, dragHasTrack, readQueueIndex, readTrack, useDrag } from "../lib/dnd";
@@ -69,6 +71,7 @@ function TrackRow({
   onRemove,
   queueIndex,
   available = true,
+  elsewhere,
   dropEdge,
   onDragOver,
   onDrop,
@@ -81,6 +84,8 @@ function TrackRow({
   /** upcoming rows: their queue position — dragging them reorders the queue */
   queueIndex?: number;
   available?: boolean;
+  /** only on another device of the person (mockup D3): skipped while that's away, said why */
+  elsewhere?: string;
   /** where a dragged row would land relative to this one */
   dropEdge?: "before" | "after" | null;
   onDragOver?: (e: React.DragEvent) => void;
@@ -94,7 +99,7 @@ function TrackRow({
       onClick={available ? onPlay : undefined}
       onDragOver={onDragOver}
       onDrop={onDrop}
-      title={available ? undefined : T("Not available right now — its drive or server can't be reached")}
+      title={available ? undefined : elsewhere ?? T("Not available right now — its drive or server can't be reached")}
       className={`group relative flex items-center gap-3 h-12 px-2 rounded-lg select-none transition-colors ${
         available ? "cursor-pointer" : "cursor-default"
       } ${isCurrent ? "bg-ink-hi/[0.14]" : "hover:bg-ink-hi/[0.05]"} ${drag.dragging || !available ? "opacity-40" : ""}`}
@@ -109,10 +114,10 @@ function TrackRow({
       )}
       <Artwork src={track.thumb} className="w-9 h-9 rounded-md shrink-0" iconClassName="w-3.5 h-3.5" alt="" />
       <div className="flex-1 min-w-0">
-        <div className={`text-[13px] truncate font-semibold ${isCurrent ? "text-accent" : "text-ink-hi"}`}>
+        <div className={`text-[13px] truncate font-semibold ${isCurrent ? "text-accent" : "text-ink-hi"} ${!available && elsewhere ? "line-through decoration-ink-hi/50" : ""}`}>
           {track.title}
         </div>
-        <div className="text-[11.5px] truncate text-ink-hi/55 mt-0.5">{track.artist}</div>
+        <div className="text-[11.5px] truncate text-ink-hi/55 mt-0.5">{!available && elsewhere ? T("Skipped: {why}", { why: elsewhere }) : track.artist}</div>
       </div>
       {isCurrent && isPlaying && <EqBars />}
       {track.duration > 0 && (
@@ -251,12 +256,17 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
     return `${id}#${n}`;
   };
 
+  // Songs only on another device of the person (mockup D3): skipped while it's away, and they come back.
+  const phone = ownPhone();
+  const elsewhereOf = (t: Track): string | undefined => (isElsewhere(t) ? elsewhereLine(phone, available(t)) : undefined);
+  const skippedAhead = upcoming.some((t) => !available(t) && isElsewhere(t));
   const queueRow = (t: Track, at: number) => (
     <TrackRow
       key={stableKey(t.id)}
       track={t}
       queueIndex={at}
       available={available(t)}
+      elsewhere={elsewhereOf(t)}
       dropEdge={drop?.index === at ? (drop.before ? "before" : "after") : null}
       onDragOver={rowDragOver(at)}
       onDrop={rowDrop(at)}
@@ -409,6 +419,12 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
             {(fromTheList.length > 0 || !hand.length) && <h2 className="px-2 pt-1 pb-1 text-[20px] font-extrabold tracking-[-0.4px] text-ink-hi">{T("Next up")}</h2>}
             {upcoming.length === 0 && <div className="px-3 py-6 text-center text-[13px] text-ink-hi/45">{T("Your queue is empty.")}</div>}
             {fromTheList.map((t, i) => queueRow(t, handEnd + i))}
+            {skippedAhead && (
+              <div className="mx-1 mt-3 flex items-center gap-2.5 rounded-xl border border-ink-hi/[0.08] bg-ink-hi/[0.04] px-3 py-2.5 text-[12.5px] leading-snug text-ink-hi/75">
+                <Smartphone className="h-4 w-4 shrink-0" />
+                <span>{phone ? T("When {device} is back, the skipped songs play along again.", { device: phone.name }) : T("When the other device is back, the skipped songs play along again.")}</span>
+              </div>
+            )}
           </div>
         </div>
       ) : (
@@ -655,6 +671,8 @@ function NextUpCard() {
   const last = index + next.length;
   const { drop, setDrop, accepts, moveTo, dropSong, slotAt } = useQueueDrop(() => last);
   if (!next.length) return null;
+  // A song only on another device of the person is skipped here, as in the queue (mockup D3).
+  const phone = ownPhone();
   return (
     <section
       aria-label={T("Next up")}
@@ -694,6 +712,7 @@ function NextUpCard() {
             track={t}
             queueIndex={at}
             available={available(t)}
+            elsewhere={isElsewhere(t) ? elsewhereLine(phone, available(t)) : undefined}
             dropEdge={drop?.index === at ? (drop.before ? "before" : "after") : null}
             onPlay={() => playQueue(queue, at)}
           />

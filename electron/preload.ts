@@ -236,7 +236,7 @@ const api = {
   // Phones at home without a sync service: this computer runs one for them (home-link.ts)
   homeLinkStatus: () => ipcRenderer.invoke("homeLink:status") as Promise<HomeLinkStatus>,
   homeLinkSetEnabled: (on: boolean) => ipcRenderer.invoke("homeLink:setEnabled", on) as Promise<HomeLinkStatus>,
-  homeLinkOpenPairing: () => ipcRenderer.invoke("homeLink:openPairing") as Promise<HomeLinkStatus>,
+  homeLinkOpenPairing: (offer?: { suggest: "same" | "new"; name?: string }) => ipcRenderer.invoke("homeLink:openPairing", offer) as Promise<HomeLinkStatus>,
   homeLinkClosePairing: () => ipcRenderer.invoke("homeLink:closePairing") as Promise<HomeLinkStatus>,
   homeLinkRemove: (id: string) => ipcRenderer.invoke("homeLink:remove", id) as Promise<HomeLinkStatus>,
   /** a phone paired, the code ran out, or it started or stopped */

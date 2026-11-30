@@ -1,7 +1,7 @@
 import { StatusBar } from "expo-status-bar";
 import { LinearGradient } from "expo-linear-gradient";
 import { useEffect, useRef } from "react";
-import { StyleSheet, View } from "react-native";
+import { Platform, StyleSheet, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { PutOnAlbumSheet } from "./src/components/AlbumEditSheets";
 import { AddToPlaylistSheet } from "./src/components/PlaylistSheets";
@@ -26,6 +26,7 @@ import { useSettings } from "./src/stores/settings";
 import { useStatusScrim } from "./src/stores/statusScrim";
 import { startSync, stopSync } from "./src/sync";
 import { homeLink } from "./src/homeLink";
+import { watchProfiles } from "./src/stores/profiles";
 import { colors } from "./src/theme";
 
 watchPlayer();
@@ -91,6 +92,9 @@ export default function App() {
     // The sync comes after: it decides from what the phone remembers whether another device is newer.
     void usePlayer.getState().restore().then(startSync);
   }, [inside, loaded]);
+
+  // This phone's person, and the others at home once the sync service keeps profiles (stores/profiles.ts).
+  useEffect(() => watchProfiles(String((Platform.constants as { Model?: string }).Model ?? "")), []);
 
   useEffect(() => {
     // Signed out: the sync with that server ends; one with a computer at home goes on.

@@ -96,3 +96,36 @@ test("the phone tells a song back after a long pause and an artist heard for the
   const fresh = storyFacts(listens.filter((x) => x.at >= T0), T0, T0 + 30 * DAY, () => undefined);
   assert.deepEqual([fresh.comebacks.length, fresh.newFaces.length], [0, 0]);
 });
+
+// The period before on the phone (2026-11-28): from the listens kept, only when they reach back past its start.
+const beforeBundle = await build({ stdin: { contents: `export { phoneBefore } from "./replayStory";`, resolveDir: mobile, loader: "ts" }, bundle: true, platform: "node", format: "esm", write: false, external: ["./stores/listens"] });
+const { phoneBefore } = await import(`data:text/javascript;base64,${Buffer.from(beforeBundle.outputFiles[0].text).toString("base64")}`);
+
+test("the period before on the phone: last month's month before, last year, and none without history before it", () => {
+  const now = new Date(2026, 11, 15);
+  const at = (m, d, h = 12) => new Date(2026, m, d, h).getTime();
+  const listen = (time, artist, id = "s1", ms = 20 * 60_000) => ({ id, at: time, ms, title: "T", artist });
+  const october = [listen(at(9, 3), "Vela Moss", "a"), listen(at(9, 3, 20), "Vela Moss", "b"), listen(at(9, 17), "Juno Ferrar", "c"), listen(at(9, 31, 23), "Vela Moss", "a")];
+  const lookup = (id) => (id === "c" ? undefined : { genre: "Jazz" });
+  const all = [listen(at(8, 20), "Someone", "z"), ...october, listen(at(10, 2), "Vela Moss", "a")];
+  const b = phoneBefore(all, "lastMonth", now, lookup);
+  assert.equal(b.id, "2026-10");
+  assert.equal(b.complete, true);
+  assert.equal(b.totalMs, 80 * 60_000);
+  assert.equal(b.activeDays, 3);
+  assert.deepEqual(
+    b.artists.map((a) => [a.name, a.ms / 60_000]),
+    [
+      ["Vela Moss", 60],
+      ["Juno Ferrar", 20],
+    ]
+  );
+  assert.equal(b.genreTotal, 60 * 60_000);
+  // without anything kept before October, its beginning may be missing: nothing to compare
+  assert.equal(phoneBefore(october, "lastMonth", now, lookup), undefined);
+  assert.equal(phoneBefore(all, "all", now, lookup), undefined);
+  const month = phoneBefore(all, "month", now, lookup);
+  assert.equal(month.id, "2026-11");
+  assert.equal(month.complete, false);
+  assert.equal(phoneBefore([listen(new Date(2024, 5, 1).getTime(), "Old"), ...all], "year", now, lookup).id, "2025");
+});

@@ -272,6 +272,18 @@ export interface SyncHost {
   /** The order arranged on another device, on a device that follows it. */
   applyLikes?(tracks: WireTrack[]): void;
   /**
+   * On a device that follows another's order (a phone): its own likes, put into that order so every device
+   * of the profile has them, and those it took back taken out; null when nothing changes. Written on the
+   * revision read (Codex's review, 2026-11-30: a phone's like of its own file never reached the others).
+   */
+  ownLikes?(order: WireTrack[]): WireTrack[] | null;
+  /**
+   * What the last ownLikes made is on the service now (or there was nothing to write): the device keeps which
+   * likes it put there only from here on. Written meanwhile by another device and tried again, a like it took
+   * back is still known as its own and goes out (Codex's second review, 2026-11-30: both songs stayed).
+   */
+  ownLikesWritten?(): void;
+  /**
    * On a device that arranges Liked Songs too (a computer): the order put together with what another one
    * wrote meanwhile, for the songs liked here (plan section 5: two computers' changes both kept).
    */
@@ -825,10 +837,30 @@ export function createSyncEngine(host: SyncHost) {
   }
 
   async function pullLikes(): Promise<void> {
-    const got = await call("GET", "/v1/docs/likes", undefined, REQUEST_TIMEOUT_MS);
-    if (got.status !== 200) throw refused(got);
-    known.likes = got.body.rev;
-    if (Array.isArray(got.body.doc?.tracks)) host.applyLikes?.(got.body.doc.tracks);
+    for (let attempt = 1; attempt <= MERGE_ATTEMPTS; attempt++) {
+      const got = await call("GET", "/v1/docs/likes", undefined, REQUEST_TIMEOUT_MS);
+      if (got.status !== 200) throw refused(got);
+      known.likes = got.body.rev;
+      const listed = Array.isArray(got.body.doc?.tracks);
+      const theirs: WireTrack[] = listed ? got.body.doc.tracks : [];
+      // This device's own likes in it too; written meanwhile by another, read again.
+      const withMine = host.ownLikes?.(theirs) ?? null;
+      if (withMine && !sameLikes(withMine, theirs)) {
+        const rev = typeof got.body.rev === "number" ? got.body.rev : 0;
+        const put = await call("PUT", "/v1/docs/likes", { rev, doc: { tracks: withMine } }, REQUEST_TIMEOUT_MS);
+        // Written meanwhile: nothing of this attempt counts, what this device holds as its own included.
+        if (put.status === 409) continue;
+        if (put.status !== 200) throw refused(put);
+        known.likes = put.body.rev;
+        host.ownLikesWritten?.();
+        host.applyLikes?.(withMine);
+        return;
+      }
+      // The order has this device's likes as they stand: what it holds as its own counts from now on.
+      if (withMine) host.ownLikesWritten?.();
+      if (listed) host.applyLikes?.(theirs);
+      return;
+    }
   }
 
   /**
@@ -1285,7 +1317,8 @@ export function createSyncEngine(host: SyncHost) {
       if (likesTimer) clearTimeout(likesTimer);
       likesTimer = setTimeout(() => {
         likesTimer = null;
-        void pushLikes().catch(() => undefined);
+        // A device that follows another's order puts its own likes into it (ownLikes).
+        void (host.readLikes ? pushLikes() : host.ownLikes ? pullLikes() : Promise.resolve()).catch(() => undefined);
       }, LIKES_AFTER_CHANGE_MS);
     },
 

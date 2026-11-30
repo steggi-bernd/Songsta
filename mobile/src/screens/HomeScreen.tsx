@@ -6,7 +6,8 @@
  */
 import { useNavigation } from "@react-navigation/native";
 import { LinearGradient } from "expo-linear-gradient";
-import { CloudOff, Heart, Settings, Speaker } from "lucide-react-native";
+import { CloudOff, Heart, Speaker } from "lucide-react-native";
+import { ProfileButton } from "../components/ProfileParts";
 import { useNewerVersion } from "../newVersion";
 import { useCallback, useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -199,14 +200,8 @@ export function HomeScreen() {
         <Pressable onPress={() => nav.navigate("Devices")} accessibilityLabel={T("Devices")} style={styles.headerButton}>
           <Speaker size={23} color={colors.ink} />
         </Pressable>
-        <Pressable
-          onPress={() => nav.navigate("Settings")}
-          accessibilityLabel={newer ? T("Settings — Songsta {version} is out", { version: newer }) : T("Settings")}
-          style={styles.headerButton}
-        >
-          <Settings size={23} color={colors.ink} />
-          {!!newer && <View style={styles.newVersionDot} />}
-        </Pressable>
+        {/* The profile button where Settings was (mockup D): Settings is in its menu, a newer version dotted on it. */}
+        <ProfileButton dot={!!newer} />
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
         <Chip label={T("All")} active={filter === "all"} onPress={() => setFilter("all")} />

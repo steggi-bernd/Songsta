@@ -42,3 +42,19 @@ test("decades group their songs", () => {
   assert.deepEqual(decades.map((m) => m.id), ["decade:2010s", "decade:2000s", "decade:1990s"]);
   assert.equal(decades.reduce((n, m) => n + m.tracks.length, 0), 30);
 });
+
+test("a genre with too few songs for a whole mix widens through the genre graph, its own songs first (2026-11-28)", () => {
+  const song = (id, genre) => ({ id, title: id, artist: "A " + id, album: "B", duration: 200, thumb: "", genre });
+  const tracks = [
+    ...Array.from({ length: 9 }, (_, i) => song("amb" + i, "Ambient")),
+    ...Array.from({ length: 12 }, (_, i) => song("drone" + i, "Drone")),
+    ...Array.from({ length: 10 }, (_, i) => song("polka" + i, "Polka")),
+  ];
+  const mixes = genreMixes(tracks, 8, (t) => [t.genre]);
+  const ambient = mixes.find((m) => m.id === "genre:ambient");
+  assert.ok(ambient, "the Ambient mix is there");
+  assert.deepEqual(ambient.tracks.slice(0, 9).map((t) => t.genre), Array(9).fill("Ambient"), "its own songs come first");
+  assert.ok(ambient.tracks.some((t) => t.genre === "Drone"), "Drone, close to Ambient, fills it up");
+  assert.ok(!ambient.tracks.some((t) => t.genre === "Polka"), "nothing from a genre that isn't close");
+  assert.match(ambient.subtitle, /Drone/);
+});

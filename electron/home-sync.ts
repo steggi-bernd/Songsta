@@ -13,8 +13,11 @@ import * as persist from "./persist";
 
 const STORE = "home-sync";
 const MAX_TIMEOUT_MS = 60_000;
-// Commands taken with keep=1, said done, asked after (…/commands/:id), and lists of their own (2026-11-21).
-const ALLOWED_PATH = /^\/v1\/(docs\/[a-z]+|changes\?since=-?\d+&wait=\d+(&device=[A-Za-z0-9._%:-]+)?|devices(\/[A-Za-z0-9._%:-]+(\/commands(\?keep=1|\/[A-Za-z0-9._%:-]+)?)?)?|lists\/[A-Za-z0-9._%:-]+|listens(\?since=\d+&limit=\d+)?)$/;
+// Commands taken with keep=1, said done, asked after (…/commands/:id), and lists of their own (2026-11-21);
+// the people at home, and what they let others look at (profiles, 2026-11-28).
+const ALLOWED_PATH = /^\/v1\/(docs\/[a-z]+|changes\?since=-?\d+&wait=\d+(&device=[A-Za-z0-9._%:-]+)?|devices(\/[A-Za-z0-9._%:-]+(\/commands(\?keep=1|\/[A-Za-z0-9._%:-]+)?)?)?|lists\/[A-Za-z0-9._%:-]+|listens(\?since=\d+&limit=\d+)?|home(\/(invite|join|leave)|\/profiles\/[a-f0-9]{32}\/(docs\/[a-z]+|listens(\?recent=\d+&top=\d+)?|unlock))?|protect(\/grants\/[a-f0-9]{16})?)$/;
+/** Profile protection: an access taken back, by the person or on this device (the only other deletes). */
+const UNGRANT_PATH = /^\/v1\/(protect\/grants\/[a-f0-9]{16}|home\/profiles\/[a-f0-9]{32}\/unlock)$/;
 /** A device's plays taken out of the shared history (DELETE only). */
 const REMOVE_PATH = /^\/v1\/listens\?device=[A-Za-z0-9._%:-]+$/;
 /** What the service says about itself: its version and documents, asked once it's linked. */
@@ -76,7 +79,7 @@ export async function setAddress(value: string): Promise<HomeSyncInfo> {
 
 export async function request(method: unknown, path: unknown, body: unknown, timeoutMs: unknown): Promise<{ status: number; body: unknown }> {
   // The one thing ever deleted there: this computer's plays, on asking (Settings → Network & privacy).
-  const removal = method === "DELETE" && typeof path === "string" && REMOVE_PATH.test(path);
+  const removal = method === "DELETE" && typeof path === "string" && (REMOVE_PATH.test(path) || UNGRANT_PATH.test(path));
   if (method !== "GET" && method !== "PUT" && method !== "POST" && !removal) throw new Error("Not a request for the sync service");
   if (typeof path !== "string" || !(removal || ALLOWED_PATH.test(path) || (method === "GET" && path === HEALTH_PATH))) {
     throw new Error("Not a request for the sync service");
@@ -89,6 +92,8 @@ export async function request(method: unknown, path: unknown, body: unknown, tim
     method,
     headers: {
       ...(home ? { Authorization: home.authorization } : { Authorization: login!.authorization, "X-Songsta-User": login!.userId! }),
+      // Which device this is: what another person allowed is this computer's (profile protection).
+      ...((home?.deviceId ?? login?.deviceId) ? { "X-Songsta-Device": (home?.deviceId ?? login?.deviceId) as string } : {}),
       Accept: "application/json",
       ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
     },

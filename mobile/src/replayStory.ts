@@ -6,6 +6,7 @@
  */
 import { classifyGenre, creditGenres } from "../../src/lib/genreProfile";
 import { comebacksOf, newFacesOf, type Comeback, type NewFace, type PeriodArtist, type PeriodSong } from "../../src/lib/replayStories";
+import type { ReplayBefore, ReplayInput } from "../../src/lib/replayLines";
 import type { PhoneListen, ReplayTop } from "./stores/listens";
 
 /** What the library knows about a song, by its id (this phone's library; the computer's songs where the ids match). */
@@ -15,6 +16,7 @@ export interface SongFacts {
   lossless?: boolean;
   bitsPerSample?: number;
   sampleRate?: number;
+  year?: number;
 }
 
 export interface StoryFacts {
@@ -30,6 +32,9 @@ export interface StoryFacts {
   comebacks: Comeback[];
   /** artists heard for the first time in the period */
   newFaces: NewFace[];
+  /** how many of each in all (the lists hold the first few) */
+  comebackCount: number;
+  newFaceCount: number;
 }
 
 const LOSSLESS = /FLAC|ALAC|WAV|AIFF|APE|WV|DSD|PCM/;
@@ -93,6 +98,8 @@ export function storyFacts(listens: readonly PhoneListen[], from: number, to: nu
       artists.set(key, artist);
     }
   }
+  const comebacks = comebacksOf([...songs.values()], (id) => lastBefore.get(id), from, keptSince, undefined, Infinity);
+  const newFaces = newFacesOf([...artists.values()], (key) => artistsBefore.has(key), from, keptSince, undefined, Infinity);
   const freshList = [...fresh.values()].sort((a, b) => b.plays - a.plays || b.ms - a.ms);
   const genreList = [...genres.entries()].sort((a, b) => b[1] - a[1]);
   return {
@@ -102,8 +109,116 @@ export function storyFacts(listens: readonly PhoneListen[], from: number, to: nu
     genreTotal: genreList.reduce((sum, [, ms]) => sum + ms, 0),
     formats,
     sources,
-    comebacks: comebacksOf([...songs.values()], (id) => lastBefore.get(id), from, keptSince),
-    newFaces: newFacesOf([...artists.values()], (key) => artistsBefore.has(key), from, keptSince),
+    comebacks: comebacks.slice(0, 6),
+    newFaces: newFaces.slice(0, 5),
+    comebackCount: comebacks.length,
+    newFaceCount: newFaces.length,
+  };
+}
+
+/**
+ * The period before (last month for this one, the one before for last month, last year for this year; none
+ * for all of it), when the listens kept reach back past its start: the oldest are dropped first, so without
+ * that its beginning may be missing, and a gap in what's kept is no time without music.
+ */
+export function phoneBefore(listens: readonly PhoneListen[], period: "month" | "lastMonth" | "year" | "all", now: Date, lookup: (id: string) => SongFacts | undefined): ReplayBefore | undefined {
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  const range =
+    period === "month"
+      ? [new Date(y, m - 1, 1), new Date(y, m, 1)]
+      : period === "lastMonth"
+        ? [new Date(y, m - 2, 1), new Date(y, m - 1, 1)]
+        : period === "year"
+          ? [new Date(y - 1, 0, 1), new Date(y, 0, 1)]
+          : null;
+  if (!range) return undefined;
+  const [from, to] = range.map((d) => d.getTime());
+  if (!listens.some((l) => l.at < from)) return undefined;
+  let totalMs = 0;
+  const days = new Set<string>();
+  const artists = new Map<string, { name: string; ms: number }>();
+  const genres = new Map<string, number>();
+  for (const l of listens) {
+    if (l.at < from || l.at >= to) continue;
+    totalMs += l.ms;
+    const d = new Date(l.at);
+    if (l.ms > 0) days.add(`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
+    const key = (l.artist ?? "").trim().toLowerCase();
+    if (key) {
+      const a = artists.get(key) ?? { name: l.artist, ms: 0 };
+      a.ms += l.ms;
+      artists.set(key, a);
+    }
+    const facts = lookup(l.id);
+    if (facts) creditGenres(genres, classifyGenre(facts.genre), l.ms);
+  }
+  const genreList = [...genres.entries()].sort((a, b) => b[1] - a[1]);
+  const start = range[0];
+  return {
+    id: period === "year" ? String(y - 1) : `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}`,
+    complete: period === "lastMonth",
+    totalMs,
+    activeDays: days.size,
+    artists: [...artists.values()].sort((a, b) => b.ms - a.ms).slice(0, 10),
+    genres: genreList,
+    genreTotal: genreList.reduce((sum, [, ms]) => sum + ms, 0),
+  };
+}
+
+/** The period in the shape Codex's lines read (src/lib/replayLines.ts), from every listen kept. */
+export function phoneReplayInput(listens: readonly PhoneListen[], from: number, to: number, lookup: (id: string) => SongFacts | undefined, story: StoryFacts, before?: ReplayBefore): ReplayInput {
+  const tracks = new Map<string, { id: string; ms: number; plays: number; year?: number }>();
+  const artists = new Map<string, { name: string; ms: number }>();
+  const albums = new Map<string, { name: string; ms: number }>();
+  const hours = new Array(24).fill(0);
+  const days = new Map<string, number>();
+  let totalMs = 0;
+  let plays = 0;
+  for (const l of listens) {
+    if (l.at < from || l.at >= to) continue;
+    totalMs += l.ms;
+    plays += 1;
+    const t = tracks.get(l.id) ?? { id: l.id, ms: 0, plays: 0, year: lookup(l.id)?.year };
+    t.ms += l.ms;
+    t.plays += 1;
+    tracks.set(l.id, t);
+    const key = (l.artist ?? "").trim().toLowerCase();
+    if (key) {
+      const a = artists.get(key) ?? { name: l.artist, ms: 0 };
+      a.ms += l.ms;
+      artists.set(key, a);
+    }
+    if (l.album) {
+      const b = albums.get(`${l.album}|${key}`) ?? { name: l.album, ms: 0 };
+      b.ms += l.ms;
+      albums.set(`${l.album}|${key}`, b);
+    }
+    const d = new Date(l.at);
+    hours[d.getHours()] += l.ms;
+    const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    days.set(day, (days.get(day) ?? 0) + l.ms);
+  }
+  return {
+    totalMs,
+    plays,
+    tracks: [...tracks.values()],
+    artists: [...artists.values()],
+    albums: [...albums.values()],
+    hours,
+    days: [...days].map(([date, ms]) => ({ date, ms })),
+    freshCount: story.freshCount,
+    genres: story.genres,
+    genreTotal: story.genreTotal,
+    formats: story.formats,
+    sources: story.sources,
+    comebacks: story.comebacks,
+    comebackCount: story.comebackCount,
+    newFaces: story.newFaces,
+    newFaceCount: story.newFaceCount,
+    from: Math.max(from, listens.reduce((m, l) => Math.min(m, l.at), Date.now())),
+    to: Math.min(to - 1, Date.now()),
+    before,
   };
 }
 

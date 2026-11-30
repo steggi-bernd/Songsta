@@ -100,10 +100,32 @@ export function setGoneSongs(ids: ReadonlySet<string>): void {
   useAvailability.setState((s) => ({ version: s.version + 1 }));
 }
 
+/**
+ * A song another device of this person has and this computer hasn't (mockup D3, profiles 2026-11-28):
+ * a phone's own file, known from a synced list, with no copy here and no server song behind it. It
+ * plays from that device while it's around and hands it out (lib/homeSync.ts says which).
+ */
+export function isElsewhere(track: Track, versions = versionsOf(track)): boolean {
+  return versions.length === 1 && versions[0].id === track.id && track.id.startsWith("local:") && !track.localPath && !goneSongs.has(track.id) && !useCatalog.getState().byId.has(track.id);
+}
+
+let playsFromElsewhere: (id: string) => boolean = () => false;
+/** How a song of another device can play here now: set by the sync (it knows who's around). */
+export function setElsewhereCheck(check: (id: string) => boolean): void {
+  playsFromElsewhere = check;
+  availabilityChanged();
+}
+
+/** Something that decides what can play changed outside the checks here: lists look again. */
+export function availabilityChanged(): void {
+  useAvailability.setState((s) => ({ version: s.version + 1 }));
+}
+
 /** A song can play when any of its versions can. */
 export function trackAvailable(track: Track, s = useAvailability.getState()): boolean {
   const versions = versionsOf(track);
   if (goneSongs.has(track.id) && versions.every(v => v.id === track.id)) return false;
+  if (isElsewhere(track, versions)) return playsFromElsewhere(track.id);
   return versions.some((v) => versionAvailable(v, s));
 }
 

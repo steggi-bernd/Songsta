@@ -11,14 +11,14 @@ import { create } from "zustand";
 import { findAgain, homeAuthorization, homeDeviceId, homeLink, loadHomeLink } from "./homeLink";
 import { authHeader } from "./jellyfin";
 import { libraryDocHosts, watchLibraryDocs } from "./libraryDocs";
-import { createSyncEngine, defaultSyncAddress, problemKey, serviceProblem, sharesListens, toPlaylistDoc, T, type ListenHost, type SyncEngine, type SyncServiceInfo, type SyncServiceProblem, type SyncStatus } from "./shared";
+import { createSyncEngine, defaultSyncAddress, problemKey, serviceProblem, sharesListens, toPlaylistDoc, T, withOwnLikes, type ListenHost, type SyncEngine, type SyncServiceInfo, type SyncServiceProblem, type SyncStatus, type Track, type WireTrack } from "./shared";
 import { useSettings } from "./stores/settings";
 import { toast } from "./stores/popups";
 import { useAlbumEdits } from "./stores/albumEdits";
 import { useLibrarySync } from "./stores/librarySync";
 import { readJson, writeJson } from "./storage";
 import { useConnection } from "./stores/connection";
-import { onLikesSent, useLibrary } from "./stores/library";
+import { likedSongIds, onLikesSent, useLibrary } from "./stores/library";
 import { adoptPlayback, hearDevices, linkDevices, onPlaybackActivity, phonePresence, playbackNote, runCommand, usePlayer, wantsPlayback } from "./stores/player";
 import { usePlaylists } from "./stores/playlists";
 import { useDevices } from "./stores/devices";
@@ -52,10 +52,14 @@ const LINKED_KEPT = 20;
 
 const saveSettings = (): void => writeJson(FILE, { customAddress: useSync.getState().customAddress, serviceNoted, linked: linkedServers });
 
-/** Which server this is, whatever address it's reached at: another one is looked for afresh. */
+/**
+ * Which server this is, whatever address it's reached at: another one is looked for afresh. At a computer,
+ * a profile of this phone's own is another place than its person's (Codex's review, 2026-11-30: the
+ * listening history of the profile before stayed in Replay).
+ */
 function serverKey(): string | null {
   const home = homeLink();
-  if (home) return `home|${home.id}`;
+  if (home) return home.mode === "new" && home.profile ? `home|${home.id}|${home.profile}` : `home|${home.id}`;
   const session = useSession.getState().session;
   return session ? `${session.serverId || session.server}|${useSync.getState().customAddress}` : null;
 }
@@ -70,9 +74,13 @@ const isLinked = (): boolean => {
   return linkedHere || (!!key && linkedServers.includes(key));
 };
 
-/** Where the sync goes and as whom: the computer at home when linked to one, else the Jellyfin server's service. */
+/**
+ * Where the sync goes and as whom: the computer at home when linked to one, else the Jellyfin server's
+ * service. Paired but its profile not chosen yet (homeLink.ts), the computer opens nothing: no sync.
+ */
 function syncLine(): { base: string; headers: Record<string, string>; deviceId: string } | null {
   const home = homeLink();
+  if (home?.pending) return null;
   if (home) return { base: home.address, headers: { Authorization: homeAuthorization(home.token) }, deviceId: homeDeviceId() };
   const session = useSession.getState().session;
   const base = syncAddress();
@@ -133,6 +141,32 @@ function hearService(info: SyncServiceInfo | null): void {
   if (problem) toast(T("Your sync service is out of date: library order, groups and album edits stay on this phone until it's updated. Settings say how."), true);
 }
 
+/**
+ * One request to the sync service as this phone, outside the engine: the profiles and the home
+ * (stores/profiles.ts). Null when there's no service or it didn't answer.
+ */
+export async function askSync(method: "GET" | "PUT" | "POST" | "DELETE", path: string, body?: unknown, timeoutMs = 15_000): Promise<{ status: number; body: any } | null> {
+  const line = syncLine();
+  if (!line) return null;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${line.base}${path}`, {
+      method,
+      // Which device this is: what another person allowed is this phone's (profile protection).
+      headers: { ...line.headers, "X-Songsta-Device": line.deviceId, Accept: "application/json", ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: ctrl.signal,
+    });
+    const text = await res.text();
+    return { status: res.status, body: text ? JSON.parse(text) : null };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Where the service is looked for right now. */
 export function syncAddress(): string | null {
   const home = homeLink();
@@ -178,6 +212,45 @@ let offMuted: (() => void) | null = null;
 let offPlaying: (() => void) | null = null;
 let offLibraryDocs: (() => void) | null = null;
 let offListens: (() => void) | null = null;
+let offLikes: (() => void) | null = null;
+
+/** The likes this phone put into the order all devices share, for that service (withOwnLikes). */
+const CONTRIBUTED_FILE = "likes-contributed.json";
+let contributed: { server: string; ids: string[] } = { server: "", ids: [] };
+/** What the last phoneLikes would make of it: kept once the service has that order (likesWritten). */
+let proposed: { server: string; ids: string[] } | null = null;
+
+/**
+ * This phone's likes in Liked Songs' shared order: one of its own files, or any song it likes that the order
+ * lacks, goes in where it stands here; what it took back goes out (Codex's review, 2026-11-30: a like of a
+ * file only the phone has stayed on the phone). Nothing before the library is read: unread, it would look
+ * as if everything had been taken back.
+ */
+function phoneLikes(order: WireTrack[]): WireTrack[] | null {
+  proposed = null;
+  const { data, byId, loaded } = useLibrary.getState();
+  if (!loaded) return null;
+  const liked = likedSongIds(data.favorites, byId)
+    .map((id) => byId.get(id))
+    .filter((t): t is Track => !!t);
+  const key = serverKey() ?? "";
+  const mine = new Set(contributed.server === key ? contributed.ids : []);
+  // Its own songs said by id, so another device's song under the same local id is told apart (Codex, 2026-11-30).
+  const result = withOwnLikes(order, liked, mine, (id) => id.startsWith("local:") && !!byId.get(id)?.localPath, (id) => byId.has(id), (id) => byId.get(id));
+  if (!result) return null;
+  // Not kept yet: written meanwhile by another device, the next try starts from what the service has, and
+  // a like taken back here is still known as this phone's own (Codex's second review, 2026-11-30).
+  proposed = { server: key, ids: [...result.mine] };
+  return result.order;
+}
+
+/** The order with this phone's likes is on the service: which of them it put there counts from now on. */
+function likesWritten(): void {
+  if (!proposed) return;
+  contributed = proposed;
+  proposed = null;
+  writeJson(CONTRIBUTED_FILE, contributed);
+}
 
 /** The shared listening history read now (Replay opened): with a sync service, the other devices' plays. */
 export function readListensNow(): Promise<void> {
@@ -206,7 +279,11 @@ export async function startSync(): Promise<void> {
   if (engine) return;
   await loadHomeLink();
   if (!syncLine()) return;
-  const saved = await readJson<{ customAddress?: string; serviceNoted?: string; linked?: unknown }>(FILE);
+  const [saved, putThere] = await Promise.all([readJson<{ customAddress?: string; serviceNoted?: string; linked?: unknown }>(FILE), readJson<{ server?: unknown; ids?: unknown }>(CONTRIBUTED_FILE)]);
+  contributed = {
+    server: typeof putThere?.server === "string" ? putThere.server : "",
+    ids: Array.isArray(putThere?.ids) ? putThere.ids.filter((id): id is string => typeof id === "string") : [],
+  };
   if (saved?.customAddress) useSync.setState({ customAddress: saved.customAddress });
   serviceNoted = typeof saved?.serviceNoted === "string" ? saved.serviceNoted : "";
   linkedServers = Array.isArray(saved?.linked) ? saved.linked.filter((k): k is string => typeof k === "string") : [];
@@ -268,6 +345,8 @@ export async function startSync(): Promise<void> {
     wantsPlayback,
     adoptPlayback,
     applyLikes: (tracks) => useLibrary.getState().setLikedOrder(tracks),
+    ownLikes: phoneLikes,
+    ownLikesWritten: likesWritten,
     readPresence: phonePresence,
     applyDevices: hearDevices,
     onCommand: runCommand,
@@ -341,6 +420,10 @@ export async function startSync(): Promise<void> {
   offMuted = useLibrary.subscribe((s, prev) => {
     if (!applying && s.mutedAt !== prev.mutedAt) created.mutedChanged();
   });
+  // Liked or taken back here, or the library read at last: this phone's likes go into the shared order.
+  offLikes = useLibrary.subscribe((s, prev) => {
+    if ((s.loaded && !prev.loaded) || (s.loaded && s.data.favorites !== prev.data.favorites && s.likedOrder === prev.likedOrder)) created.likesChanged();
+  });
   // The computer hears of a like at once, not at its next round.
   onLikesSent(() => {
     for (const other of useDevices.getState().others) {
@@ -409,6 +492,8 @@ export function stopSync(): void {
   offLibraryDocs = null;
   offListens?.();
   offListens = null;
+  offLikes?.();
+  offLikes = null;
   keysLevel = -1;
   void Player.followVolumeKeys(-1).catch(() => undefined);
   onPlaybackActivity(null);
