@@ -1,6 +1,6 @@
 {
   "name": "songsta-mobile",
-  "version": "1.9.0",
+  "version": "2.0.0",
   "main": "index.ts",
   "dependencies": {
     "@react-navigation/bottom-tabs": "^7.21.0",
