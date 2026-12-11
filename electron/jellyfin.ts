@@ -35,7 +35,7 @@ const LIBRARY_STORE = "jellyfin-library";
 const PAGE_SIZE = 500;
 const MAX_ITEMS = 100_000;
 const CLIENT = "Songsta";
-const VERSION = "2.0.0";
+const VERSION = "2.1.0";
 /** Bump when refreshLibrary reads new fields: an older cache then refreshes once in the background. */
 const LIB_VERSION = 3;
 
