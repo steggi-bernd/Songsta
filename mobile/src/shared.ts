@@ -12,6 +12,7 @@ export { describePlayback, formatLine } from "../../src/lib/playbackFormat";
 export { jellyfinItemToTrack, jellyfinToTrack } from "../../src/lib/jellyfinItem";
 export { PLAY_AHEAD_MAX_MS, PLAY_AHEAD_STEP_MS } from "../../src/lib/groupSync";
 export {
+  albumOfTrack,
   artistAlbums,
   artistTracks,
   buildAlbums,
@@ -35,18 +36,27 @@ export {
   DEFAULT_EXPLORE_SORTS,
   genreOrders,
   genreRowsOf,
+  groupFiling,
   nextSort,
+  playlistOrders,
+  playlistRowsOf,
   sortRows,
   type AlbumRow,
   type ArtistRow,
+  type ExploreOrder,
   type ExploreSort,
   type ExploreTab,
   type GenreRow,
+  type PlaylistEntry,
+  type PlaylistRow,
 } from "../../src/lib/exploreRows";
 export { allMixes, type Mix } from "../../src/lib/mixes";
+export { shuffleAfter, spreadTracks } from "../../src/lib/variety";
+export { AHEAD, drawAtRandom, drawFromRun, drawnFrom, drawnSince, goesOn, putAhead, readRun, runsLow, SENT_AHEAD, shuffleList, takeAhead, type LibraryRun } from "../../src/lib/queueAhead";
 export { familyOf, type GenreFamily } from "../../src/lib/genres";
+export { applyChosenGenres, buildGenreProfiles, classifyGenre, profileNames } from "../../src/lib/genreProfile";
 export { flowOrder } from "../../src/lib/flowOrder";
-export { camelotLabel, camelotOf, DEFAULT_MATCH, keyLabel, keyOfCamelot, keyStep, matchSong, mixRules, songsInKey, type Camelot, type MatchOptions, type MatchResult } from "../../src/lib/soundMatch";
+export { camelotLabel, camelotOf, DEFAULT_MATCH, keyLabel, keyOfCamelot, keyStep, matchSong, mixRules, songsInKey, type Camelot, type MatchMode, type MatchOptions, type MatchResult } from "../../src/lib/soundMatch";
 export { ringSlice } from "../../src/lib/ringSlice";
 export { recordDeletionChanges, type DeletionChange } from "../../src/lib/deletion-sync";
 export { likedInOrder, mergePlaylistDocs, oneCopyEach, otherFileId, sameIdFits, songFinder, toPlaylistDoc, toWireTrack, withOwnLikes, type PlaylistDoc, type WirePlaylist, type WireTrack } from "../../src/lib/playlistSync";
@@ -77,6 +87,7 @@ export { albumListKey, completeLists, KEPT_LISTS_LOOK_EVERY_MS, LIKED_LIST, miss
 export {
   arrangeGroups,
   artistGroupKey,
+  filedByName,
   genreGroupKey,
   groupOf,
   newGroupId,
@@ -92,6 +103,7 @@ export {
   withoutGroup,
   type Arranged,
   type ExploreGroups,
+  type Filing,
   type Group,
 } from "../../src/lib/libraryGroups";
 export { utf8Bytes, utf8Text, type CastSocket } from "../../src/lib/castV2";
@@ -151,6 +163,9 @@ export {
 } from "../../src/lib/librarySync";
 export type { LibraryDocHost, ListenHost } from "../../src/lib/syncEngine";
 export { fromWireSound, soundKeyOf, soundKeysOf, type KeysDoc, type SoundsDoc } from "../../src/lib/soundShare";
+export { DNA_COLORS, readDnaDoc, sharedRelativesOf, type DnaDoc, type SharedRelative } from "../../src/lib/dnaShare";
+export type { Kinship } from "../../src/lib/songDna";
+export { namedVersions, namesOf, otherVersionKind, otherVersionLabel, type OtherVersionKind } from "../../src/lib/otherVersions";
 export type { SoundFacts } from "../../electron/sound-analysis";
 export { LISTEN_BATCH, listenKey, readListenPage, sharesListens, wireListen, type ListenDevice, type ListenPage, type SharedListen, type WireListen } from "../../src/lib/listenSync";
 export { hostsOf, judgeRequest, NET_SERVICES, type NetService } from "../../src/lib/netServices";

@@ -1,25 +1,26 @@
 /**
- * Tempo, key and energy of the server's songs (Jellyfin, Navidrome), measured here: the local songs are
- * measured by FFmpeg in the main process (electron/sound-library.ts), a server song from a short stretch
- * of it the server makes — about ninety seconds from a little way in, mono MP3 at 64 kbps, a few hundred
- * kilobytes whatever the file is. Chromium decodes it at the analysis' rate and the same arithmetic
- * measures it (electron/sound-analysis.ts); the result goes to the main process to be kept with the rest.
+ * Server songs join the same full-song worker scan as DNA. Opening "Klingt wie"
+ * before a full result exists may request a short server excerpt for a quick,
+ * provisional result, unless that song is already being analysed in full.
+ * A later full result replaces it; excerpts never replace complete results.
  *
  * Nothing until the media analysis was started by hand once (Settings → Library); then while it isn't
- * paused. A big pile (the first run) goes two at a time with hardly a pause, a few new songs one at a
- * time with a pause between; while a server song plays, playback goes first. The songs looked at first
+ * paused. Legacy bridges without a shared scan retain the excerpt queue. It goes
+ * two at a time on a big first pass, with extra pauses during playback. The songs looked at first
  * are the ones nearest: the queue, Liked Songs, what played lately, the playlists; then the rest, newest
  * first. A song the server doesn't answer for is left for this session; when several fail in a row (the
  * server away), the work rests for a while. One whose stretch came but can't be measured is left for a
  * month and counted as looked at, so the progress gets to its end.
  */
 import { analyseSamples } from "../../electron/sound-analysis";
+import { SOUND_ANALYSIS_VERSION } from "../../electron/key-analysis";
 import { useCatalog, versionsOf } from "../stores/catalog";
 import { useLibrary } from "../stores/library";
 import { usePlayer } from "../stores/player";
 import { useSettings } from "../stores/settings";
 import { useSound, type SkipReason } from "../stores/sound";
 import type { Track } from "../types";
+import { runPassageScan } from "./autoPassages";
 
 /** The analysis' rate, as in the main process. */
 const RATE = 11025;
@@ -40,8 +41,7 @@ const WORKED_LATELY_MS = 10 * 60_000;
 const SONG_REFUSAL = new Set([400, 404, 415, 422, 500]);
 /** Songs refused while the server didn't seem to work: decided once a stretch comes. */
 const refusedEarly = new Set<string>();
-let running = false;
-let stopped = false;
+let session = 0;
 /** A song asked for now (Klingt wie opened on it): measured next. */
 let first: string | null = null;
 /** The waits going on now (both workers may be waiting): each ends at once when woken. */
@@ -120,11 +120,12 @@ export function retryServerSongs(): void {
  * Asked when it refuses a song and nothing else came lately; once only the songs it refuses are left
  * (the end of the first run), nothing else would ever come to tell.
  */
-async function serverWorks(measured: ReadonlySet<string>): Promise<boolean> {
+async function serverWorks(measured: ReadonlySet<string>, alive: () => boolean): Promise<boolean> {
   if (Date.now() - workedAt < WORKED_LATELY_MS) return true;
   const known = [...measured].find((id) => isServerSong(id));
   if (!known) return false;
   const got = await window.bytune?.soundExcerpt(known, 0).catch(() => null);
+  if (!alive()) return false;
   if (!(got instanceof Uint8Array) || !got.length) return false;
   workedAt = Date.now();
   return true;
@@ -139,8 +140,9 @@ function settleRefused(): void {
 /** Which server songs still wait: not measured (themselves or another copy), not failed or skipped, not being measured. */
 function waitingTest(measured: Set<string>, busy: Set<string>): (t: Track | undefined) => t is Track {
   const { facts, skipped } = useSound.getState();
+  const complete = (id: string): boolean => window.bytune?.scanPassages ? !!facts[id] && facts[id].analysisVersion === SOUND_ANALYSIS_VERSION && !facts[id].excerpt : measured.has(id) || !!facts[id];
   return (t: Track | undefined): t is Track =>
-    !!t && isServerSong(t.id) && !measured.has(t.id) && !busy.has(t.id) && !failed.has(t.id) && !skipped.has(t.id) && !facts[t.id] && !versionsOf(t).some((v) => facts[v.id]);
+    !!t && isServerSong(t.id) && !busy.has(t.id) && !failed.has(t.id) && !skipped.has(t.id) && !complete(t.id) && !versionsOf(t).some(v => complete(v.id));
 }
 
 /** How many server songs still wait. */
@@ -149,6 +151,14 @@ function waitingCount(measured: Set<string>, busy: Set<string>): number {
   let n = 0;
   for (const t of useCatalog.getState().tracks) if (wanted(t)) n += 1;
   return n;
+}
+
+/** The songs nearest: the next ones in the queue, Liked Songs, what played lately, the playlists (as the catalogue has them, where it does). */
+function nearSongs(): Track[] {
+  const byId = useCatalog.getState().byId;
+  const { queue, index } = usePlayer.getState();
+  const lib = useLibrary.getState();
+  return [...queue.slice(index, index + 30), ...lib.liked, ...lib.history, ...lib.playlists.flatMap((p) => p.tracks)].map((t) => byId.get(t.id) ?? t);
 }
 
 /** The next server song to measure: nearest first. */
@@ -160,13 +170,7 @@ function nextSong(measured: Set<string>, busy: Set<string>): Track | null {
     first = null;
     if (wanted(asked)) return asked;
   }
-  const { queue, index } = usePlayer.getState();
-  const lib = useLibrary.getState();
-  const near = [...queue.slice(index, index + 30), ...lib.liked, ...lib.history, ...lib.playlists.flatMap((p) => p.tracks)];
-  for (const t of near) {
-    const song = byId.get(t.id) ?? t;
-    if (wanted(song)) return song;
-  }
+  for (const song of nearSongs()) if (wanted(song)) return song;
   let best: Track | null = null;
   for (const t of useCatalog.getState().tracks) {
     if (wanted(t) && (!best || (t.addedAt ?? 0) > (best.addedAt ?? 0))) best = t;
@@ -179,12 +183,14 @@ const FAST_FROM = 20;
 const PAUSE_FAST_MS = 250;
 const PAUSE_FAST_PLAYING_MS = 3000;
 
-async function run(): Promise<void> {
+async function run(generation: number): Promise<void> {
+  const alive = (): boolean => generation === session;
   const measured = new Set(await window.bytune?.soundMeasured().catch(() => [] as string[]));
+  if (!alive()) return;
   const busy = new Set<string>();
   let fails = 0;
   const worker = async (helper: boolean): Promise<void> => {
-    while (!stopped) {
+    while (alive()) {
       const s = useSettings.getState();
       // Nothing until it was started by hand once; paused, nothing either.
       if (!s.soundAnalysis || !s.soundAnalysisStarted || !useCatalog.getState().loaded) {
@@ -197,6 +203,7 @@ async function run(): Promise<void> {
         await wait(30_000);
         continue;
       }
+      const requested = first;
       const song = nextSong(measured, busy);
       if (!song) {
         // Everything measured: look again now and then, for songs the server got since.
@@ -205,9 +212,40 @@ async function run(): Promise<void> {
       }
       busy.add(song.id);
       try {
+        const source = song.id.startsWith("jf:") ? "jf" : "ss";
+        if (window.bytune?.scanPassages && requested !== song.id) {
+          // Regular work uses the full shared pipeline, never a second excerpt pass over the library.
+          try { await runPassageScan(source); }
+          catch { failed.add(song.id); await wait(REST_MS); continue; }
+          if (!alive()) return;
+          await useSound.getState().load();
+          for (const id of await window.bytune.soundMeasured().catch(() => [] as string[])) measured.add(id);
+          if (!alive()) return;
+          // A finished source scan has already tried every available recording. Legacy/excerpt
+          // entries in soundMeasured are not complete, and must not cause an endless rescan. Nor must
+          // the songs off the library's list: other copies of a song, and what the queue, Liked Songs, the
+          // history or a playlist still name but the server no longer has. Left out, each started the next
+          // scan at once, round and round after the analysis was through (the user's PC, 2026-12-05).
+          if (useSettings.getState().soundAnalysis) {
+            const unresolved = waitingTest(measured, new Set());
+            const { tracks, byId } = useCatalog.getState();
+            for (const list of [[song], tracks, byId.values(), nearSongs()]) {
+              for (const track of list) if (track.id.startsWith(source + ":") && unresolved(track)) failed.add(track.id);
+            }
+          }
+          await wait(PAUSE_MS);
+          continue;
+        }
+        const status = await window.bytune?.passageStatus?.(source).catch(() => null);
+        if (!alive()) return;
+        // An explicitly requested quick result waits if this exact recording is already being read.
+        if (status?.running && status.currentId === song.id) { first = song.id; await wait(PAUSE_MS); continue; }
         const got = await window.bytune?.soundExcerpt(song.id, startOf(song)).catch(() => null);
+        if (!alive()) return;
         const refused = typeof got === "number" && SONG_REFUSAL.has(got);
-        if (refused && (await serverWorks(measured))) {
+        const working = refused && await serverWorks(measured, alive);
+        if (!alive()) return;
+        if (working) {
           // The server makes stretches of other songs, not of this one: it can't be measured.
           skip(song.id, "refused");
           settleRefused();
@@ -229,6 +267,7 @@ async function run(): Promise<void> {
         }
         fails = 0;
         const samples = await decode(bytes, shortestStretch(song));
+        if (!alive()) return;
         if (typeof samples === "string") {
           // The server answered with something that can't be measured: left for a month, and counted.
           skip(song.id, samples);
@@ -237,15 +276,19 @@ async function run(): Promise<void> {
           settleRefused();
           try {
             const facts = { ...(await analyseSamples(samples, RATE, breathe)), excerpt: true };
-            measured.add(song.id);
-            if (await window.bytune?.soundKeep(song.id, facts).catch(() => false)) useSound.getState().noteMeasured(song.id, facts);
+            if (!alive()) return;
+            const kept = await window.bytune?.soundKeep(song.id, facts).catch(() => false);
+            if (!alive()) return;
+            if (kept) { measured.add(song.id); useSound.getState().noteMeasured(song.id, facts); }
+            else failed.add(song.id);
           } catch {
-            skip(song.id, "unreadable");
+            if (alive()) skip(song.id, "unreadable");
           }
         }
       } finally {
         busy.delete(song.id);
       }
+      if (!alive()) return;
       // Playback goes first: while a server song plays, the server gets more room.
       const { playing, queue, index } = usePlayer.getState();
       const serverPlaying = playing && isServerSong(queue[index]?.id ?? "");
@@ -257,17 +300,12 @@ async function run(): Promise<void> {
 
 /** Mount once (App): measures in the background for as long as the app runs; the returned function stops it. */
 export function watchServerSound(): () => void {
-  stopped = false;
-  if (!running) {
-    running = true;
-    // After the start has settled: the library loads first.
-    const start = window.setTimeout(() => void run().finally(() => (running = false)), 20_000);
-    return () => {
-      window.clearTimeout(start);
-      stopped = true;
-    };
-  }
+  const generation = ++session;
+  wakeAll();
+  // Each mount owns its start timer; a cancelled first mount must not block a later one.
+  const start = window.setTimeout(() => void run(generation).catch(() => undefined), 20_000);
   return () => {
-    stopped = true;
+    window.clearTimeout(start);
+    if (generation === session) { session++; wakeAll(); }
   };
 }

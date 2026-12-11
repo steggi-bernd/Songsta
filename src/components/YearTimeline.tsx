@@ -68,7 +68,7 @@ function TimelineAlbum({ album }: { album: LibAlbum }) {
             playing ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
           }`}
         >
-          {playing ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current ml-px" />}
+          {playing ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
         </button>
       </div>
       <div className="mt-1 text-[12px] font-semibold text-ink-hi truncate leading-snug">{album.title}</div>

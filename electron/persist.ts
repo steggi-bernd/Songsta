@@ -6,8 +6,48 @@ import * as path from "path";
 function dataDir(): string {
   const dir = path.join(app.getPath("userData"), "data");
   fs.mkdirSync(dir, { recursive: true });
+  recoverRestore(dir);
   sweepTmpFiles(dir);
   return dir;
+}
+
+const RESTORE_JOURNAL = ".restore-rollback.json";
+const validRestoreName = (name: string): boolean => name === "listens.jsonl" || /^[a-zA-Z0-9_-]+\.json$/.test(name);
+/** A killed multi-file import is rolled back before any store is read again. */
+function recoverRestore(dir: string): void {
+  const journal = path.join(dir, RESTORE_JOURNAL);
+  if (!fs.existsSync(journal)) return;
+  const entries = JSON.parse(fs.readFileSync(journal, "utf8")) as { name: string; before: string | null }[];
+  if (!Array.isArray(entries) || entries.some(e => !e || !validRestoreName(e.name) || (e.before !== null && typeof e.before !== "string"))) throw new Error("Invalid backup recovery journal");
+  for (const { name, before } of entries) {
+    const file = path.join(dir, name), tmp = `${file}.restore.tmp`;
+    if (before === null) fs.rmSync(file, { force: true });
+    else { fs.writeFileSync(tmp, before, "utf8"); fs.renameSync(tmp, file); }
+  }
+  fs.unlinkSync(journal);
+}
+
+/** Stage every backup section before replacing any. The journal also covers a process killed mid-commit. */
+export async function replaceDataFiles(files: Record<string, string>): Promise<void> {
+  for (const name of Object.keys(files)) if (!validRestoreName(name)) throw new Error("Invalid backup data file");
+  await drainWrites();
+  const dir = dataDir(), journal = path.join(dir, RESTORE_JOURNAL), staged: string[] = [];
+  const before = Object.keys(files).map(name => ({ name, before: fs.existsSync(path.join(dir, name)) ? fs.readFileSync(path.join(dir, name), "utf8") : null }));
+  try {
+    for (const [name, text] of Object.entries(files)) {
+      const tmp = `${path.join(dir, name)}.restore.tmp`; staged.push(tmp);
+      fs.writeFileSync(tmp, text, "utf8");
+    }
+    const nextJournal = `${journal}.tmp`; staged.push(nextJournal);
+    fs.writeFileSync(nextJournal, JSON.stringify(before), "utf8"); fs.renameSync(nextJournal, journal);
+    for (const name of Object.keys(files)) fs.renameSync(`${path.join(dir, name)}.restore.tmp`, path.join(dir, name));
+    fs.unlinkSync(journal);
+  } catch (error) {
+    recoverRestore(dir);
+    throw error;
+  } finally {
+    for (const tmp of staged) { try { fs.unlinkSync(tmp); } catch { /* already committed */ } }
+  }
 }
 
 /**
@@ -167,6 +207,7 @@ export async function resetAppData(): Promise<void> {
         "recent-searches",
         "listening-signals",
         "listening-history",
+        "replay-state",
         "artist-meta-cache",
         "account",
         "profile",

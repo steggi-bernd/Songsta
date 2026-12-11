@@ -54,3 +54,7 @@ phase*-rect-results.json
 *.keystore
 *.lineage
 .songsta-signing/
+
+# Python (custom_components/songsta and its tests)
+__pycache__/
+*.pyc

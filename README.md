@@ -41,6 +41,7 @@ The device that stores a song, the device you use to control it and the device t
 - **Move playback:** carry on listening on another connected Songsta device or compatible network player.
 - **Play together:** group compatible speakers and receivers, with individual volume controls and timing adjustment.
 - **Play separately:** let the living room play an album while another room plays a different playlist, with its own queue.
+- **Home Assistant:** Songsta players in Home Assistant's rooms for voice and automations, through the sync service, also while your computer is off.
 
 Songsta supports compatible UPnP/DLNA renderers, Chromecast, Google TV and Nest speakers. Local files can be served directly from the computer or phone that holds them over the home network; a dedicated media server is not required for casting. Device support, available formats and network reachability determine which combinations work. Bluetooth audio uses the operating system's audio outputs. Pairing or the optional sync service enables control between Songsta installations.
 
@@ -63,10 +64,10 @@ With the **optional media analysis**, Songsta measures tempo, key and energy. **
 | Audio | MP3, AAC, FLAC up to 24-bit/192 kHz, WAV, Ogg and Opus; additional desktop formats through FFmpeg. Actual playback format information in the player. |
 | Playback | Gapless albums, crossfade, beat-aware Automix, skip silence, playback speed and ReplayGain volume leveling. |
 | Equalizer | Desktop 10-band and parametric EQ, AutoEQ headphone profiles and Equalizer APO import. Android 10-band EQ. |
-| Queue | Drag to reorder, manual queue, predictable shuffle, history and branches from another list. |
+| Queue | Drag to reorder, manual queue, predictable shuffle, *Shuffle everything* for the whole library, history and branches from another list. |
 | Lyrics | Synced lyrics from your files, Jellyfin or optional online providers; search cached lyrics; full-screen Now Playing and visualizer. |
 | Library care | Folder watching, offline downloads, deduplication, album editing and library checks without rewriting your original tags. Swap an MP3 for a FLAC and your playlists follow the better file. |
-| Spotify migration | Recover playlists and Liked Songs from exported data; match against your collection and keep track of missing music. |
+| Spotify migration | Recover playlists and Liked Songs from exported data, several playlists at once or a whole Spotify or Exportify ZIP; match against your collection and keep track of missing music. |
 | Your listening | Personal mixes, listening history and Replay summaries whose stories change with what you actually heard. |
 | Languages | English, German, Spanish, French, Italian, Japanese, Brazilian Portuguese, Russian and Simplified Chinese. |
 | Privacy | No Songsta account, ads or usage analytics. Optional external services can be controlled individually. |
@@ -110,7 +111,11 @@ For a dedicated sync setup, download `songsta-sync.zip` from Releases and follow
 JELLYFIN_NETWORK=<network Jellyfin is on> DATA_PATH=/path/for/its/data docker compose up -d
 ```
 
-You do **not** need this service to play files, use a music server, cast music or pair a phone directly with Songsta at home.
+You do **not** need this service to play files, use a music server, cast music or pair a phone directly with Songsta at home. Home Assistant needs it.
+
+### Home Assistant
+
+Home Assistant 2026.11 or newer adds the Songsta integration under **Settings → Marketplace → Add from link** with `steggi-bernd/Songsta`. From 2026.9, unpack `songsta-home-assistant.zip` from Releases into Home Assistant's configuration folder and restart it once. Then pair it in Songsta under **Settings → Extensions → Home Assistant** with the code shown there and choose the speakers Songsta may play on.
 
 ## Privacy and control
 
@@ -121,6 +126,8 @@ Optional services supply covers, artist information, lyrics, headphone EQ profil
 ## Documentation, feedback and development
 
 - [Full user guide](docs/GUIDE.md) — setup, library, playback, devices, sync and troubleshooting.
+- [Test documentation](docs/TESTDOKUMENTATION.md) · [Executed test catalog](docs/TESTKATALOG.md) — results, regression cases, reproduction commands and remaining checks (German).
+- [Current smart-home review](docs/SMART-HOME-TESTS.md) — built-in HA setup/UI, real Home Assistant tests, generic adapter interfaces and remaining hardware checks (English).
 - [Report an issue or suggest a feature](https://github.com/steggi-bernd/Songsta/issues).
 - [Android development](mobile/README.md) · [Sync service](sync-server/README.md) · [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md).
 

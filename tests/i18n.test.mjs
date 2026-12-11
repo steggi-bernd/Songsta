@@ -99,13 +99,16 @@ test("a translation only uses placeholders its English text has", () => {
   }
 });
 
-test("all nine language packs cover the imported key inventory, without blanks or duplicate keys", () => {
+test("all nine language packs cover the imported key inventory, add only texts German has, without blanks or duplicate keys", () => {
   assert.equal(LANGUAGES.length, 9);
   assert.equal(Object.keys(dictionaries.en).length, 2045);
   const reference = Object.keys(dictionaries.en).sort();
+  const imported = new Set(reference);
   for (const { id } of LANGUAGES) {
     const dictionary = dictionaries[id];
-    assert.deepEqual(Object.keys(dictionary).filter(key => id !== "de" || reference.includes(key)).sort(), reference, id);
+    assert.deepEqual(Object.keys(dictionary).filter(key => imported.has(key)).sort(), reference, id);
+    // Texts newer than the import: German has every one, a translation may have them too, but none German lacks.
+    assert.deepEqual(Object.keys(dictionary).filter(key => !imported.has(key) && !Object.hasOwn(de, key)), [], `${id}: texts German doesn't have`);
     assert.ok(Object.values(dictionary).every(value => typeof value === "string" && value.trim()), id);
     const path = new URL(`../src/locales/${id === "zh-Hans" ? "zh" : id}.ts`, import.meta.url);
     const keys = [...readFileSync(path, "utf8").matchAll(/^\s{2}"((?:[^"\\]|\\.)*)":/gm)].map(match => JSON.parse(`"${match[1]}"`));

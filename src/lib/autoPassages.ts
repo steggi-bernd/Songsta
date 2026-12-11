@@ -1,5 +1,7 @@
 import type { PassageSource } from "../../electron/passage-worker";
 import { useCatalog } from "../stores/catalog";
+import { usePassageProgress } from "../stores/passageProgress";
+import { useSettings } from "../stores/settings";
 
 export const passageChanged = "songsta:passage-index";
 export const passageFinished = "songsta:passage-finished";
@@ -28,22 +30,30 @@ export function watchAutoPassages() {
   if (!api) return;
   let active = true, running = false, pending = false;
   let timer: ReturnType<typeof setTimeout>;
+  const enabled = () => { const s = useSettings.getState(); return !s.soundAnalysisStarted || s.soundAnalysis; };
+  // A scan under way (any library's, started from anywhere): the next look waits for its end (below). Asked
+  // every second and a half while it ran, each library's status read the whole library in the main process.
+  const scanning = () => Object.keys(usePassageProgress.getState().running).length > 0;
   function schedule() {
     pending = true;
     clearTimeout(timer);
-    if (active && !running) timer = setTimeout(drain, 1500);
+    if (active && !running && !scanning()) timer = setTimeout(drain, 1500);
   }
   async function drain() {
-    if (!active || running) return;
+    if (!active || running || !enabled()) return;
     running = true;
     pending = false;
     try {
       const present = new Set(Array.from(useCatalog.getState().byId.keys(), id => id.split(":")[0]));
       for (const source of sources) {
-        if (!active || !present.has(source) || !autoEnabled(source)) continue;
+        if (!active || !enabled() || !present.has(source) || !autoEnabled(source)) continue;
         try {
           const status = await api!.passageStatus(source);
-          if (!active || !autoEnabled(source) || status.indexed >= status.total) continue;
+          // Nothing a pass would do: every song measured, or left alone after it failed (pendingSound counts
+          // neither). A failed song stays unindexed, so `indexed < total` held for good and every change to
+          // the catalogue ran a whole pass again (the ring flashing after the analysis was through, 2026-12-05).
+          const left = status.pendingSound ?? Math.max(0, status.total - status.indexed);
+          if (!active || !enabled() || !autoEnabled(source) || !left) continue;
           if (status.running || status.busyElsewhere) { pending = true; break; }
           await runPassageScan(source);
         } catch { /* A later catalogue refresh or a manual retry can recover. */ }
@@ -54,7 +64,10 @@ export function watchAutoPassages() {
     }
   }
   const unsubscribe = useCatalog.subscribe((s, previous) => { if (s.byId !== previous.byId) schedule(); });
+  const offSettings = useSettings.subscribe((s, before) => { if (s.soundAnalysis !== before.soundAnalysis || s.soundAnalysisStarted !== before.soundAnalysisStarted) schedule(); });
+  // The scan that was under way is over: the look it held back.
+  const offProgress = usePassageProgress.subscribe((s, before) => { if (pending && Object.keys(before.running).length > 0 && Object.keys(s.running).length === 0) schedule(); });
   window.addEventListener(scheduleEvent, schedule);
   schedule();
-  return () => { active = false; clearTimeout(timer); unsubscribe(); window.removeEventListener(scheduleEvent, schedule); };
+  return () => { active = false; clearTimeout(timer); unsubscribe(); offSettings(); offProgress(); window.removeEventListener(scheduleEvent, schedule); };
 }

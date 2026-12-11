@@ -52,6 +52,7 @@ test("actual main reset IPC clears files and stops the real stats timer", async 
         if (name === "./net-gate") return { installNetGate() {}, gatePages() {}, netActivity: () => ({ log: [], services: {}, own: { count: 0, last: 0 }, since: 0 }), privacy: () => ({ ownOnly: false, off: [], recordListening: true }), setPrivacy: () => ({}), trustEntered() {}, ownServersChanged() {} };
         if (name === "./data-location") return { askMove: () => "Choose a whole folder", cancelMove() {}, clearCachesAtStart() {}, dataPlace: () => ({}), forgetLeftover: () => false, networkCaches: () => [] };
         if (name === "./data-place") return { sizeOf: async () => 0 };
+        if (name === "./replay-restore") return sharedModule(name);
         if (name.startsWith("../src/")) return sharedModule(name);
         if (name.startsWith("./")) return {};
         return require(name);

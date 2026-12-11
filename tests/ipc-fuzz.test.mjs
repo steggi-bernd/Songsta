@@ -108,6 +108,7 @@ async function loadIpcHandlers() {
         drainWrites: async () => {}, resetAppData: async () => {}, migrateLegacyData() {},
       };
       if (name === "./album-genres") return { albumGenresKnown: () => ({}), askAlbumGenres: () => 0, stopAlbumGenres() {}, onAlbumGenres() {} };
+      if (name === "./passage-library") return { onPassageProgress() {}, runningPassageScan: () => null };
       if (name === "./net-gate") return { installNetGate() {}, gatePages() {}, netActivity: () => ({ log: [], services: {}, own: { count: 0, last: 0 }, since: 0 }), privacy: () => ({ ownOnly: false, off: [], recordListening: true }), setPrivacy: () => ({}), trustEntered() {}, ownServersChanged() {} };
       if (name === "./data-location") return { askMove: () => "Choose a whole folder", cancelMove() {}, clearCachesAtStart() {}, dataPlace: () => ({}), forgetLeftover: () => false, networkCaches: () => [] };
       if (name === "./data-place") return { sizeOf: async () => 0 };

@@ -52,6 +52,9 @@ const api = {
   playbackEvent: (event: { type: string; track?: unknown; positionSec: number; playedSec: number; deltaMs: number }) =>
     ipcRenderer.send("playback:event", event),
   statsSummary: (period: string) => ipcRenderer.invoke("stats:summary", period),
+  replayRead: (server: string, name: string, owner?: string) => ipcRenderer.invoke("stats:replay-read", server, name, owner) as Promise<import("../src/lib/replayStats").ReplaySnapshot>,
+  replayTake: (server: string, doc: unknown, ownId: string) => ipcRenderer.invoke("stats:replay-take", server, doc, ownId) as Promise<boolean>,
+  replayKeepHere: (server: string) => ipcRenderer.invoke("stats:replay-keep", server) as Promise<void>,
   /** all-time plays + last played per track id */
   statsPlayCounts: () =>
     ipcRenderer.invoke("stats:playcounts") as Promise<Record<string, { plays: number; lastAt: number }>>,
@@ -78,6 +81,8 @@ const api = {
   localTrackUrl: (id: string) => ipcRenderer.invoke("library:trackurl", id),
   /** Why localTrackUrl answered null: "missing" | "ffmpeg-missing" | "transcode-failed". */
   localTrackError: (id: string) => ipcRenderer.invoke("library:trackerror", id) as Promise<string | null>,
+  /** A passage preview may start soon (Song DNA's open card): the passage scan gives way on the server's line for a moment (server-line.ts). */
+  holdServerLine: () => ipcRenderer.send("server-line:hold"),
   /** FFmpeg (needed for AIFF, ALAC, WMA, WavPack, APE, DSD): where it is and which version. */
   ffmpegStatus: (recheck = false) =>
     ipcRenderer.invoke("ffmpeg:status", recheck) as Promise<{ path: string | null; version: string | null }>,
@@ -121,6 +126,14 @@ const api = {
   /** the sound analysis: its progress, its results by song id, the Settings switch, and word when more are measured */
   soundStatus: () => ipcRenderer.invoke("sound:status") as Promise<SoundStatus>,
   passageStatus: (source: PassageSource = "local") => ipcRenderer.invoke("passages:status", source) as Promise<PassageStatus>,
+  /** the passage scan as it goes: its status while it runs, null once it has ended */
+  onPassageProgress: (listener: (source: PassageSource, status: PassageStatus | null) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, source: PassageSource, status: PassageStatus | null): void => listener(source, status);
+    ipcRenderer.on("passages:progress", handler);
+    return () => ipcRenderer.removeListener("passages:progress", handler);
+  },
+  /** the passage scan under way, if any, and how far it got */
+  runningPassageScan: () => ipcRenderer.invoke("passages:running") as Promise<{ source: PassageSource; status: PassageStatus } | null>,
   songDna: (id: string) => ipcRenderer.invoke("passages:dna", id) as Promise<import("./song-dna").DnaResult>,
   acousticGenre: (id: string) => ipcRenderer.invoke("passages:genre", id) as Promise<AcousticGenre | null>,
   scanPassages: (source: PassageSource = "local") => ipcRenderer.invoke("passages:scan", source) as Promise<PassageStatus>,
@@ -233,6 +246,9 @@ const api = {
   homeSyncSetAddress: (address: string) => ipcRenderer.invoke("homeSync:setAddress", address) as Promise<HomeSyncInfo>,
   homeSyncRequest: (method: "GET" | "PUT" | "POST" | "DELETE", path: string, body?: unknown, timeoutMs?: number) =>
     ipcRenderer.invoke("homeSync:request", method, path, body, timeoutMs) as Promise<{ status: number; body: any }>,
+  /** Home Assistant's Songsta integration: a code it links with ({ code, until }), and unlinking */
+  homeSyncHaPair: () => ipcRenderer.invoke("homeSync:haPair") as Promise<{ status: number; body: any }>,
+  homeSyncHaUnlink: () => ipcRenderer.invoke("homeSync:haUnlink") as Promise<{ status: number; body: any }>,
   // Phones at home without a sync service: this computer runs one for them (home-link.ts)
   homeLinkStatus: () => ipcRenderer.invoke("homeLink:status") as Promise<HomeLinkStatus>,
   homeLinkSetEnabled: (on: boolean) => ipcRenderer.invoke("homeLink:setEnabled", on) as Promise<HomeLinkStatus>,
@@ -402,6 +418,9 @@ const api = {
   pickArchive: () => ipcRenderer.invoke("library:pickArchive") as Promise<string | null>,
   importArchive: (zipPath: string, folder: string) =>
     ipcRenderer.invoke("library:importArchive", zipPath, folder) as Promise<ArchiveImport>,
+  /** A Spotify export inside a ZIP: the text of its playlist and Liked Songs files; `music` when it is a store's album instead. */
+  readExportArchive: (zipPath: string) =>
+    ipcRenderer.invoke("library:readExportArchive", zipPath) as Promise<{ files: { name: string; text: string }[]; music: boolean }>,
   /** A dropped file's path on disk ("" when it has none). */
   pathForFile: (file: File): string => {
     try {

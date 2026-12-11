@@ -1618,10 +1618,11 @@ import { withOwnLikes } from "../.test-build/playlistSync.mjs";
 test("a phone's like of its own file reaches the order every device shares, and so does taking it back; the computer's likes stay (Codex, 2026-11-30)", async (t) => {
   const token = "own-likes-" + Math.random().toString(36).slice(2);
   TOKENS[token] = Math.random().toString(16).slice(2).padEnd(32, "1").slice(0, 32);
-  const pcLiked = [song("a"), song("b")];
+  let pcLiked = [song("a"), song("b")];
   const file = { ...song("local:phone-file"), title: "Kitchen Window", localPath: "content://x" };
   let phoneLiked = [song("b"), file];
-  const mine = new Set();
+  let mine = new Set();
+  let proposed = null;
   const host = (id, extra) => ({
     deviceId: id,
     request: (method, url, body) => call(method, url, { token, body }),
@@ -1634,17 +1635,27 @@ test("a phone's like of its own file reaches the order every device shares, and 
   });
   let pcBase = null;
   let pcSees = null;
-  const pc = createSyncEngine(host("pc", { readLikes: () => pcLiked.map(toWireTrack), likesBase: () => pcBase, keepLikesBase: (b) => (pcBase = b), adoptLikes: (tracks) => (pcSees = tracks.map((x) => x.id)) }));
+  const pc = createSyncEngine(host("pc", { readLikes: () => pcLiked.map(toWireTrack), likesBase: () => pcBase, keepLikesBase: (b) => (pcBase = b), adoptLikes: (tracks) => {
+    pcSees = tracks.map((x) => x.id);
+    // The real computer retains the adopted order, including a phone's file.
+    // Leaving readLikes on its initial list invents an immediate removal there.
+    pcLiked = tracks.map(track => ({thumb: "", ...track}));
+  } }));
   let order = null;
   const phone = createSyncEngine(
     host("phone", {
       applyLikes: (tracks) => (order = tracks.map((x) => x.id)),
       ownLikes(theirs) {
         const r = withOwnLikes(theirs, phoneLiked, mine, (id) => id.startsWith("local:"), () => true);
+        proposed = r ? new Set(r.mine) : null;
         if (!r) return null;
-        mine.clear();
-        for (const x of r.mine) mine.add(x);
         return r.order;
+      },
+      // Match the real phone adapter: ownership changes only after the service
+      // accepted this order, including a retry after the computer wrote first.
+      ownLikesWritten() {
+        if (proposed) mine = proposed;
+        proposed = null;
       },
     })
   );
@@ -1662,8 +1673,9 @@ test("a phone's like of its own file reaches the order every device shares, and 
   // Taken back on the phone: out of the order, the computer's likes as they were.
   phoneLiked = [song("b")];
   phone.likesChanged();
-  await until(() => order?.join() === "a,b", "taken back");
+  await until(() => order?.join() === "a,b" && mine.size === 0, "taken back and acknowledged");
   assert.deepEqual([...mine], []);
+  assert.deepEqual((await call("GET", "/v1/docs/likes", { token })).body.doc.tracks.map(t => t.id), ["a", "b"]);
 });
 
 test("a like the phone put in and takes back goes out even when another device writes in between and the phone tries again (Codex, 2026-11-30)", async (t) => {

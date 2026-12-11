@@ -43,9 +43,13 @@ export function intoOrder<T extends Song>(order: T[], current: T | undefined, sk
   return [...order.slice(0, from).filter((t) => !asked.has(t.id)), ...tracks, ...order.slice(from).filter((t) => !asked.has(t.id))];
 }
 
-/** Everything after the song playing goes, out of the list's own order too: shuffle going off brings none of it back. */
-export function clearComing<T extends Song>(s: QueueState<T>): Pick<QueueState<T>, "queue" | "lineEnd" | "branches" | "unshuffled"> {
-  return { queue: s.queue.slice(0, s.index + 1), lineEnd: 0, branches: [], unshuffled: s.unshuffled && orderUpTo(s.unshuffled, s.queue, s.index) };
+/**
+ * Everything after the song playing goes, out of the list's own order too: shuffle going off brings none of it back.
+ * `keepFrom`: what comes by itself from there on stays (lib/queueAhead.ts); nobody asked for it, so nobody clears it.
+ */
+export function clearComing<T extends Song>(s: QueueState<T>, keepFrom = s.queue.length): Pick<QueueState<T>, "queue" | "lineEnd" | "branches" | "unshuffled"> {
+  const kept = s.queue.slice(Math.max(s.index + 1, keepFrom));
+  return { queue: [...s.queue.slice(0, s.index + 1), ...kept], lineEnd: 0, branches: [], unshuffled: s.unshuffled && [...orderUpTo(s.unshuffled, s.queue, s.index), ...kept] };
 }
 
 /**

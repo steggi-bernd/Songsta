@@ -15,7 +15,7 @@ const stubs = {
   "stores/library": `export const useLibrary = { getState: () => ({ muted: new Set(), byId: globalThis.__byId ?? new Map(), loaded: true, data: { tracks: [], counts: {} }, notePlayed() {} }), subscribe() {} };`,
   "stores/playlists": `export const findSong = (wire) => ({ thumb: "", ...wire });`,
   "stores/session": `export const useSession = { getState: () => ({ session: null }) }; export const here = (x) => x;`,
-  "stores/settings": `export const useSettings = { getState: () => ({ autoplay: false, dontRepeat: false, speed: 1, skipEndsRepeatOne: true }) };`,
+  "stores/settings": `export const useSettings = { getState: () => ({ autoplay: false, dontRepeat: false, speed: 1, skipEndsRepeatOne: true }), subscribe() {} };`,
   "stores/popups": `export const toast = () => undefined;`,
   homeLink: `export const songFromComputer = () => null; export const handOutToComputer = async () => undefined; export const toHandOut = () => false; export const handedOutAddress = () => undefined;`,
   storage: `export const readJson = async (name) => globalThis.__files?.[name] ?? null;

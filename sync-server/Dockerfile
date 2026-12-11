@@ -5,7 +5,7 @@ LABEL org.opencontainers.image.source="https://github.com/steggi-bernd/Songsta" 
       org.opencontainers.image.title="songsta-sync" \
       org.opencontainers.image.description="Songsta's sync service: playlists, playback and how the library is organised, the same on all your devices"
 WORKDIR /app
-COPY server.mjs .
+COPY server.mjs ha.mjs ha-replay.mjs playback.mjs integrations.mjs ./
 ENV DATA_DIR=/data PORT=8196 SONGSTA_SYNC_VERSION=$VERSION
 RUN mkdir /data && chown node:node /data
 USER node

@@ -11,7 +11,19 @@ import { useSpotifyImport } from "../stores/spotifyImport";
 import { useUI } from "../stores/ui";
 import type { Track } from "../types";
 import { T } from "./i18n";
-import { applyDecisions, completePlaylist, importOrder, matchEntries, type ImportDecisions, type ImportRow, type SpotifyEntry } from "./spotifyImport";
+import {
+  applyDecisions,
+  completePlaylist,
+  entryKey,
+  importOrder,
+  matchEntries,
+  mergeImportedPlaylist,
+  missingAcross,
+  type FilePlaylist,
+  type ImportDecisions,
+  type ImportRow,
+  type SpotifyEntry,
+} from "./spotifyImport";
 
 /** A hand-picked id may be a copy the catalogue merged into another song: that song, then. */
 function songById(id: string): Track | undefined {
@@ -97,6 +109,88 @@ export function watchRecoveredPlaylists(): () => void {
     stopHydration.forEach(stop => stop());
     if (timer !== null) window.clearTimeout(timer);
   };
+}
+
+/** One of several Spotify playlists brought over at once: into the playlist `into`, or a new one called `name`. */
+export interface BringOver {
+  list: FilePlaylist;
+  into?: string;
+  name: string;
+}
+
+/**
+ * Several Spotify playlists at once, the way one is recovered, without a page
+ * for each: every one gets its songs found so far, in Spotify's order (songs
+ * added in Songsta stay, after them), and remembers its export, so the rest
+ * join by themselves once they're in the library. Songs still to check wait
+ * on its own page. Gives the playlists, in order, and the songs added.
+ */
+export function bringOverPlaylists(picks: BringOver[]): { ids: string[]; added: number } {
+  const imp = useSpotifyImport.getState();
+  const tracks = useCatalog.getState().tracks;
+  const decisions = { verdicts: imp.verdicts, picks: imp.picks };
+  const ids: string[] = [];
+  let added = 0;
+  for (const pick of picks) {
+    const lib = useLibrary.getState();
+    const playlist = (pick.into ? lib.getPlaylist(pick.into) : null) ?? lib.createPlaylist(pick.name);
+    const rows = rowsOf(pick.list.entries, tracks, decisions);
+    const current = useLibrary.getState().getPlaylist(playlist.id)?.tracks ?? [];
+    const held = new Set(current.map((t) => songKey(t.id)));
+    const order = importOrder(rows, held, songKey);
+    useLibrary.getState().setPlaylistTracks(playlist.id, mergeImportedPlaylist(current, order, songKey));
+    added += order.filter((t) => !held.has(songKey(t.id))).length;
+    const before = useSpotifyImport.getState().recovered[playlist.id];
+    useSpotifyImport.getState().rememberRecovered(playlist.id, {
+      name: pick.list.name,
+      fileName: pick.list.fileName,
+      entries: pick.list.entries,
+      added: [...new Set([...(before?.added ?? []), ...rows.filter((r) => r.kind === "match").map((r) => entryKey(r.entry))])],
+    });
+    ids.push(playlist.id);
+  }
+  return { ids, added };
+}
+
+/** A playlist brought over with others: how far it got. */
+export interface BroughtOver {
+  id: string;
+  name: string;
+  thumb?: string;
+  /** songs in the playlist now */
+  songs: number;
+  /** songs of its export still to check, and missing from the library */
+  check: number;
+  missing: number;
+}
+
+/** The playlists brought over together that still exist, and the songs all of them still miss, each once. */
+export function useBroughtOver(ids: string[]): { lists: BroughtOver[]; missing: { entry: SpotifyEntry; lists: string[] }[] } {
+  const recovered = useSpotifyImport((s) => s.recovered);
+  const verdicts = useSpotifyImport((s) => s.verdicts);
+  const picks = useSpotifyImport((s) => s.picks);
+  const tracks = useCatalog((s) => s.tracks);
+  const playlists = useLibrary((s) => s.playlists);
+  return useMemo(() => {
+    const lists: BroughtOver[] = [];
+    const withRows: { name: string; rows: ImportRow[] }[] = [];
+    for (const id of ids) {
+      const playlist = playlists.find((p) => p.id === id);
+      const memory = recovered[id];
+      if (!playlist || !memory) continue;
+      const rows = rowsOf(memory.entries, tracks, { verdicts, picks });
+      withRows.push({ name: playlist.name, rows });
+      lists.push({
+        id,
+        name: playlist.name,
+        thumb: playlist.cover ?? playlist.tracks.find((t) => t.thumb)?.thumb,
+        songs: playlist.tracks.length,
+        check: rows.filter((r) => r.kind === "check").length,
+        missing: rows.filter((r) => r.kind === "missing").length,
+      });
+    }
+    return { lists, missing: missingAcross(withRows) };
+  }, [ids, recovered, verdicts, picks, tracks, playlists]);
 }
 
 /** How many songs of a recovered playlist's export aren't in it yet because the library lacks them; 0 for any other playlist. */

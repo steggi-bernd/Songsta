@@ -11,6 +11,7 @@ import { create } from "zustand";
 import { findAgain, homeAuthorization, homeDeviceId, homeLink, loadHomeLink } from "./homeLink";
 import { authHeader } from "./jellyfin";
 import { libraryDocHosts, watchLibraryDocs } from "./libraryDocs";
+import { onReplayChanged, useReplay } from "./stores/replay";
 import { createSyncEngine, defaultSyncAddress, problemKey, serviceProblem, sharesListens, toPlaylistDoc, T, withOwnLikes, type ListenHost, type SyncEngine, type SyncServiceInfo, type SyncServiceProblem, type SyncStatus, type Track, type WireTrack } from "./shared";
 import { useSettings } from "./stores/settings";
 import { toast } from "./stores/popups";
@@ -50,7 +51,7 @@ let serviceNoted = "";
 let linkedServers: string[] = [];
 const LINKED_KEPT = 20;
 
-const saveSettings = (): void => writeJson(FILE, { customAddress: useSync.getState().customAddress, serviceNoted, linked: linkedServers });
+const saveSettings = (): void => { writeJson(FILE, { customAddress: useSync.getState().customAddress, serviceNoted, linked: linkedServers }); };
 
 /**
  * Which server this is, whatever address it's reached at: another one is looked for afresh. At a computer,
@@ -87,6 +88,7 @@ function syncLine(): { base: string; headers: Record<string, string>; deviceId: 
   if (!session || !base) return null;
   return { base, headers: { Authorization: authHeader(session.deviceId, session.token) }, deviceId: session.deviceId };
 }
+export const syncRecordingDeviceId = (): string | undefined => syncLine()?.deviceId;
 
 /**
  * The linked computer doesn't answer at its address: it may have another one from the router, so the
@@ -296,9 +298,12 @@ export async function startSync(): Promise<void> {
   await useListens.getState().load();
   // Plays read from another sync service don't carry on in this one.
   useListens.getState().useServer(serverKey() ?? "");
+  useReplay.getState().useServer(serverKey() ?? "");
   const libraryHosts = libraryDocHosts();
   const listenHost: ListenHost = {
     device: () => ({ name: phonePresence().name, kind: "phone" }),
+    replay: async () => { await useReplay.getState().load(); return useReplay.getState().snapshot(phonePresence().name, line.deviceId); },
+    takeReplay: (doc, ownId) => useReplay.getState().take(doc, ownId),
     pending: async (max) => useListens.getState().pending(max),
     sent: (last) => useListens.getState().markSent(last),
     readUpTo: () => useListens.getState().readUpTo,
@@ -389,7 +394,9 @@ export async function startSync(): Promise<void> {
     if (!applying && (s.playlists !== prev.playlists || s.folders !== prev.folders)) created.playlistsChanged();
   });
   offLibraryDocs = watchLibraryDocs((name) => created.libraryChanged(name));
-  offListens = onListenNoted(() => created.listensChanged());
+  const offPlays = onListenNoted(() => created.listensChanged());
+  const offMeasured = onReplayChanged(() => created.listensChanged());
+  offListens = () => { offPlays(); offMeasured(); };
   onPlaybackActivity((routine) => {
     // In the background timers don't run: what the others should know goes out at once.
     if (!routine && AppState.currentState !== "active") void created.flushPlayback();

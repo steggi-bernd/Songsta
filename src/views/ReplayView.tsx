@@ -37,6 +37,8 @@ import { replayHeadline } from "../lib/replayVariants";
 import { albumRunOf, decadeName, replayChange, replayFacts, replayHas, replayLine, replayLineOf, replayLinesSpoken, type ReplayCategory } from "../lib/replayLines";
 import { periodId } from "../lib/replayStories";
 import { countText, unitCount } from "../lib/counts";
+import { replayArtworkIndex } from "../lib/replayArtwork";
+import { onPlayEvent } from "../lib/playEvents";
 
 interface Entry {
   id: string;
@@ -49,6 +51,7 @@ interface Entry {
 
 interface Summary {
   totalMs: number;
+  estimatedMs?: number;
   plays: number;
   tracks: Entry[];
   topPlayed?: Entry[];
@@ -126,10 +129,6 @@ function fmtDate(iso: string): string {
 }
 
 const fmtClock = (h: number): string => `${String(h).padStart(2, "0")}:00`;
-
-/** Join key for an album row — the same shape the stats buckets use. */
-const albumKey = (al: { name: string; artist?: string }): string =>
-  `${al.name.toLowerCase()}|${(al.artist || "unknown artist").toLowerCase()}`;
 
 /** The width an element has now, kept up to date. */
 function useWidth<E extends HTMLElement>(): [RefObject<E>, number] {
@@ -354,8 +353,13 @@ export function ReplayView() {
   useEffect(() => {
     void readListensNow();
     const again = (): void => setNonce((n) => n + 1);
+    let updatedAt = 0;
+    const offPlayback = onPlayEvent((event) => {
+      if (event.deltaMs <= 0 || Date.now() - updatedAt < 15_000) return;
+      updatedAt = Date.now(); again();
+    });
     window.addEventListener(LISTENS_UPDATED, again);
-    return () => window.removeEventListener(LISTENS_UPDATED, again);
+    return () => { offPlayback(); window.removeEventListener(LISTENS_UPDATED, again); };
   }, []);
 
   // The listening calendar shows whole years, whatever the period: every day counted.
@@ -411,52 +415,12 @@ export function ReplayView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data]);
 
-  // Album covers for buckets recorded before Replay stored artwork: the library knows them. A local
-  // file's cover (localart://) is used only once it is confirmed present.
-  const albumCandidates = useMemo(() => {
-    const web = new Map<string, string>();
-    const local = new Map<string, string>();
-    for (const a of libAlbums) if (a.thumb) web.set(albumKey({ name: a.title, artist: a.artist }), a.thumb);
-    for (const t of [...history, ...liked, ...playlists.flatMap((p) => p.tracks)]) {
-      if (!t.album || !t.thumb) continue;
-      const key = albumKey({ name: t.album, artist: t.artist });
-      if (/^(https?:\/\/|data:image\/|blob:)/i.test(t.thumb)) {
-        if (!web.has(key)) web.set(key, t.thumb);
-      } else if (t.thumb.startsWith("localart:") && !local.has(key)) {
-        local.set(key, t.thumb);
-      }
-    }
-    return { web, local };
-  }, [history, liked, playlists, libAlbums]);
-
-  const [presentCovers, setPresentCovers] = useState<Record<string, string>>({});
-  useEffect(() => {
-    if (!data) return;
-    let alive = true;
-    void Promise.all(
-      data.albums.slice(0, 8).map(async (al) => {
-        const key = albumKey(al);
-        if (al.thumb || albumCandidates.web.has(key) || presentCovers[key]) return;
-        const candidate = albumCandidates.local.get(key);
-        if (!candidate) return;
-        try {
-          const art = await window.bytune?.localArtBytes(candidate);
-          if (alive && art?.data) setPresentCovers((prev) => ({ ...prev, [key]: candidate }));
-        } catch {
-          /* the extracted cover is gone — keep the placeholder */
-        }
-      })
-    );
-    return () => {
-      alive = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, albumCandidates]);
-
-  const albumThumb = (al: Summary["albums"][number]): string => {
-    const key = albumKey(al);
-    return al.thumb || albumCandidates.web.get(key) || presentCovers[key] || "";
-  };
+  const artwork = useMemo(() => replayArtworkIndex([
+    ...libAlbums.flatMap((a) => a.tracks.map((t) => ({ ...t, albumArtist: a.artist, thumb: a.thumb || t.thumb }))),
+    ...byId.values(), ...history, ...liked, ...playlists.flatMap((p) => p.tracks),
+  ]), [libAlbums, byId, history, liked, playlists]);
+  const albumThumb = (al: Summary["albums"][number]): string => artwork.album(al)[0] || "";
+  const albumFallbacks = (al: Summary["albums"][number]): string[] => artwork.album(al);
 
   // What the library can tell about the period's songs: genres, formats, sources.
   const facts = useMemo(() => {
@@ -548,7 +512,7 @@ export function ReplayView() {
   const five = (data?.topPlayed ?? [...(data?.tracks ?? [])].sort((a, b) => b.plays - a.plays || b.ms - a.ms)).slice(0, 5);
   const topSongs = (data?.topPlayed ?? data?.tracks ?? []).slice(0, 20);
   const asTrack = (e: Entry): Track => byId.get(e.id) ?? { id: e.id, title: e.title, artist: e.artist, thumb: e.thumb, duration: 0 };
-  const coverOf = (e: Entry): string => e.thumb || byId.get(e.id)?.thumb || "";
+  const coverOf = (e: Entry): string => artwork.song(e)[0] || "";
   const pulse = pulseOf(data?.days ?? [], period === "year" || period === "all");
   const maxPulse = Math.max(1, ...pulse.map((p) => p.ms));
   const pulseCovers = flowCovers.length ? flowCovers : topSongs.map((e) => coverOf(e)).filter(Boolean);
@@ -750,6 +714,7 @@ export function ReplayView() {
           <span className="text-accent" style={{ fontStyle: replayLineHeight() > 1 ? "normal" : "italic" }}>{openingText}</span>
         </h1>
         {hasData && <Sub text={intro?.body} />}
+        {!!data?.estimatedMs && <p className="text-[13px] text-ink-dim mt-3">{T("Some plays include estimated time from song lengths.")}</p>}
         {loading && <div className="skeleton rounded-2xl mt-8" style={{ height: Math.round(Math.min(260, h * 0.4)) }} />}
         {!loading && !hasData && (
           <div className="mt-8">
@@ -764,9 +729,10 @@ export function ReplayView() {
                   const off = i - (flowCovers.length - 1) / 2;
                   const size = Math.round(flowBase * (1 - Math.abs(off) * 0.19));
                   return (
-                    <img
+                    <Artwork
                       key={`${src}-${i}`}
                       src={src}
+                      fallbacks={data.albums.flatMap((a) => albumThumb(a) === src ? albumFallbacks(a) : [])}
                       alt=""
                       className="shrink-0 object-cover rounded-xl relative shadow-[0_50px_100px_-24px_rgba(0,0,0,0.95)]"
                       style={{ width: size, height: size, marginLeft: i === 0 ? 0 : -Math.round(flowBase * 0.1), transform: `rotateY(${Math.round(-off * 19)}deg)`, zIndex: 10 - Math.round(Math.abs(off)), filter: `brightness(${1 - Math.abs(off) * 0.16})` }}
@@ -792,7 +758,7 @@ export function ReplayView() {
             <Slide height={H} pad={padY} back={blurred(false)}>
               <div className={`flex ${roomy ? "items-center gap-10" : "flex-col gap-6"}`}>
                 <div className="shrink-0 rounded-2xl overflow-hidden shadow-[0_60px_140px_-30px_rgba(0,0,0,0.95)]" style={{ width: albumSide, height: albumSide, marginLeft: roomy ? -60 : 0, rotate: "-8deg" }}>
-                  <Artwork src={topAlbumThumb} className="w-full h-full" rounded="rounded-none" iconClassName="w-14 h-14" alt="" />
+                  <Artwork src={topAlbumThumb} fallbacks={topAlbum ? albumFallbacks(topAlbum) : []} className="w-full h-full" rounded="rounded-none" iconClassName="w-14 h-14" alt="" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="font-black leading-[0.8] text-transparent" style={{ fontSize: numberOneSize, WebkitTextStroke: "3px rgba(255,255,255,0.4)" }}>
@@ -855,7 +821,7 @@ export function ReplayView() {
                       className="group relative shrink-0 snap-start rounded-2xl overflow-hidden bg-[#17171b] text-left shadow-[0_30px_70px_-24px_rgba(0,0,0,0.95),inset_0_0_0_1px_rgba(255,255,255,0.08)] transition-transform duration-200 hover:-translate-y-2"
                       style={{ width: fiveW, rotate: `${[-3, 2, -1.5, 2.5, -2][i]}deg` }}
                     >
-                      <Artwork src={coverOf(t)} className="w-full aspect-square" rounded="rounded-none" iconClassName="w-10 h-10" alt="" />
+                      <Artwork src={coverOf(t)} fallbacks={artwork.song(t)} className="w-full aspect-square" rounded="rounded-none" iconClassName="w-10 h-10" alt="" />
                       <span className="absolute left-3 top-1 font-black tracking-[-0.06em] leading-none text-white drop-shadow-[0_6px_30px_rgba(0,0,0,0.8)]" style={{ fontSize: rankSize }}>
                         {i + 1}
                       </span>
@@ -888,7 +854,7 @@ export function ReplayView() {
                   className="shrink-0 rounded-2xl overflow-hidden shadow-[0_40px_100px_-30px_rgba(0,0,0,0.95)] transition-transform duration-200 hover:-translate-y-1"
                   style={{ width: storySide, height: storySide, rotate: "-3deg" }}
                 >
-                  <Artwork src={coverOf(comebacks[0])} className="w-full h-full" rounded="rounded-none" iconClassName="w-12 h-12" alt="" />
+                  <Artwork src={coverOf(comebacks[0])} fallbacks={artwork.song(comebacks[0])} className="w-full h-full" rounded="rounded-none" iconClassName="w-12 h-12" alt="" />
                 </button>
                 <div className="min-w-0 flex-1">
                   <div className="font-display font-black tracking-[-0.04em] leading-[0.95] text-white break-words" style={{ fontSize: storyTitleSize }}>
@@ -923,7 +889,7 @@ export function ReplayView() {
                         title={`${c.title} · ${T("{days} days apart", { days: c.days })}`}
                         className="w-11 h-11 shrink-0 rounded-lg overflow-hidden transition-transform hover:scale-105"
                       >
-                        <Artwork src={coverOf(c)} className="w-full h-full" rounded="rounded-none" iconClassName="w-4 h-4" alt="" />
+                        <Artwork src={coverOf(c)} fallbacks={artwork.song(c)} className="w-full h-full" rounded="rounded-none" iconClassName="w-4 h-4" alt="" />
                       </button>
                     ))}
                   </div>
@@ -1119,7 +1085,7 @@ export function ReplayView() {
               <div className="grid gap-3 mt-8" style={{ gridTemplateColumns: `repeat(${freshCols}, minmax(0, 1fr))` }}>
                 {freshShown.map((t, i, list) => (
                   <button key={t.id} onClick={() => playSongs(list, i)} className="flex items-center gap-3 p-2 pr-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] transition-colors text-left min-w-0">
-                    <Artwork src={coverOf(t)} className="w-14 h-14 shrink-0" rounded="rounded-lg" iconClassName="w-5 h-5" alt="" />
+                    <Artwork src={coverOf(t)} fallbacks={artwork.song(t)} className="w-14 h-14 shrink-0" rounded="rounded-lg" iconClassName="w-5 h-5" alt="" />
                     <span className="min-w-0">
                       <span className="block text-[14px] font-bold text-white truncate">{t.title}</span>
                       <span className="block text-[12.5px] text-zinc-400 truncate">{t.artist}</span>
@@ -1219,7 +1185,7 @@ export function ReplayView() {
               </div>
               <div className="flex shrink-0 rounded-2xl overflow-hidden shadow-[0_50px_120px_-30px_rgba(0,0,0,0.95)] w-full" style={{ maxWidth: ticketW, height: ticketH, rotate: "3deg" }}>
                 <div className="h-full shrink-0" style={{ width: `${ticketArt * 100}%` }}>
-                  <Artwork src={topAlbumThumb} className="w-full h-full" rounded="rounded-none" iconClassName="w-10 h-10" alt="" />
+                  <Artwork src={topAlbumThumb} fallbacks={topAlbum ? albumFallbacks(topAlbum) : []} className="w-full h-full" rounded="rounded-none" iconClassName="w-10 h-10" alt="" />
                 </div>
                 <div className="flex-1 min-w-0 h-full bg-[#f4f1ea] text-[#0b0b0d] px-6 py-5 flex flex-col border-l-[3px] border-dashed border-[#0b0b0d]">
                   <div className="text-[11px] font-black tracking-[0.24em] leading-[1.5]">{T("ADMIT ONE · SONGSTA REPLAY")}</div>
@@ -1272,7 +1238,7 @@ function ListeningHistory() {
           <Btn variant="glass" size="sm" icon={FileDown} onClick={() => void exportListeningHistory()}>{T("Export…")}</Btn>
         </div>
       </div>
-      <HistoryList listens={listens} more={more} onMore={loadMore} />
+      <HistoryList listens={listens} more={more} onMore={loadMore} covers />
     </section>
   );
 }

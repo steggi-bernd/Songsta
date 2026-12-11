@@ -36,6 +36,7 @@ export const useExplore = create<ExploreState>((set) => ({
 }));
 
 void readJson<Partial<Saved>>(FILE).then((saved) => {
-  if (saved) useExplore.setState({ ...saved, groups: readExploreGroups(saved.groups) });
+  // Orders saved before a tab was there (the computer's Playlists, 2026-12-05) take that tab's default.
+  if (saved) useExplore.setState({ ...saved, sorts: { ...DEFAULT_EXPLORE_SORTS, ...(saved.sorts ?? {}) }, groups: readExploreGroups(saved.groups) });
 });
 useExplore.subscribe(({ tab, layout, sorts, groups }) => writeJson(FILE, { tab, layout, sorts, groups }));

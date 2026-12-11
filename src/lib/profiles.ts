@@ -13,26 +13,63 @@ import { T } from "./i18n";
 import { recordDeletionChanges, type DeletionChange } from "./deletion-sync";
 import type { PlaylistDoc, WirePlaylist, WireTrack } from "./playlistSync";
 
-/** A profile's colours: the accent's own, light enough for black text on them. */
-export const PROFILE_COLORS = ["#a78bfa", "#2dd4bf", "#fbbf24", "#fb7185", "#60a5fa", "#4ade80", "#f472b6"] as const;
+/**
+ * A profile's colours, light enough for black text on them, and calmer than the first ones (the user,
+ * 2026-12-04: the pink stood out): the same families plus a slate. A new profile starts in lavender.
+ */
+export const PROFILE_COLORS = ["#9d8fd6", "#7fb8ae", "#cfae72", "#cf8f8f", "#86a3d1", "#93b884", "#b597cf", "#8e939c"] as const;
+export const DEFAULT_PROFILE_COLOR: string = PROFILE_COLORS[0];
+/** The louder colours of 2.0.0, each to its calmer twin: a profile that had one looks calm too. */
+const LOUDER: Readonly<Record<string, string>> = {
+  "#a78bfa": "#9d8fd6",
+  "#2dd4bf": "#7fb8ae",
+  "#fbbf24": "#cfae72",
+  "#fb7185": "#cf8f8f",
+  "#60a5fa": "#86a3d1",
+  "#4ade80": "#93b884",
+  "#f472b6": "#b597cf",
+};
+export const calmer = (color: string): string => LOUDER[color.toLowerCase()] ?? color.toLowerCase();
 
 export interface ProfileDoc {
   name: string;
   /** one of PROFILE_COLORS, or another "#rrggbb" */
   color: string;
+  /** a round picture of its own (the user's pick A, 2026-12-04): a small JPEG that travels with the profile */
+  picture?: string;
   updatedAt?: number;
 }
 
 export const MAX_PROFILE_NAME = 40;
+/** A picture is 256 px square as a JPEG: well under this. */
+export const MAX_PICTURE_CHARS = 90_000;
+export const PICTURE_SIZE = 256;
+const safePicture = (picture: unknown): string | undefined =>
+  typeof picture === "string" && picture.length <= MAX_PICTURE_CHARS && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(picture) ? picture : undefined;
 
 /** A profile as it's kept, or null for anything that isn't one. */
 export function readProfileDoc(raw: unknown): ProfileDoc | null {
-  const r = raw as { name?: unknown; color?: unknown; updatedAt?: unknown } | null;
+  const r = raw as { name?: unknown; color?: unknown; picture?: unknown; updatedAt?: unknown } | null;
   if (!r || typeof r !== "object") return null;
   const name = typeof r.name === "string" ? r.name.trim().slice(0, MAX_PROFILE_NAME) : "";
   if (!name) return null;
-  const color = typeof r.color === "string" && /^#[0-9a-f]{6}$/i.test(r.color) ? r.color.toLowerCase() : colorFor(name);
-  return { name, color, ...(typeof r.updatedAt === "number" ? { updatedAt: r.updatedAt } : {}) };
+  const color = typeof r.color === "string" && /^#[0-9a-f]{6}$/i.test(r.color) ? calmer(r.color) : colorFor(name);
+  const picture = safePicture(r.picture);
+  return { name, color, ...(picture ? { picture } : {}), ...(typeof r.updatedAt === "number" ? { updatedAt: r.updatedAt } : {}) };
+}
+
+/**
+ * Where a square cut of a picture lies in its own pixels, for a round profile picture: the picture shown
+ * covering a `box`-wide square at `zoom` (1 = just covering it), moved by `dx`,`dy` box pixels from the
+ * middle. The move is held inside the picture; the cut and the held move come back.
+ */
+export function cropSquare(w: number, h: number, box: number, zoom: number, dx: number, dy: number): { left: number; top: number; side: number; dx: number; dy: number } {
+  const scale = (box / Math.max(1, Math.min(w, h))) * Math.max(1, zoom);
+  const roomX = Math.max(0, (w * scale - box) / 2);
+  const roomY = Math.max(0, (h * scale - box) / 2);
+  const x = Math.max(-roomX, Math.min(roomX, dx));
+  const y = Math.max(-roomY, Math.min(roomY, dy));
+  return { left: (roomX - x) / scale, top: (roomY - y) / scale, side: box / scale, dx: x, dy: y };
 }
 
 /** The first letter of a name, as the round picture shows it ("Mara" → "M", "émile" → "É"). */
@@ -70,7 +107,8 @@ export interface HomeDevice {
   id: string;
   updatedAt: number;
   name: string;
-  kind?: "phone" | "computer";
+  /** "room": a Home Assistant speaker of theirs (sync-server/ha.mjs) */
+  kind?: "phone" | "computer" | "room";
   playing: boolean;
   track: { id: string; title: string; artist: string } | null;
 }
@@ -118,13 +156,15 @@ export function readHome(raw: unknown): HomeView | null {
           id: typeof d?.id === "string" ? d.id : "",
           updatedAt: typeof d?.updatedAt === "number" ? d.updatedAt : 0,
           name: typeof d?.name === "string" ? d.name : "",
-          kind: d?.kind === "phone" ? "phone" : d?.kind === "computer" ? "computer" : undefined,
+          kind: d?.kind === "phone" ? "phone" : d?.kind === "computer" ? "computer" : d?.kind === "room" ? "room" : undefined,
           playing: d?.playing === true,
           track: t && typeof t.title === "string" ? { id: typeof t.id === "string" ? t.id : "", title: t.title, artist: typeof t.artist === "string" ? t.artist : "" } : null,
         };
       })
       .filter((d) => !!d.id);
-    const fallback = devices[0]?.name ? nameFromDevice(devices[0].name) : T("Somebody");
+    // A room is named after the room, not after a person.
+    const own = devices.find((d) => d.kind !== "room");
+    const fallback = own?.name ? nameFromDevice(own.name) : T("Somebody");
     profiles.push({
       id: p.id,
       self: p.self === true,
@@ -156,7 +196,7 @@ export function withoutShut<T extends { playlists: unknown[]; likes: unknown[]; 
   const out: Record<string, T> = { ...others };
   for (const p of home.profiles) {
     const kept = out[p.id];
-    if (p.self || !p.locked || !kept || (!kept.at && !kept.playlists.length && !kept.likes.length)) continue;
+    if (p.self || !p.locked || !kept || (!kept.at && !kept.playlists.length && !kept.likes.length && !kept.played?.recent.length && !kept.played?.top.length)) continue;
     out[p.id] = { ...kept, playlists: [], likes: [], played: { recent: [], top: [] }, at: 0 } as T;
   }
   return out;

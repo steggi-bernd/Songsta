@@ -85,7 +85,26 @@ function StrandLayer({
   const count = Math.max(1, Math.floor(width / STEP));
   const bars = wave ? waveBars(wave, seconds, count) : null;
   const colorAt = (t: number): string | null => spans.find((s) => t >= s.from && t < s.from + s.length)?.color ?? null;
-  const up = raised && !!bars;
+  // The bars come in at rest and rise a frame later. The wave is read the first time a strand is pointed at;
+  // drawn straight up when it arrived, they had nothing to rise from, and the first hover jumped (the user,
+  // 2026-12-11). From the second hover on they were already there, at rest.
+  const has = !!bars;
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    if (!has) {
+      setSettled(false);
+      return undefined;
+    }
+    let inner = 0;
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => setSettled(true));
+    });
+    return () => {
+      cancelAnimationFrame(outer);
+      cancelAnimationFrame(inner);
+    };
+  }, [has]);
+  const up = raised && has && settled;
   return (
     <g>
       <g style={{ opacity: up ? 0 : 1, transition: "opacity 220ms ease" }}>

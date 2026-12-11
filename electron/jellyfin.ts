@@ -26,6 +26,7 @@ import { jellyfinStreamPlan } from "./jellyfin-stream";
 import { isLanUrl } from "./upnp-control";
 import { openSecret, sealSecret } from "./secrets";
 import { jellyfinItemToTrack, type JellyfinTrack } from "../src/lib/jellyfinItem";
+import { noteListening } from "./server-line";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -397,6 +398,50 @@ export function syncLogin(): { server: string; serverId: string | null; authoriz
   return { server: cfg.server, serverId: cfg.serverId ?? null, authorization: authHeader(token, cfg.deviceId), userId: syncUser(cfg), deviceId: cfg.deviceId };
 }
 
+/** The name Songsta's Home Assistant key has in Jellyfin's Dashboard → API Keys. */
+const HOME_ASSISTANT_KEY_APP = "Songsta Home Assistant";
+
+/**
+ * A Jellyfin API key for Songsta's Home Assistant link (sync-server/ha.mjs): the service streams the songs a room
+ * plays with it. Made once and found again; it goes from here only to the sync service, never to the page.
+ * Only an administrator may make one.
+ */
+export async function homeAssistantKey(): Promise<string> {
+  const cfg = readConfig();
+  const token = openSecret(cfg?.token);
+  if (!cfg || !token) throw new Error("Sign in to Jellyfin first");
+  const listed = async (): Promise<string | null> => {
+    const keys = await request(cfg.server, "/Auth/Keys", { token, device: cfg.deviceId });
+    const mine = (Array.isArray(keys?.Items) ? keys.Items : [])
+      .filter((k: any) => k?.AppName === HOME_ASSISTANT_KEY_APP && typeof k.AccessToken === "string" && /^[A-Za-z0-9]{16,128}$/.test(k.AccessToken))
+      .sort((a: any, b: any) => (Date.parse(b.DateCreated) || 0) - (Date.parse(a.DateCreated) || 0));
+    return mine[0]?.AccessToken ?? null;
+  };
+  try {
+    const known = await listed();
+    if (known) return known;
+    await request(cfg.server, `/Auth/Keys?app=${encodeURIComponent(HOME_ASSISTANT_KEY_APP)}`, { method: "POST", token, device: cfg.deviceId });
+    const made = await listed();
+    if (!made) throw new Error("Jellyfin made no key");
+    return made;
+  } catch (err) {
+    if (err instanceof Error && /HTTP 403/.test(err.message)) throw new Error("Only a Jellyfin administrator can link Home Assistant");
+    throw err;
+  }
+}
+
+/** Unlinked: the key goes from Jellyfin too, so nothing of the link is left. */
+export async function dropHomeAssistantKey(): Promise<void> {
+  const cfg = readConfig();
+  const token = openSecret(cfg?.token);
+  if (!cfg || !token) return;
+  const keys = await request(cfg.server, "/Auth/Keys", { token, device: cfg.deviceId }).catch(() => null);
+  for (const k of Array.isArray(keys?.Items) ? keys.Items : []) {
+    if (k?.AppName !== HOME_ASSISTANT_KEY_APP || typeof k.AccessToken !== "string" || !/^[A-Za-z0-9]{16,128}$/.test(k.AccessToken)) continue;
+    await request(cfg.server, `/Auth/Keys/${k.AccessToken}`, { method: "DELETE", token, device: cfg.deviceId }).catch(() => undefined);
+  }
+}
+
 export interface JellyfinUser {
   id: string;
   name: string;
@@ -522,6 +567,7 @@ export async function fetchStream(itemId: string, range: string | undefined, sco
   if (range) headers.Range = range;
   if (scope && scope !== analysisScope()) return new Response(null, { status: 409 });
   const url = scope ? `/Audio/${itemId}/stream?static=true` : streamPath(itemId, cfg.deviceId);
+  if (!scope) noteListening(); // the passage scan gives way for a moment (server-line.ts)
   return fetch(`${cfg.server}${url}`, { headers, signal });
 }
 

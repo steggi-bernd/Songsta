@@ -14,7 +14,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { storage } from "../lib/persist";
-import { parsePlaylistExport, parseSpotifyExport, type SpotifyEntry, type SpotifyPlaylist } from "../lib/spotifyImport";
+import { parseSpotifyExport, readExportFiles, type ExportFile, type FilePlaylist, type SpotifyEntry } from "../lib/spotifyImport";
 import { T } from "../lib/i18n";
 
 /** Far more than any Liked Songs export — guards the renderer against a wrong pick. */
@@ -55,14 +55,27 @@ interface SpotifyImportState {
   playlist: PlaylistImport | null;
   /** the playlists recovered so far, by their ByTune id */
   recovered: Record<string, RecoveredPlaylist>;
-  /** a data download holds every playlist: the ones to pick from (not kept) */
-  playlistChoices: { fileName: string; lists: SpotifyPlaylist[]; into?: string } | null;
+  /**
+   * Playlists to pick from (not kept): a data download's, or those of several
+   * files picked or dropped together — with a Liked Songs export that came
+   * along, and the files that held no playlist songs.
+   */
+  playlistChoices: { lists: FilePlaylist[]; into?: string; liked?: ExportFile; skipped?: string[] } | null;
   playlistError: string | null;
+  /** the playlists the last bringing-over of several made, shown together until "Done" */
+  batch: string[];
   load(file: File): Promise<void>;
+  /** a Liked Songs export's text */
+  loadText(text: string, fileName: string): void;
   /** a playlist export, to go into `into` (a ByTune playlist) or a new one */
   loadPlaylist(file: File, into?: string): Promise<void>;
+  /** playlist exports picked or dropped together: one playlist opens, several are offered to pick from */
+  loadPlaylistFiles(files: ExportFile[], into?: string): void;
   /** of a data download's playlists, recover this one */
   choosePlaylist(index: number): void;
+  /** the Liked Songs export that came along with the playlists goes to the Liked import */
+  takeLiked(): void;
+  setBatch(ids: string[]): void;
   /** the ByTune playlist the import made */
   notePlaylist(playlistId: string): void;
   /** forget the playlist file */
@@ -97,15 +110,20 @@ export const useSpotifyImport = create<SpotifyImportState>()(
       recovered: {},
       playlistChoices: null,
       playlistError: null,
+      batch: [],
 
       async load(file) {
         if (file.size > MAX_FILE_BYTES) {
           set({ error: T("That file is far too large for a Liked Songs export.") });
           return;
         }
+        get().loadText(await file.text(), file.name);
+      },
+
+      loadText(text, fileName) {
         try {
-          const { entries, dated } = parseSpotifyExport(await file.text(), file.name);
-          set({ fileName: file.name, entries, dated, error: null });
+          const { entries, dated } = parseSpotifyExport(text, fileName);
+          set({ fileName, entries, dated, error: null });
         } catch (err) {
           set({ error: err instanceof Error ? err.message : T("Couldn't read that file.") });
         }
@@ -116,23 +134,45 @@ export const useSpotifyImport = create<SpotifyImportState>()(
           set({ playlistError: T("That file is far too large for a playlist export.") });
           return;
         }
-        try {
-          const lists = parsePlaylistExport(await file.text(), file.name);
-          if (lists.length === 1) {
-            set({ playlist: { fileName: file.name, ...lists[0], playlistId: into }, playlistChoices: null, playlistError: null });
-          } else {
-            set({ playlistChoices: { fileName: file.name, lists, into }, playlistError: null });
-          }
-        } catch (err) {
-          set({ playlistError: err instanceof Error ? err.message : T("Couldn't read that file.") });
+        get().loadPlaylistFiles([{ name: file.name, text: await file.text() }], into);
+      },
+
+      loadPlaylistFiles(files, into) {
+        const { playlists, liked, errors } = readExportFiles(files);
+        if (!playlists.length) {
+          set({
+            playlistError: liked
+              ? T("That's a Liked Songs export: bring it over under Import from Spotify.")
+              : errors.length === 1
+                ? errors[0].message
+                : T("No playlist with songs in these files."),
+          });
+          return;
         }
+        if (playlists.length === 1 && !liked && !errors.length) {
+          set({ playlist: { ...playlists[0], playlistId: into }, playlistChoices: null, playlistError: null });
+          return;
+        }
+        // The list to pick from takes the page; a playlist recovered before stays remembered (recovered).
+        set({ playlist: null, playlistChoices: { lists: playlists, into, liked: liked ?? undefined, skipped: errors.map((e) => e.name) }, playlistError: null });
       },
 
       choosePlaylist(index) {
         const choices = get().playlistChoices;
         const list = choices?.lists[index];
         if (!choices || !list) return;
-        set({ playlist: { fileName: choices.fileName, name: list.name, entries: list.entries, playlistId: choices.into }, playlistChoices: null });
+        set({ playlist: { fileName: list.fileName, name: list.name, entries: list.entries, playlistId: choices.into }, playlistChoices: null });
+      },
+
+      takeLiked() {
+        const liked = get().playlistChoices?.liked;
+        if (!liked) return;
+        get().loadText(liked.text, liked.name);
+        set((s) => ({ playlistChoices: s.playlistChoices ? { ...s.playlistChoices, liked: undefined } : null }));
+      },
+
+      setBatch(ids) {
+        set({ batch: ids });
       },
 
       notePlaylist(playlistId) {
@@ -228,6 +268,7 @@ export const useSpotifyImport = create<SpotifyImportState>()(
           likedIds: s.likedIds,
           playlist: s.playlist,
           recovered: s.recovered,
+          batch: s.batch,
         }) as unknown as SpotifyImportState,
     }
   )

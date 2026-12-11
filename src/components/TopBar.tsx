@@ -32,11 +32,13 @@ import {
 } from "lucide-react";
 import { useAvailability } from "../stores/availability";
 import { useCatalog } from "../stores/catalog";
+import { scanShare, usePassageProgress } from "../stores/passageProgress";
+import type { PassageStatus } from "../../electron/passage-worker";
 import { isMac } from "../lib/platform";
 import { useUI } from "../stores/ui";
 import { useRecents } from "../stores/recents";
 import brandLogo from "../assets/brand/songsta-logo.svg";
-import { T } from "../lib/i18n";
+import { T, textLocale } from "../lib/i18n";
 import { refreshEverything } from "../lib/refreshAll";
 import { useNewerVersion } from "../lib/newVersionWatch";
 import { ProfileButton } from "./ProfileButton";
@@ -55,18 +57,34 @@ function BrandHeader() {
   return <img src={brandLogo} alt={T("Songsta")} className="h-7 w-auto block" />;
 }
 
-/** A round 40px button of the right cluster; `dot` marks a source as reachable (true) or away (false). */
+/** The ring's length around a 40px button (radius 18.5). */
+const RING = 2 * Math.PI * 18.5;
+
+/** A library's running analysis, for its button: how far it got, and the words its label gets. */
+function analysisOf(status: PassageStatus | undefined): { share: number; words: string } | null {
+  if (!status) return null;
+  const { done, total } = scanShare(status);
+  const n = (v: number): string => v.toLocaleString(textLocale());
+  return { share: total > 0 ? done / total : 0, words: ` · ${T("Analysis: {done} of {total}", { done: n(done), total: n(total) })}` };
+}
+
+/**
+ * A round 40px button of the right cluster; `dot` marks a source as reachable (true) or away (false), and
+ * `progress` rings it with how far its library's running analysis got (0–1).
+ */
 function ClusterButton({
   icon: Icon,
   label,
   active,
   dot,
+  progress,
   onClick,
 }: {
   icon: LucideIcon;
   label: string;
   active: boolean;
   dot?: boolean | null;
+  progress?: number;
   onClick: () => void;
 }) {
   return (
@@ -80,6 +98,21 @@ function ClusterButton({
       }`}
     >
       <Icon className="w-[19px] h-[19px]" />
+      {progress !== undefined && (
+        <svg aria-hidden viewBox="0 0 40 40" className="pointer-events-none absolute inset-0 -rotate-90">
+          <circle cx="20" cy="20" r="18.5" fill="none" strokeWidth="2" className="stroke-ink-hi/[0.12]" />
+          <circle
+            cx="20"
+            cy="20"
+            r="18.5"
+            fill="none"
+            strokeWidth="2"
+            strokeLinecap="round"
+            className="stroke-accent transition-[stroke-dasharray] duration-700"
+            strokeDasharray={`${Math.max(0.03, Math.min(1, progress)) * RING} ${RING}`}
+          />
+        </svg>
+      )}
       {dot !== undefined && dot !== null && (
         <span
           aria-hidden
@@ -101,38 +134,45 @@ function SourcesAndSettings() {
   const subsonic = useAvailability((s) => s.subsonic);
   const reach = (up: boolean | null): string => (up === false ? " — can't be reached" : up ? " — connected" : "");
   const newer = useNewerVersion();
+  // A library's analysis while it runs: a ring round its button, and the count in its label.
+  const localScan = analysisOf(usePassageProgress((s) => s.running.local));
+  const jellyfinScan = analysisOf(usePassageProgress((s) => s.running.jf));
+  const subsonicScan = analysisOf(usePassageProgress((s) => s.running.ss));
   return (
     <div className="app-no-drag ml-1 mr-2 flex items-center gap-0.5">
       <ProfileButton />
       <ClusterButton
         icon={FolderOpen}
-        label={offlineFolders ? T("Local Music — {offlineFolders} {value} can't be reached", { offlineFolders, value: offlineFolders === 1 ? T("folder") : T("folders") }) : T("Local Music")}
+        label={(offlineFolders ? T("Local Music — {offlineFolders} {value} can't be reached", { offlineFolders, value: offlineFolders === 1 ? T("folder") : T("folders") }) : T("Local Music")) + (localScan?.words ?? "")}
         active={view.name === "local"}
         dot={offlineFolders ? false : null}
+        progress={localScan?.share}
         onClick={() => navigate({ name: "local" })}
       />
       {jellyfinConnected && (
         <ClusterButton
           icon={Server}
-          label={T("Jellyfin{reach}", { reach: reach(jellyfin) })}
+          label={T("Jellyfin{reach}", { reach: reach(jellyfin) }) + (jellyfinScan?.words ?? "")}
           active={view.name === "jellyfin"}
           dot={jellyfin}
+          progress={jellyfinScan?.share}
           onClick={() => navigate({ name: "jellyfin" })}
         />
       )}
       {subsonicConnected && (
         <ClusterButton
           icon={Disc3}
-          label={T("Navidrome{reach}", { reach: reach(subsonic) })}
+          label={T("Navidrome{reach}", { reach: reach(subsonic) }) + (subsonicScan?.words ?? "")}
           active={view.name === "subsonic"}
           dot={subsonic}
+          progress={subsonicScan?.share}
           onClick={() => navigate({ name: "subsonic" })}
         />
       )}
       <ClusterButton
         icon={Settings}
         label={newer ? T("Settings — Songsta {version} is out", { version: newer }) : T("Settings")}
-        active={view.name === "settings"}
+        active={view.name === "settings" || view.name === "homeassistant"}
         dot={newer ? true : null}
         onClick={() => navigate({ name: "settings" })}
       />

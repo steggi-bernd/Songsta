@@ -2,9 +2,10 @@
  * Explore's own groups (lib/libraryGroups.ts), apart from the library panel's: one set per tab,
  * made as in Discord. Something dragged onto something else makes a group with it; onto a group,
  * folded or open, it goes in; between a group's own, it takes that place, which is how a group's
- * order changes. The right-click menu does the same. A group stands folded where its first member
- * would, its first covers in a small grid, opens where it stands, and plays all of it, in its own
- * order or shuffled.
+ * order changes. The right-click menu does the same. A group stands folded, under its own name
+ * while the list runs A–Z and else where its first member would (lib/exploreRows.ts groupFiling),
+ * its first covers in a small grid, opens where it stands, and plays all of it, in its own order or
+ * shuffled.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, ChevronUp, FolderMinus, FolderPlus, Pencil, Play, Plus, Shuffle, Ungroup } from "lucide-react";
@@ -17,6 +18,7 @@ import type { Track } from "../types";
 import { PlayOverlay } from "./primitives";
 import { T } from "../lib/i18n";
 import { COLLECTION_MIME } from "../lib/dnd";
+import { bringIntoView } from "../lib/bringIntoView";
 
 /** Explore's drags stay in Explore: the library panel's groups are others. */
 const EXPLORE_MIME = "application/x-bytune-explore-item";
@@ -32,6 +34,9 @@ interface Hover {
 }
 
 export type ExploreGroupsUi = ReturnType<typeof useExploreGroups>;
+
+/** A tab without groups yet (the Playlists tab until one is made): one array, so the panel isn't drawn anew each time. */
+const NO_GROUPS: Group[] = [];
 
 /** Everything in a group that can play right now, in the group's order or shuffled. */
 function playSongs(group: Group, songs: Track[], shuffled: boolean): void {
@@ -49,13 +54,15 @@ function playSongs(group: Group, songs: Track[], shuffled: boolean): void {
  * place among a group's own is left or right of a tile rather than above or below a row.
  */
 export function useExploreGroups(tab: keyof ExploreGroups, across: boolean) {
-  const groups = useLibraryOrder((s) => s.exploreGroups[tab]);
-  const now = (): Group[] => useLibraryOrder.getState().exploreGroups[tab];
+  const groups = useLibraryOrder((s) => s.exploreGroups[tab] ?? NO_GROUPS);
+  const now = (): Group[] => useLibraryOrder.getState().exploreGroups[tab] ?? NO_GROUPS;
   const save = (next: Group[]): void => useLibraryOrder.getState().setExploreGroups(tab, next);
   const toast = useUI.getState().toast;
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [drag, setDrag] = useState<string | null>(null);
   const [hover, setHover] = useState<Hover | null>(null);
+  /** the group just made or renamed, once the page has gone to it: it lights up for a moment */
+  const [shown, setShown] = useState<string | null>(null);
   const opening = useRef<number | null>(null);
 
   const stopOpening = (): void => {
@@ -89,6 +96,13 @@ export function useExploreGroups(tab: keyof ExploreGroups, across: boolean) {
     }, 650);
   };
 
+  /** A group made or renamed stands under its name, which can be far from here: the page goes there. */
+  const showGroup = (id: string): void =>
+    bringIntoView(`[data-explore-group="${CSS.escape(id)}"]`, () => {
+      setShown(id);
+      window.setTimeout(() => setShown((cur) => (cur === id ? null : cur)), 650);
+    });
+
   const groupName = (n: number): string => T("Group {count}", { count: n });
 
   const putIn = (group: Group, key: string, place?: GroupPlace): void => {
@@ -102,6 +116,7 @@ export function useExploreGroups(tab: keyof ExploreGroups, across: boolean) {
     const name = newGroupName(now(), groupName);
     save(withNewGroup(now(), id, name, [target, key]));
     openGroup(id);
+    showGroup(id);
     toast(T("Made the group “{name}”", { name }), "success");
   };
 
@@ -117,6 +132,7 @@ export function useExploreGroups(tab: keyof ExploreGroups, across: boolean) {
         const id = newGroupId();
         save(withNewGroup(now(), id, value.trim() || suggested, [key]));
         openGroup(id);
+        showGroup(id);
       },
     });
   };
@@ -170,7 +186,10 @@ export function useExploreGroups(tab: keyof ExploreGroups, across: boolean) {
             initialValue: group.name,
             placeholder: T("Group name"),
             confirmLabel: T("Save"),
-            onConfirm: (value) => save(withGroupNamed(now(), group.id, value)),
+            onConfirm: (value) => {
+              save(withGroupNamed(now(), group.id, value));
+              showGroup(group.id);
+            },
           }),
       },
       {
@@ -226,6 +245,7 @@ export function useExploreGroups(tab: keyof ExploreGroups, across: boolean) {
 
   /** A group's row or card: dropped on (it goes in, at the end), right-clicked. */
   const groupProps = (group: Group, songs: () => Track[]) => ({
+    "data-explore-group": group.id,
     onDragOver: (e: React.DragEvent) => {
       if (!drag || dropOn(drag, { group }) !== "join") return;
       e.preventDefault();
@@ -289,7 +309,8 @@ export function useExploreGroups(tab: keyof ExploreGroups, across: boolean) {
     drag === key ? "opacity-40" : hover?.target === key && hover.drop === "pair" ? "ring-2 ring-inset ring-accent/60 bg-ink-hi/[0.06]" : "";
   /** The line where it would land among a group's own. */
   const lineAt = (key: string): "before" | "after" | null => (hover?.target === key && hover.drop === "place" ? (hover.after ? "after" : "before") : null);
-  const groupLook = (group: Group): string => (hover?.target === `group:${group.id}` ? "ring-2 ring-inset ring-accent/60 bg-ink-hi/[0.06]" : "");
+  const groupLook = (group: Group): string =>
+    hover?.target === `group:${group.id}` ? "ring-2 ring-inset ring-accent/60 bg-ink-hi/[0.06]" : shown === group.id ? "animate-drop-pulse" : "";
 
   return {
     groups,
@@ -412,7 +433,7 @@ export function GroupDrawer({ group, ui, line, songs, round = false, covers, clo
           onClick={() => ui.play(group, songs(), false)}
           className="w-9 h-9 rounded-full bg-accent text-[#0b0b0d] grid place-items-center hover:brightness-110 active:scale-95 transition-all"
         >
-          <Play className="w-4 h-4 fill-current ml-0.5" />
+          <Play className="w-4 h-4 fill-current" />
         </button>
         <GroupButton label={T("Close the drawer")} onPress={() => ui.toggle(group.id)}>
           <ChevronUp className="w-4 h-4" />

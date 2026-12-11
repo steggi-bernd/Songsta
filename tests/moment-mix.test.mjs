@@ -81,7 +81,8 @@ test("the mix is named by weekday and part of the day; after midnight it is stil
 });
 
 test("the mix needs eight songs, maps played copies to their songs and drops what's gone", () => {
-  const tracks = Array.from({ length: 10 }, (_, i) => ({ id: `song${i}`, title: `Song ${i}`, artist: "A", duration: 200, thumb: "" }));
+  // Five artists: a mix takes only a few songs of one artist (lib/variety.ts, 2026-12-05).
+  const tracks = Array.from({ length: 10 }, (_, i) => ({ id: `song${i}`, title: `Song ${i}`, artist: `A${i % 5}`, duration: 200, thumb: "" }));
   const scores = tracks.slice(0, 8).map((t, i) => ({ id: i === 0 ? "copy-of-song0" : t.id, score: 10 - i }));
   const keyOf = (id) => (id === "copy-of-song0" ? "song0" : id);
   const mix = momentMix(tracks, [...scores, { id: "deleted", score: 1 }], keyOf, now);

@@ -7,6 +7,7 @@ import { create } from "zustand";
 import { blurhashColor, type Rgb } from "../color";
 import { artistPhotoUrl, fetchLibrary, isUnsure, markPlayed, playedSince, setFavorite, type ServerLibrary, type Session } from "../jellyfin";
 import { forgetLikes, keptOnFailure, owedAfter, owedLikes, oweLike, owePlay, restoreOutbox, sendOutbox, type OutboxActions } from "../outbox";
+import { applyChosenGenres, buildGenreProfiles, classifyGenre, profileNames } from "../shared";
 import { allMixes, applyAlbumLooks, applyAlbumMerges, applyArtistAliases, applySongEdits, buildAlbums, buildArtists, buildGenres, likedInOrder, oneCopyEach, sameSong, songFinder, songIdentity, toWireTrack, type LibAlbum, type LibArtist, type LibGenre, type Mix, type Track, type WireTrack } from "../shared";
 import { readJson, removeJson, writeJson } from "../storage";
 import { useListens } from "./listens";
@@ -17,6 +18,7 @@ import { localSongs, setServerSongFiles, useLocalMusic } from "./localMusic";
 import { useSession } from "./session";
 import { useSettings } from "./settings";
 import { sharedEnergyOf, sharedSoundOf, useSoundShare } from "./soundShare";
+import { useDnaShare } from "./dnaShare";
 import { T } from "../shared";
 
 const FILE = "library.json";
@@ -54,7 +56,7 @@ interface LibraryState {
   applyLocal(): void;
   setLikedOrder(order: WireTrack[]): void;
   toggleFavorite(track: Track): void;
-  notePlayed(track: Track): void;
+  notePlayed(track: Track, scope?: "all" | "local" | "server"): void;
   clear(): void;
 }
 
@@ -72,15 +74,18 @@ function shown(tracks: Track[]): Track[] {
 function derive(data: ServerLibrary) {
   const tracks = shown(data.tracks);
   const albums = buildAlbums(tracks, albumEditsNow().artists);
+  // Genres as on the computer: what the tags and albums say, and the genres chosen for songs by hand (album edits).
+  const profiles = applyChosenGenres(buildGenreProfiles(tracks), tracks, albumEditsNow().genres);
   return {
     data,
     tracks,
     byId: new Map(tracks.map((t) => [t.id, t])),
     albums,
     artists: buildArtists(tracks, albums),
-    genres: buildGenres(tracks),
+    genres: buildGenres(tracks, profiles),
     // Tempo, key and energy as the computer measured them (stores/soundShare.ts): Calm and Upbeat mixes, and an order that flows.
-    mixes: allMixes(tracks, data.counts, { energyOf: sharedEnergyOf, sound: sharedSoundOf }),
+    // A genre's mix holds its genre page's songs, the genres chosen by hand among them.
+    mixes: allMixes(tracks, data.counts, { energyOf: sharedEnergyOf, sound: sharedSoundOf, genres: (t) => profileNames(profiles.get(t.id) ?? classifyGenre(t.genre)) }),
     favorites: new Set(data.favorites),
   };
 }
@@ -332,11 +337,11 @@ export const useLibrary = create<LibraryState>((set, get) => ({
     set({ mutedTracks: tracks, mutedAt: at, muted: mutedIds(tracks, get().data.tracks) });
   },
 
-  notePlayed(track) {
+  notePlayed(track, scope = "all") {
     const s = session();
     const at = Date.now();
     // Kept on this phone only while plays are (Settings → Network & privacy); the server hears of it by its own switch.
-    if (useSettings.getState().recordListening) {
+    if (scope !== "server" && useSettings.getState().recordListening) {
       const { data } = get();
       const plays = (data.counts[track.id]?.plays ?? 0) + 1;
       const next = { ...data, counts: { ...data.counts, [track.id]: { plays, lastAt: at } } };
@@ -344,7 +349,7 @@ export const useLibrary = create<LibraryState>((set, get) => ({
       writeJson(FILE, forFile(next));
       useListens.getState().note(track, at);
     }
-    if (!s || track.localPath || !useSettings.getState().serverPlays) return;
+    if (scope === "local" || !s || track.localPath || !useSettings.getState().serverPlays) return;
     // A busy server asked to wait: the play goes with what's owed, when the wait is over.
     const wait = owedAfter(s) - Date.now();
     if (wait > 0) {
@@ -367,6 +372,7 @@ export const useLibrary = create<LibraryState>((set, get) => ({
     useAlbumEdits.getState().clear();
     useLibrarySync.getState().clear();
     useSoundShare.getState().clear();
+    useDnaShare.getState().clear();
     // What's owed to the server stays, kept with its account (outbox.ts): signed in to it again, it goes.
     set({ muted: new Set<string>(), mutedTracks: [], mutedAt: 0 });
     set({ ...derive(withLocal(EMPTY)), likedOrder: [], loaded: false, error: null });
@@ -386,7 +392,7 @@ useLocalMusic.subscribe((s, prev) => {
 
 // An album merged, renamed, given a picture or other artists, here or on another device: shown at once.
 useAlbumEdits.subscribe((s, prev) => {
-  if (s.artists === prev.artists && s.mergedInto === prev.mergedInto && s.aliases === prev.aliases && s.songs === prev.songs && s.titles === prev.titles && s.covers === prev.covers) return;
+  if (s.artists === prev.artists && s.mergedInto === prev.mergedInto && s.aliases === prev.aliases && s.songs === prev.songs && s.titles === prev.titles && s.covers === prev.covers && s.genres === prev.genres) return;
   const { data, loaded } = useLibrary.getState();
   if (loaded || data.tracks.length) useLibrary.setState(derive(data));
 });

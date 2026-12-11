@@ -20,6 +20,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AudioWaveform, ChevronRight, ExternalLink, Pause, Play, Shuffle, User } from "lucide-react";
 import { BannerPicture } from "../components/BannerPicture";
 import { AlbumTile, BigPlayButton, playCollection } from "../components/LibraryCards";
+import { HERO_ICON } from "../components/PlaylistHero";
 import { TrackList } from "../components/TrackList";
 import { Artwork, EqBars, EmptyState, ShelfScroller } from "../components/primitives";
 import { LikedCover } from "../components/LikedCover";
@@ -232,15 +233,11 @@ export function LibraryArtistView({ param }: { param: string }) {
       </header>
 
       <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-4">
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
           <BigPlayButton onClick={() => playCollection(popular)} label={T("Play {name}", { name })} tracks={songs} />
-          <button
-            onClick={() => playCollection(songs, true)}
-            title={T("Shuffle play")}
-            className="inline-flex items-center gap-2 h-9 px-4 rounded-full bg-ink-hi/[0.07] hover:bg-ink-hi/[0.12] text-[13.5px] font-semibold text-ink-hi transition-colors"
-          >
-            <Shuffle className="w-4 h-4" />
-            {T("Shuffle")}
+          {/* Shuffle as a bare icon, as on an album's page (the user, 2026-12-05: "Zufall braucht keine Beschriftung"). */}
+          <button onClick={() => playCollection(songs, true)} title={T("Shuffle play")} aria-label={T("Shuffle play")} className={HERO_ICON}>
+            <Shuffle className="w-6 h-6" />
           </button>
           {(yours.top ?? songs[0]) && (
             <button

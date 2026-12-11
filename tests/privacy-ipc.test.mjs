@@ -9,6 +9,7 @@ import vm from "node:vm";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { buildSync, transform } from "esbuild";
+import { replayStatsHarness } from "./qa-replay-harness.mjs";
 const require = createRequire(import.meta.url);
 
 const root = fileURLToPath(new URL("../electron/", import.meta.url));
@@ -23,7 +24,7 @@ function sharedModule(name) {
   return sharedModules.get(name);
 }
 
-async function loadMain() {
+async function loadMain(statsOverride) {
   const source = fs.readFileSync(path.join(root, "main.ts"), "utf8");
   const { code } = await transform(source + "\nexport { registerIpc };", { loader: "ts", format: "cjs" });
   const handles = new Map();
@@ -48,7 +49,7 @@ async function loadMain() {
       if (name === "./pip") return { registerPipIpc() {}, isTrustedSender: (e) => e?.trusted === true, closePip() {}, savePipRect() {}, rendererUrl: () => "file://x", restrictNavigation() {} };
       if (name === "./downloads") return { addDownloadListener() {}, enqueueDownload: async () => "q1", cancelDownload: () => "ok", queueSnapshot: () => [], resetDownloads: async () => {} };
       if (name === "./app-update") return { configureAppUpdate() {}, installUpdate() {}, latestKnown: async () => null, startUpdate: async () => {}, updateState: () => ({}) };
-      if (name === "./stats") return {
+      if (name === "./stats") return statsOverride ?? {
         initStats() {}, flushSync() {}, resetStats() {}, summary: () => ({}), HISTORY_STORE: "listening-history",
         noteTrackStart: (id) => calls.started.push(id),
         recordListening: (track, ms) => calls.counted.push([track.id, ms]),
@@ -63,6 +64,7 @@ async function loadMain() {
       };
       if (name === "./persist") return { readData: () => null, writeData: async () => {}, writeDataSync() {}, drainWrites: async () => {}, resetAppData: async () => {}, migrateLegacyData() {} };
       if (name === "./album-genres") return { albumGenresKnown: () => ({}), askAlbumGenres: () => 0, stopAlbumGenres() {}, onAlbumGenres() {} };
+      if (name === "./passage-library") return { onPassageProgress() {}, runningPassageScan: () => null };
       if (name === "./net-gate") return {
         installNetGate() {}, gatePages() {}, trustEntered() {}, ownServersChanged() {},
         netActivity: () => ({ log: [], services: {}, own: { count: 0, last: 0 }, since: 0 }),
@@ -104,7 +106,7 @@ test("Keep my plays off: nothing counts, nothing of the history goes out or come
   events.get("playback:event")(trusted, { type: "progress", track, deltaMs: 5000 });
   events.get("playback:event")(trusted, { type: "stop", track, deltaMs: 90_000 });
   assert.deepEqual(calls.counted, []);
-  assert.deepEqual(calls.started, []);
+  assert.deepEqual(calls.started, ["jf:song"], "a private start clears transient play credit without recording a play");
   const out = await handles.get("listens:pending")(trusted, 0, 500);
   assert.deepEqual([out.total, out.listens.length], [1, 0], "how many there are, none handed out");
   assert.equal((await handles.get("listens:take")(trusted, theirs, {})).added, 0);
@@ -114,4 +116,37 @@ test("Keep my plays off: nothing counts, nothing of the history goes out or come
   policy.recordListening = true;
   events.get("playback:event")(trusted, { type: "progress", track, deltaMs: 5000 });
   assert.equal(calls.counted.length, 1);
+});
+
+test("a private restart of an already credited song re-arms only its next public play", async () => {
+  const h = await replayStatsHarness();
+  try {
+    const { events, policy } = await loadMain(h.api);
+    const emit = (type, deltaMs = 0) => events.get("playback:event")(trusted, { type, track, deltaMs });
+    emit("start"); emit("progress", 100_000);
+    assert.equal(h.api.summary("all").plays, 1);
+    policy.recordListening = false;
+    emit("start"); emit("progress", 99_000);
+    policy.recordListening = true;
+    emit("progress", 100_000);
+    assert.equal(h.api.summary("all").plays, 2, "the earlier listen cannot suppress the new public play");
+    assert.equal(h.api.summary("all").totalMs, 200_000, "private time remains excluded");
+  } finally { h.close(); }
+});
+
+test("a private restart cannot carry the previous listen's partial credit into a new listen", async () => {
+  const h = await replayStatsHarness();
+  try {
+    const { events, policy } = await loadMain(h.api);
+    const emit = (type, deltaMs = 0) => events.get("playback:event")(trusted, { type, track, deltaMs });
+    emit("start"); emit("progress", 99_000);
+    policy.recordListening = false;
+    emit("start"); emit("progress", 99_000);
+    policy.recordListening = true;
+    emit("progress", 1_000);
+    assert.equal(h.api.summary("all").plays, 0, "separate listens cannot combine their play thresholds");
+    emit("progress", 99_000);
+    assert.equal(h.api.summary("all").plays, 1);
+    assert.equal(h.api.summary("all").totalMs, 199_000);
+  } finally { h.close(); }
 });

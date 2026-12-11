@@ -16,7 +16,7 @@ const stubs = {
   // A song this phone knows under another copy's id, and one it doesn't have.
   "stores/playlists": `export const findSong = (wire) => (wire.id === "elsewhere" ? undefined : { thumb: "", ...wire, id: globalThis.__copies?.[wire.id] ?? wire.id });`,
   "stores/session": `export const useSession = { getState: () => ({ session: null }) }; export const here = (x) => x;`,
-  "stores/settings": `export const useSettings = { getState: () => ({ autoplay: false, dontRepeat: false, speed: 1, skipEndsRepeatOne: globalThis.__skipEnds !== false }) };`,
+  "stores/settings": `export const useSettings = { getState: () => ({ autoplay: false, dontRepeat: false, speed: 1, skipEndsRepeatOne: globalThis.__skipEnds !== false }), subscribe() {} };`,
   "stores/popups": `export const toast = () => undefined;`,
   // Linked to a computer at home: a song only it has comes from there (homeLink.ts).
   homeLink: `export const songFromComputer = (id) => (globalThis.__computer && id === "elsewhere" ? "http://computer/v1/files/elsewhere" : null);
@@ -29,7 +29,7 @@ const stubs = {
   quality: `export const ORIGINAL = { kind: "original" }; export const chooseStream = () => globalThis.__stream ?? ORIGINAL; export const levelGain = () => 0; export const sameChoice = () => true; export const stepDown = () => null;`,
 };
 const out = await build({
-  stdin: { contents: `export { usePlayer, adoptPlayback, hearDevices, linkDevices, playbackNote, runCommand, wantsPlayback, watchPlayer } from "./player"; export { servingComputer } from "../serving";`, resolveDir: stores, loader: "ts" },
+  stdin: { contents: `export { usePlayer, adoptPlayback, hearDevices, linkDevices, playbackNote, runCommand, wantsPlayback, watchPlayer } from "./player"; export { servingComputer } from "../serving"; export {useDevices} from "./devices";`, resolveDir: stores, loader: "ts" },
   bundle: true,
   platform: "node",
   format: "esm",
@@ -107,6 +107,28 @@ beforeEach(() => {
 });
 
 /* ------------------------------------------------------------- the queue */
+
+test("disconnecting sync removes old devices and ends following their frozen playback", () => {
+  followPc();
+  assert.equal(player().remote?.id, "pc");
+  assert.equal(m.useDevices.getState().others.length, 1);
+  linkDevices(null);
+  assert.deepEqual(m.useDevices.getState().others, []);
+  assert.equal(player().remote, null);
+});
+
+test("disconnecting sync preserves the phone's own queue, position and playback", () => {
+  player().playTracks(songs("local:a", "local:b"), 0, "Local", false);
+  nativeSays(0, { positionMs: 4321 });
+  hearDevices([pc("remote", { playing: false })]);
+  assert.equal(m.useDevices.getState().others.length, 1);
+  linkDevices(null);
+  assert.deepEqual(m.useDevices.getState().others, []);
+  assert.deepEqual(ids(), ["local:a", "local:b"]);
+  assert.equal(player().positionMs, 4321);
+  assert.equal(player().isPlaying, true);
+  assert.equal(player().remote, null);
+});
 
 test("a later remote play choice stays last when preparing a local file takes time", async () => {
   followPc();

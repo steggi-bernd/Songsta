@@ -1,7 +1,7 @@
 /** Everything that can be chosen: the music on this phone, the server, how it plays and feels, downloads, sync. */
 import { useNavigation, useRoute } from "@react-navigation/native";
 import { LinearGradient } from "expo-linear-gradient";
-import { BarChart3, AudioLines, Check, ChevronLeft, ChevronRight, CircleAlert, CircleArrowDown, CirclePlay, CloudOff, FileDown, FileUp, Heart, FolderPlus, Hand, Info, Laptop, Link2, LogOut, MicVocal, MonitorSmartphone, Palette, RefreshCw, Server, ShieldCheck, SlidersHorizontal, Trash2, Unlink, X, type LucideIcon } from "lucide-react-native";
+import { BarChart3, AudioLines, Check, ChevronLeft, ChevronRight, CircleAlert, CircleArrowDown, CirclePlay, CloudOff, FileDown, FileUp, Heart, FolderPlus, Hand, Info, Laptop, Link2, LogIn, LogOut, MicVocal, MonitorSmartphone, Palette, RefreshCw, Server, ShieldCheck, SlidersHorizontal, Trash2, Unlink, X, type LucideIcon } from "lucide-react-native";
 import { useEffect, useState, type ReactNode } from "react";
 import { Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { APP_VERSION, installPhoneUpdate, lookNow, openReleasePage, updatePhone, useNewerVersion, usePhoneUpdate } from "../newVersion";
@@ -32,6 +32,8 @@ import { usePlayed } from "../stores/played";
 import { colors, PAGE_END } from "../theme";
 import { T } from "../shared";
 import { ProfileChoice } from "../components/ProfileChoice";
+import { JoinSheet } from "../components/ProfileParts";
+import { useProfiles } from "../stores/profiles";
 
 const SYNC_LINE: Record<SyncStatus, string> = {
   off: T("Off"),
@@ -278,6 +280,9 @@ export function SettingsScreen() {
   const scanning = useLocalMusic((s) => s.scanning);
   const [lookingForUpdates, setLookingForUpdates] = useState(false);
   const [editingSync, setEditingSync] = useState(false);
+  // Joining somebody's home starts here while the profile button is hidden (nobody else at home yet, 2026-12-04).
+  const [joining, setJoining] = useState(false);
+  const homeInvites = useProfiles((s) => s.supported && !!s.home?.invites);
   const [editingServer, setEditingServer] = useState<"home" | "away" | null>(null);
   // A computer at home in place of a sync service (homeLink.ts): which one, and the ones found to pair with.
   const [linkedTo, setLinkedTo] = useState<HomeLink | null>(homeLink());
@@ -879,6 +884,15 @@ export function SettingsScreen() {
               <Text style={styles.actionText}>{customAddress ? T("Change the address") : T("Enter another address")}</Text>
             </Pressable>
             <View style={styles.divider} />
+            {homeInvites && (
+              <>
+                <Pressable onPress={() => setJoining(true)} style={styles.action}>
+                  <LogIn size={20} color={colors.ink} />
+                  <Text style={styles.actionText}>{T("Join a home …")}</Text>
+                </Pressable>
+                <View style={styles.divider} />
+              </>
+            )}
             </>
             )}
             <SwitchRow title={T("Count plays on the server")} line={T("Songs you hear here count on Jellyfin too")} value={settings.serverPlays} onChange={(serverPlays) => change({ serverPlays })} />
@@ -1096,6 +1110,7 @@ export function SettingsScreen() {
           setLinkedTo(null);
         }}
       />
+      <JoinSheet visible={joining} onClose={() => setJoining(false)} />
       <NameDialog
         visible={!!pairingWith}
         title={T("The code on {name}", { name: pairingWith?.name ?? "" })}

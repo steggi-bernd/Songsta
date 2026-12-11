@@ -36,6 +36,7 @@ import { useLibrary } from "./stores/library";
 import { useSettings } from "./stores/settings";
 import { useUI } from "./stores/ui";
 import { SmartPlaylistEditorHost } from "./components/SmartPlaylistEditor";
+import { GenreEditorHost } from "./components/SongGenreEditor";
 import { watchCatalog } from "./stores/catalog";
 import { watchAlbumCopies } from "./lib/albumCopies";
 import { watchRecoveredPlaylists } from "./lib/playlistRecovery";
@@ -46,6 +47,7 @@ import { watchAlbumGenres } from "./lib/albumGenres";
 import { watchSound } from "./stores/sound";
 import { watchServerSound } from "./lib/serverSound";
 import { watchPrivacy } from "./lib/netPolicy";
+import { watchAhead } from "./lib/goingOn";
 import { watchRecentlyPlayed } from "./lib/recentlyPlayed";
 import { watchAvailability } from "./stores/availability";
 import { JellyfinView } from "./views/JellyfinView";
@@ -68,10 +70,10 @@ import { GenreView } from "./views/GenreView";
 import { PlaylistView } from "./views/PlaylistView";
 import { ReplayView } from "./views/ReplayView";
 import { HeardView } from "./views/HeardView";
-import { SongDnaView } from "./views/SongDnaView";
 import { SoundsLikeView } from "./views/SoundsLikeView";
 import { SetupPages } from "./components/SetupPages";
 import { SettingsView } from "./views/SettingsView";
+import { HomeAssistantView } from "./views/HomeAssistantView";
 import { ProfileView } from "./views/ProfileView";
 import { TogetherView } from "./views/TogetherView";
 import { GuestStrip } from "./components/ProfileButton";
@@ -109,7 +111,9 @@ function TintWash() {
     });
   }, [color]);
 
-  if (viewName === "artist" || viewName === "playlist" || viewName === "artistliked" || viewName === "heard" || viewName === "settings" || likedPage) return null;
+  // Klingt wie (with Song DNA) neither: its head has the cover and the wheel, and the user wants it plain
+  // (2026-12-04: the washes of their own mockup weren't meant for the real page).
+  if (viewName === "artist" || viewName === "playlist" || viewName === "artistliked" || viewName === "heard" || viewName === "settings" || viewName === "homeassistant" || viewName === "soundslike" || viewName === "songdna" || likedPage) return null;
   return (
     <>
       {([0, 1] as const).map((i) => (
@@ -326,13 +330,14 @@ function CurrentView(): ReactNode {
     case "heard":
       return <HeardView />;
     case "songdna":
-      return <SongDnaView key={view.param} id={view.param} />;
     case "soundslike":
       return <SoundsLikeView key={view.param ?? "now"} id={view.param} />;
     case "spotify":
       return <SpotifyImportView key={view.param ?? "liked"} param={view.param} />;
     case "settings":
       return <SettingsView />;
+    case "homeassistant":
+      return <HomeAssistantView key={view.param ?? "home"} param={view.param} />;
     case "profile":
       return <ProfileView key={view.param} param={view.param ?? ""} />;
     case "together":
@@ -343,9 +348,15 @@ function CurrentView(): ReactNode {
 }
 
 import { watchAutoPassages } from "./lib/autoPassages";
+import { watchServerLineHold } from "./lib/serverLineHold";
+import { watchPassageProgress } from "./stores/passageProgress";
+import { watchSongDna } from "./stores/songDna";
 
 export default function App() {
   useEffect(watchAutoPassages, []);
+  useEffect(watchServerLineHold, []);
+  useEffect(watchPassageProgress, []);
+  useEffect(watchSongDna, []);
   const viewName = useUI((s) => s.view.name);
   const viewReloadNonce = useUI((s) => s.viewReloadNonce);
   const pendingScroll = useUI((s) => s.pendingScroll);
@@ -353,10 +364,10 @@ export default function App() {
   const shellRef = useRef<HTMLDivElement | null>(null);
   const panelDrop = usePanelDrop();
 
-  // Back/forward land the user at the scroll they left the view at. Runs as a
-  // layout effect so the offset applies before the first paint of the restored
-  // view — no jump. Static pages (Settings) restore exactly; pages that refetch
-  // restore as far as their skeleton allows.
+  // A page opened starts at its top; back/forward land the user at the scroll
+  // they left the view at. Runs as a layout effect so the offset applies before
+  // the first paint of the view — no jump. Static pages (Settings) restore
+  // exactly; pages that refetch restore as far as their skeleton allows.
   useLayoutEffect(() => {
     if (pendingScroll === null) return;
     const el = document.getElementById("view-scroll");
@@ -434,6 +445,8 @@ export default function App() {
   useEffect(() => watchServerSound(), []);
   // When each album, playlist and Liked Songs last played — the library panel's order.
   useEffect(() => watchRecentlyPlayed(), []);
+  // Autoplay's songs, or the next ones of a run through the library, come behind the queue before it's through.
+  useEffect(() => watchAhead(), []);
   // Nothing is measured until the media analysis was started by hand once; after that it follows its switch.
   const soundAnalysis = useSettings((s) => s.soundAnalysis && s.soundAnalysisStarted);
   useEffect(() => {
@@ -574,6 +587,7 @@ export default function App() {
       <SetupPages />
       <Dialog />
       <SmartPlaylistEditorHost />
+      <GenreEditorHost />
       <ContextMenu />
       <Toasts />
     </div>

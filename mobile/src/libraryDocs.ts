@@ -18,6 +18,7 @@ import {
   withOwnPins,
   type AlbumEditsDoc,
   type AlbumPicturesDoc,
+  type DnaDoc,
   type EditValues,
   type GroupsDoc,
   type KeysDoc,
@@ -29,6 +30,7 @@ import {
   type StampedMap,
 } from "./shared";
 import { useAlbumEdits } from "./stores/albumEdits";
+import { useDnaShare } from "./stores/dnaShare";
 import { useExplore } from "./stores/explore";
 import { useLibrarySync } from "./stores/librarySync";
 import { usePlayed } from "./stores/played";
@@ -50,7 +52,7 @@ function quietly(change: () => void): void {
   }
 }
 
-const localChanges: Record<LibraryDocName, number> = { order: 0, groups: 0, albumedits: 0, albumpictures: 0, sounds: 0, keys: 0 };
+const localChanges: Record<LibraryDocName, number> = { order: 0, groups: 0, albumedits: 0, albumpictures: 0, sounds: 0, keys: 0, dna: 0 };
 const readAt: Partial<Record<LibraryDocName, number>> = {};
 let tell: ((name: LibraryDocName) => void) | null = null;
 
@@ -134,8 +136,10 @@ function applyGroups(doc: GroupsDoc): void {
     if (doc.library?.v && canonical(doc.library.v) !== canonical(useSettings.getState().libraryGroups)) {
       useSettings.getState().change({ libraryGroups: readGroups(doc.library.v) });
     }
-    if (doc.explore?.v && canonical(doc.explore.v) !== canonical(useExplore.getState().groups)) {
-      useExplore.setState({ groups: readExploreGroups(doc.explore.v) });
+    if (doc.explore?.v) {
+      // A computer from before the Playlists tab sends none of its groups: those here stay.
+      const groups = readExploreGroups(doc.explore.v, useExplore.getState().groups);
+      if (canonical(groups) !== canonical(useExplore.getState().groups)) useExplore.setState({ groups });
     }
   });
   const sync = useLibrarySync.getState();
@@ -191,6 +195,8 @@ export function libraryDocHosts(): Partial<Record<LibraryDocName, LibraryDocHost
     // Tempo, key and energy, and keys set by hand: the computer measures and sets them, the phone takes them in (stores/soundShare.ts).
     sounds: side("sounds", () => useSoundShare.getState().sounds, (doc) => useSoundShare.getState().keepSounds(doc as SoundsDoc)),
     keys: side("keys", () => useSoundShare.getState().keys, (doc) => useSoundShare.getState().keepKeys(doc as KeysDoc)),
+    // Song DNA: the computer compares the songs, the phone shows what it found (stores/dnaShare.ts).
+    dna: side("dna", () => useDnaShare.getState().dna, (doc) => useDnaShare.getState().keep(doc as DnaDoc)),
   };
 }
 

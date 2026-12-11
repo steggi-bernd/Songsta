@@ -1,7 +1,7 @@
 /**
  * How the library is organised, the same on every device: what's pinned to the top and in which
  * order, how the library is sorted, when each album and playlist last played, the groups, and the
- * album edits (lib/albumEdits.ts) with their pictures. Four documents of the sync service, merged
+ * album edits (lib/albumEdits.ts) with their pictures, the genres chosen for songs among them. Four documents of the sync service, merged
  * by the apps like the playlists (lib/syncEngine.ts); here are their shapes and how two copies
  * become one. Pure, one copy for the desktop and the phone.
  *
@@ -18,11 +18,15 @@
 import type { AlbumEdits, SongEdit } from "./albumEdits";
 import { readExploreGroups, readGroups, type ExploreGroups, type Group } from "./libraryGroups";
 import { safeCover } from "./playlistSync";
+import { mergeDnaDocs, readDnaDoc, type DnaDoc } from "./dnaShare";
 import { mergeKeysDocs, mergeSoundsDocs, readKeysDoc, readSoundsDoc, type KeysDoc, type SoundsDoc } from "./soundShare";
 
-/** "sounds" and "keys": tempo, key and energy, and keys set by hand, shared the same way (lib/soundShare.ts). */
-export type LibraryDocName = "order" | "groups" | "albumedits" | "albumpictures" | "sounds" | "keys";
-export const LIBRARY_DOCS: readonly LibraryDocName[] = ["order", "groups", "albumedits", "albumpictures", "sounds", "keys"];
+/**
+ * "sounds" and "keys": tempo, key and energy, and keys set by hand, shared the same way (lib/soundShare.ts).
+ * "dna": the passages songs share, as the computer found them, for the phone's Klingt wie (lib/dnaShare.ts).
+ */
+export type LibraryDocName = "order" | "groups" | "albumedits" | "albumpictures" | "sounds" | "keys" | "dna";
+export const LIBRARY_DOCS: readonly LibraryDocName[] = ["order", "groups", "albumedits", "albumpictures", "sounds", "keys", "dna"];
 /**
  * The documents a service must keep for this app not to call it too old (lib/syncService.ts). The
  * sound documents came later: a service without them answers 404, and they stay on each device.
@@ -64,7 +68,7 @@ export interface GroupsDoc {
   explore?: Stamped<ExploreGroups>;
 }
 
-export const EDIT_FIELDS = ["artists", "mergedInto", "aliases", "songs", "titles"] as const;
+export const EDIT_FIELDS = ["artists", "mergedInto", "aliases", "songs", "titles", "genres"] as const;
 export type EditField = (typeof EDIT_FIELDS)[number];
 export type EditValues = Pick<AlbumEdits, EditField>;
 
@@ -74,6 +78,8 @@ export interface AlbumEditsDoc {
   aliases?: StampedMap<string>;
   songs?: StampedMap<SongEdit>;
   titles?: StampedMap<string>;
+  /** a song's genres chosen by hand, by every id of the song */
+  genres?: StampedMap<string[]>;
 }
 
 export interface AlbumPicturesDoc {
@@ -126,6 +132,13 @@ function songEdit(v: unknown): SongEdit | undefined {
   return out;
 }
 
+/** A song's genres chosen by hand: up to five names, each said once. */
+function genreList(v: unknown): string[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const names = [...new Set(v.filter((g): g is string => typeof g === "string" && !!g.trim() && g.length <= 80).map((g) => g.trim()))].slice(0, 5);
+  return names.length ? names : undefined;
+}
+
 function readPlayed(raw: unknown): Record<string, number> {
   const out: Record<string, number> = {};
   for (const [key, at] of Object.entries(object(raw))) if (!unsafeKey(key) && isMoment(at)) out[key] = at;
@@ -153,6 +166,7 @@ export function readAlbumEditsDoc(raw: unknown): AlbumEditsDoc {
     aliases: readStampedMap(r.aliases, text),
     songs: readStampedMap(r.songs, songEdit),
     titles: readStampedMap(r.titles, text),
+    genres: readStampedMap(r.genres, genreList),
   });
 }
 
@@ -320,6 +334,7 @@ export const LIBRARY_DOC_KINDS: Record<LibraryDocName, { read(raw: unknown): obj
   albumpictures: { read: readAlbumPicturesDoc, merge: (a, b) => mergeAlbumPicturesDocs(a as AlbumPicturesDoc, b as AlbumPicturesDoc) },
   sounds: { read: readSoundsDoc, merge: (a, b) => mergeSoundsDocs(a as SoundsDoc, b as SoundsDoc) },
   keys: { read: readKeysDoc, merge: (a, b) => mergeKeysDocs(a as KeysDoc, b as KeysDoc) },
+  dna: { read: readDnaDoc, merge: (a, b) => mergeDnaDocs(a as DnaDoc, b as DnaDoc) },
 };
 
 /* ------------------------------------------------------------------ a device's own state */
@@ -344,7 +359,7 @@ export function albumEditsDoc(edits: Partial<EditValues>, stamps: EditStamps, ol
 
 /** What a document says, as the values a store keeps and their moments. */
 export function albumEditsFrom(doc: AlbumEditsDoc): { edits: EditValues; stamps: EditStamps } {
-  const edits: EditValues = { artists: {}, mergedInto: {}, aliases: {}, songs: {}, titles: {} };
+  const edits: EditValues = { artists: {}, mergedInto: {}, aliases: {}, songs: {}, titles: {}, genres: {} };
   const stamps: EditStamps = {};
   for (const field of EDIT_FIELDS) {
     const times: Record<string, number> = {};

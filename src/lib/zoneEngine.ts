@@ -227,6 +227,13 @@ export class Zone {
     this.set({ queue: queue.filter((_, i) => i !== index), index: index < current ? current - 1 : current });
   }
 
+  /** So many songs off the front, all heard before the one playing. */
+  removeFront(count: number): void {
+    const { queue, index } = this.state;
+    const heard = Math.min(count, index);
+    if (heard > 0) this.set({ queue: queue.slice(heard), index: index - heard });
+  }
+
   move(from: number, to: number): void {
     const { queue, index: current } = this.state;
     if (from === current || !queue[from] || !queue[to]) return;

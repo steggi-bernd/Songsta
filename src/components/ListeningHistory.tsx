@@ -3,7 +3,7 @@
  * computer (electron/listens.ts), loaded a page at a time. Replay ends with it; Home's "Everything
  * you heard" opens it as a page of its own (HeardView), with the covers.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Monitor, MonitorSmartphone, Smartphone } from "lucide-react";
 import type { Listen } from "../../electron/listens";
 import { Artwork } from "./primitives";
@@ -12,6 +12,7 @@ import { useHomeSync } from "../lib/homeSync";
 import { T, textLocale } from "../lib/i18n";
 import { ipcErrorText } from "../lib/ipcError";
 import { LISTENS_UPDATED, useListenCursors } from "../lib/listenShare";
+import { replayArtworkIndex } from "../lib/replayArtwork";
 import { useCatalog } from "../stores/catalog";
 import { usePlayer } from "../stores/player";
 import { useSettings } from "../stores/settings";
@@ -119,6 +120,7 @@ export function HistoryList({
   onPlay?: (listen: Listen, at: number) => void;
 }) {
   const byId = useCatalog((s) => s.byId);
+  const artwork = useMemo(() => replayArtworkIndex(byId.values()), [byId]);
   const [ref, width] = useWidth<HTMLDivElement>();
   const withArtist = width === 0 || width >= 420;
   const deviceNames = width === 0 || width >= 600;
@@ -154,7 +156,7 @@ export function HistoryList({
                 <span className="min-w-12 shrink-0 whitespace-nowrap text-[12.5px] tabular-nums text-ink-faint">
                   {new Date(l.at).toLocaleTimeString(textLocale(), { hour: "2-digit", minute: "2-digit" })}
                 </span>
-                {withCovers && <Artwork src={track?.thumb ?? ""} className="w-9 h-9 shrink-0" rounded="rounded-md" alt="" />}
+                {withCovers && <Artwork src={artwork.song(l)[0]} fallbacks={artwork.song(l)} className="w-9 h-9 shrink-0" rounded="rounded-md" alt="" />}
                 <span className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink-hi">{l.title}</span>
                 {withArtist && (
                   <span className={`${deviceNames ? "w-[40%]" : "w-[34%]"} min-w-0 truncate text-[13px] text-ink-dim`}>

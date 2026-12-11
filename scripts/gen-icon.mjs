@@ -9,6 +9,8 @@
  *   build/icon.icns — macOS size ladder 16-1024 incl. Retina @2x variants,
  *                     PNG-based (what iconutil itself emits)
  *   installer-logo.bmp — the logo on the installer's own dark page (build/installer.nsh)
+ *   custom_components/songsta/brand — icon.png (256) and icon@2x.png (512), the logo Home Assistant
+ *                     shows for Songsta's integration
  * Windows surfaces (Start menu previews, taskbar, UAC, the NSIS installer)
  * each request one specific size; the ico must carry that size natively or
  * the requester scales whatever closest entry it finds, which is what blurs
@@ -309,8 +311,14 @@ writeFileSync(join(buildDir, "icon.icns"), buildICNS());
 // On the installer's dark page, which scales it down to fit the screen.
 writeFileSync(join(buildDir, "installer-logo.bmp"), panelBMP(192, 192, [18, 18, 18], 192));
 
+// Home Assistant reads an integration's own logo from its brand folder.
+const brandDir = join(root, "custom_components", "songsta", "brand");
+mkdirSync(brandDir, { recursive: true });
+writeFileSync(join(brandDir, "icon.png"), encodePNG(256, 256, renderFit(256)));
+writeFileSync(join(brandDir, "icon@2x.png"), encodePNG(512, 512, renderFit(512)));
+
 console.log(
   "Wrote build/icon.png (512), build/icon.ico (sizes " +
     ICO_SIZES.join(", ") +
-    "), build/icon.icns (16-1024) and installer-logo.bmp (192)"
+    "), build/icon.icns (16-1024), installer-logo.bmp (192) and Home Assistant's icons (256, 512)"
 );

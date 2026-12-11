@@ -11,6 +11,7 @@ import { useUI } from "../stores/ui";
 import { ipcErrorText } from "./ipcError";
 import { T } from "./i18n";
 import { songCountStatus } from "./counts";
+import { dropPlaylist, exportTexts, isExportFile, isZip, openExports } from "./spotifyFiles";
 
 /**
  * Where a bought album may go: the folders the user picked. Not the
@@ -74,7 +75,12 @@ export async function importPurchase(zipPath?: string, at?: { x: number; y: numb
   );
 }
 
-/** ZIPs dropped anywhere on the window are imported; other files are left alone, never opened as a page. */
+/**
+ * Files dropped anywhere on the window: a store's ZIP is imported; Spotify
+ * exports — CSV, JSON, Exportify's or Spotify's own ZIP, as many as come at
+ * once — open where they belong (lib/spotifyFiles.ts), into the playlist they
+ * were dropped on. Other files are left alone, never opened as a page.
+ */
 export function watchArchiveDrops(): () => void {
   const hasFiles = (e: DragEvent): boolean => [...(e.dataTransfer?.items ?? [])].some((i) => i.kind === "file");
   const onDragOver = (e: DragEvent): void => {
@@ -83,15 +89,14 @@ export function watchArchiveDrops(): () => void {
   const onDrop = (e: DragEvent): void => {
     if (!hasFiles(e)) return;
     e.preventDefault();
-    const zips = [...(e.dataTransfer?.files ?? [])].filter((f) => /\.zip$/i.test(f.name));
-    if (!zips.length) {
-      useUI.getState().toast(T("Drop a store's ZIP here to add the album to your library"), "info");
+    const files = [...(e.dataTransfer?.files ?? [])].filter((f) => isZip(f.name) || isExportFile(f.name));
+    if (!files.length) {
+      useUI.getState().toast(T("Drop a store's ZIP to add an album, or Spotify exports to bring playlists over"), "info");
       return;
     }
-    for (const zip of zips) {
-      const file = window.bytune?.pathForFile(zip);
-      if (file) void importPurchase(file, { x: e.clientX, y: e.clientY });
-    }
+    const at = { x: e.clientX, y: e.clientY };
+    const into = dropPlaylist(e.target);
+    void exportTexts(files, (zip) => void importPurchase(zip, at)).then((texts) => openExports(texts, into));
   };
   window.addEventListener("dragover", onDragOver);
   window.addEventListener("drop", onDrop);

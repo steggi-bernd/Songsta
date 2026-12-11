@@ -135,7 +135,7 @@ Open an album's pencil button (or its context menu on desktop; the three-dot men
 
 ![Album editor showing metadata and a suggested merge](screenshots/local/album-editor.jpg)
 
-**Groups** keep albums and playlists together like folders: drag one onto another in the library or in Explore (on Android, hold one and drag it onto another). A group shows as a stack of its covers; opened, its albums slide out in a drawer, and anything dropped into the drawer joins the group.
+**Groups** keep albums and playlists together like folders: drag one onto another in the library or in Explore (on Android, hold one and drag it onto another). A group shows as a stack of its covers; opened, its albums slide out in a drawer, and anything dropped into the drawer joins the group. In a list that runs A–Z, a group stands under its own name; under *Recently played* it stands where the album or playlist of it you heard last would.
 
 **When files change**, songs follow them. Replace an MP3 with a FLAC of the same song, and playlists, likes and dates move to the better file. A song whose file is gone shows greyed out with a note, unless its whole folder is just unreachable for now (an unplugged drive, for example).
 
@@ -155,8 +155,10 @@ Start playback from a song, album, artist page, playlist or mix. The player stay
 - **Reorder:** drag upcoming songs to change the order. The queue shows the actual upcoming sequence.
 - **Branch off:** insert a song and the remainder of its list as a named block. Remove the block with its cross to return to the previous continuation where possible.
 - **Shuffle:** rearranges what is coming; Previous returns to songs you actually heard. Duplicate copies of the same song are treated as one song.
+- **Shuffle everything:** plays your whole library in a random order, without an end; every song comes once before any comes again. On desktop, use the shuffle button at the top of the library panel or **Shuffle everything** in Explore; on Android, the button in Your Library.
 - **Repeat:** repeat the list or song. By default skipping out of repeat-one changes to repeat-all; adjust this in Settings if desired.
 - **Mute song:** use the song's menu (or swipe left on Android). It is skipped in albums, playlists and shuffle, but plays when explicitly requested. Unmute through the same controls.
+- **Autoplay:** when an album or list is through, the music goes on with songs at random from your library. The next ones stand in the queue under *At random from your library*, and whatever you add to the queue plays before them. Turn Autoplay off in Settings to stop at the end of the list.
 
 ![Queue showing manual entries, a named branch and the original continuation](screenshots/local/queue.jpg)
 
@@ -193,7 +195,7 @@ Analysis is voluntary. Standard playback, albums, playlists, and library browsin
 
 Home uses your own collection: shortcuts, recent music, favourite songs, recently added albums, playlists, genres, top artists and personalised mixes. There is no external streaming catalogue. Recommendations become more useful as you listen.
 
-Explore provides a grid of albums, artists and genres. Sorted by title, artist or name, the tiles stand under large letters, and the alphabet rail at the side marks the letter you're at; sorted by release, they stand under their years. Android shows the same letter and year timelines. A genre page also lists the library's sub-genres and related genres, with shelves of albums from the closest ones; those albums keep their own genre. Artist pages collect popular songs based on your plays, liked songs, albums, singles/EPs, appearances and optional artist information.
+Explore provides a grid of albums, artists, playlists and genres. Sorted by title, artist or name, the tiles stand under large letters, and the alphabet rail at the side marks the letter you're at; sorted by release, they stand under their years. Android shows the same letter and year timelines. A genre page also lists the library's sub-genres and related genres, with shelves of albums from the closest ones; those albums keep their own genre. Artist pages collect popular songs based on your plays, liked songs, albums, singles/EPs, appearances and optional artist information.
 
 ![Artist page with library music and artist information](screenshots/local/artist.jpg)
 
@@ -236,7 +238,7 @@ Hover a key to see its name and the number of measured songs, and hear a song fr
 
 - **Echo mix** starts a mix that moves from song to song, changing over where their shared passage begins.
 - **In the player**, the passages show as marks on the seek bar. While one plays, the line under the artist says **Sounds like …**; click it to carry on in that song at the same spot.
-- **Other takes** lists songs that match almost all the way through, such as a live or demo version.
+- **Other takes** lists the same song again: on another release, live, as a demo or a remix, or as a cover. They aren't drawn on the song's line, which is about other songs.
 - **Family** shows the songs related to this one, and theirs.
 
 ### Mixes that flow
@@ -285,6 +287,12 @@ Compatible Denon/Marantz receivers may power off about half a minute after music
 
 Amazon Echo is not a direct Cast/DLNA music destination in Songsta; where supported, pair it as a Bluetooth speaker via your operating system. Fire TV is not directly castable through this mechanism. The app may list devices that need a different connection method rather than offering unsupported direct playback.
 
+### Home Assistant
+
+With the optional [sync service](#option-c--optional-dedicated-songsta-sync-service) beside Jellyfin, Songsta plays your server's music in Home Assistant's rooms, also while your computer is off. Home Assistant 2026.11 or newer adds the integration under **Settings → Marketplace → Add from link** with `steggi-bernd/Songsta`; from 2026.9, unpack `songsta-home-assistant.zip` from the release into Home Assistant's configuration folder and restart it once.
+
+Then open **Settings → Extensions → Home Assistant** in Songsta and enter the code it shows in Home Assistant. A code is valid for ten minutes and only once; Songsta never needs a Home Assistant token, and the two talk only on your home network. Choose the speakers Songsta may play on, each with a starting and a highest volume, and MP3 for speakers that can't play the original file. Home Assistant gets a Songsta player for each in the same room, for voice ("play the evening mix in the kitchen", "what's playing?") and automations. The rooms show under Devices on the computer and the phone.
+
 ### Local-network permission
 
 Windows may block a renderer or paired phone from reaching the local files served by Songsta. If needed, use Songsta's offered private-network firewall rule. Do not open access on public networks just to make local casting work. Network isolation, device sleep or unsupported formats can also prevent playback; see [Troubleshooting](#troubleshooting).
@@ -332,7 +340,7 @@ The Android app has Home, Search/Explore, Your Library, album, artist and playli
 
 - Add local folders, connect Jellyfin, pair with the desktop or combine local and server music. Navidrome/Subsonic is currently desktop-only.
 - Pull down on Home to refresh library data. The greeting shows what is being read.
-- Swipe a song right to add it to the queue, hold to branch off, or swipe left to mute it. The song menu offers the corresponding actions.
+- Swipe a song right to add it to the queue, hold to branch off, or swipe left to mute it. The song menu offers the corresponding actions. Hold an album or a playlist in Your Library or Explore to add all of it to the queue.
 - Scroll below the player for lyrics, the upcoming queue and song facts; the half Camelot wheel can be swiped to explore keys.
 - Download songs, albums or playlists for offline use. The app can open from cached library data without a connection.
 - Set a second Jellyfin address for remote access, if your own network setup provides it. Original/Compact/Automatic quality choices and mobile data permissions help manage bandwidth.

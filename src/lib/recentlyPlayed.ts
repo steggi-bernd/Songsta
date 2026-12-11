@@ -16,6 +16,7 @@ import { useSettings } from "../stores/settings";
 import type { Track } from "../types";
 import { artistRoute, leadArtist } from "./libraryCore";
 import { collectionOf, type Collection, type Shelves } from "./libraryOrder";
+import { drawnSince } from "./queueAhead";
 
 const albumOf = (t: Track): string | null => (t.albumId?.startsWith("lib:album:") ? t.albumId : null);
 
@@ -79,9 +80,10 @@ function sharesMost(before: readonly Track[] | null, now: readonly Track[]): boo
 export function watchRecentlyPlayed(): () => void {
   let fromQueue: Track[] | null = null;
   const lookFrom = (): void => {
-    const { queue } = usePlayer.getState();
+    const { queue, drawn } = usePlayer.getState();
     if (queue === fromQueue && usePlayingFrom.getState().from) return;
-    const found = queue.length ? collectionOf(queue, shelves()) : null;
+    // What came by itself after the list isn't of it.
+    const found = collectionOf(queue.slice(0, drawnSince(queue, drawn)), shelves());
     if (found) usePlayingFrom.setState({ from: found });
     else if (queue !== fromQueue && !sharesMost(fromQueue, queue)) usePlayingFrom.setState({ from: null });
     fromQueue = queue;
@@ -104,8 +106,9 @@ export function watchRecentlyPlayed(): () => void {
       plays = undefined;
     }
     const started = s.playing && (!prev.playing || s.index !== prev.index || s.queue !== prev.queue || s.seekNonce !== prev.seekNonce);
-    if (!started) return;
-    if (plays === undefined) plays = collectionOf(s.queue, shelves());
+    const own = drawnSince(s.queue, s.drawn);
+    if (!started || s.index >= own) return;
+    if (plays === undefined) plays = collectionOf(s.queue.slice(0, own), shelves());
     // Only while plays are kept (Settings → Network & privacy).
     if (plays && useSettings.getState().recordListening) useLibraryOrder.getState().touch(plays);
   });

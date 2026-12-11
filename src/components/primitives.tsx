@@ -161,26 +161,32 @@ export function ShelfScroller({
  */
 export function Artwork({
   src,
+  fallbacks = [],
+  style,
   alt = "",
   className = "",
   iconClassName = "w-5 h-5",
   rounded = "rounded-lg",
 }: {
   src?: string;
+  fallbacks?: readonly string[];
+  style?: React.CSSProperties;
   alt?: string;
   className?: string;
   iconClassName?: string;
   rounded?: string;
 }) {
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<Set<string>>(() => new Set());
   // Original quality even for covers cached before the quality fix — small
   // placeholder URLs heal on sight instead of upscaling a 60px image.
-  const displaySrc = upgradeArtwork(src);
-  useEffect(() => setFailed(false), [displaySrc]);
+  const sources = [...new Set([src, ...fallbacks].map(upgradeArtwork).filter(Boolean))];
+  const sourceKey = JSON.stringify(sources);
+  const displaySrc = sources.find((url) => !failed.has(url));
+  useEffect(() => setFailed(new Set()), [sourceKey]);
 
-  if (!displaySrc || failed) {
+  if (!displaySrc) {
     return (
-      <div className={`grid place-items-center bg-ink-hi/[0.04] art-hairline ${rounded} ${className}`}>
+      <div style={style} className={`grid place-items-center bg-ink-hi/[0.04] art-hairline ${rounded} ${className}`}>
         <Music2 className={`${iconClassName} text-ink-ghost`} />
       </div>
     );
@@ -188,11 +194,12 @@ export function Artwork({
   return (
     <img
       src={displaySrc}
+      style={style}
       alt={alt}
       loading="lazy"
       decoding="async"
       draggable={false}
-      onError={() => setFailed(true)}
+      onError={() => setFailed((prev) => new Set(prev).add(displaySrc))}
       className={`object-cover bg-ink-hi/[0.04] art-hairline ${rounded} ${className}`}
     />
   );
@@ -506,7 +513,7 @@ export function PlayOverlay({ onClick, title = T("Play"), playing = false }: { o
           : "opacity-0 translate-y-1.5 pointer-events-none group-hover:opacity-100 group-hover:translate-y-0 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:translate-y-0 group-focus-within:pointer-events-auto focus-visible:opacity-100 focus-visible:translate-y-0 focus-visible:pointer-events-auto"
       }`}
     >
-      {playing ? <Pause className="w-[18px] h-[18px] fill-current" /> : <Play className="w-[18px] h-[18px] fill-current ml-0.5" />}
+      {playing ? <Pause className="w-[18px] h-[18px] fill-current" /> : <Play className="w-[18px] h-[18px] fill-current" />}
     </button>
   );
 }

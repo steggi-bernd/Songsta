@@ -82,6 +82,41 @@ export function buildGenreProfiles(tracks: Track[], known: Record<string, AlbumE
   }
   return profiles;
 }
+/**
+ * A song's genres chosen by hand (the user, 2026-12-05: "songs sollen individuell eingestuft werden können"): just
+ * those, in the order chosen — the graph's genre where it knows the name, else the name as given, a genre of the
+ * user's own. Its tags' other labels go: the choice is the song's genre now. Null for no usable choice.
+ */
+export function chosenProfile(chosen: readonly unknown[]): GenreProfile | null {
+  const ranked: GenreAssignment[] = [];
+  for (const raw of chosen) {
+    if (typeof raw !== "string" || !raw.trim()) continue;
+    const node = genreTerm(raw);
+    const id = node ? node.id : `own:${genreKey(raw)}`;
+    if (ranked.some((g) => g.id === id)) continue;
+    const name = node ? node.name : genreName(raw);
+    ranked.push({ id, name, score: 1, evidence: [{ source: "user", raw: name, weight: 1 }] });
+  }
+  return ranked.length ? { ranked, unmapped: [] } : null;
+}
+
+/** The chosen genres (the album edits' `genres`, kept under every id of a song) laid over the profiles found. */
+export function applyChosenGenres(
+  profiles: Map<string, GenreProfile>,
+  tracks: readonly Track[],
+  chosen: Record<string, string[]> | undefined,
+  copiesOf: (t: Track) => readonly Track[] = (t) => [t]
+): Map<string, GenreProfile> {
+  if (!chosen || !Object.keys(chosen).length) return profiles;
+  for (const t of tracks) {
+    const names = chosen[t.id] ?? copiesOf(t).map((c) => chosen[c.id]).find((v) => Array.isArray(v));
+    if (!Array.isArray(names)) continue;
+    const profile = chosenProfile(names);
+    if (profile) profiles.set(t.id, profile);
+  }
+  return profiles;
+}
+
 /** Unknown user-supplied labels stay available in the library and visible in the evidence view. */
 export function profileNames(p: GenreProfile): string[] {
   return [...new Set([...p.ranked.map(g => g.name), ...p.unmapped.map(genreName)])];

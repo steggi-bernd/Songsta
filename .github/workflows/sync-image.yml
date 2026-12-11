@@ -5,7 +5,9 @@
 # /health, and the apps tell when the service is too old for them.
 #
 # Also attaches songsta-sync.zip (the sync-server folder at that tag) to the
-# release, so the zip always matches the image.
+# release, so the zip always matches the image, and songsta-home-assistant.zip:
+# the integration to unpack into Home Assistant's configuration folder. Home
+# Assistant 2026.11 and newer takes it from the tag itself (Marketplace, hacs.json).
 #
 # Runs automatically on v* tags and manually via workflow_dispatch with a tag
 # (builds that tag; leave "attach" off to push the image only).
@@ -19,7 +21,7 @@ on:
         description: 'Release tag to build (e.g. v1.6.0)'
         required: true
       attach:
-        description: 'Attach songsta-sync.zip to that release'
+        description: 'Attach songsta-sync.zip and songsta-home-assistant.zip to that release'
         type: boolean
         default: true
   push:
@@ -81,17 +83,18 @@ jobs:
           grep -q "\"version\":\"${{ steps.meta.outputs.version }}\"" health.json
           docker rm -f check
 
-      - name: Attach songsta-sync.zip to the release
+      - name: Attach songsta-sync.zip and songsta-home-assistant.zip to the release
         if: ${{ github.event_name == 'push' || inputs.attach }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p out/songsta-sync
-          cp sync-server/Dockerfile sync-server/README.md sync-server/docker-compose.yml sync-server/server.mjs out/songsta-sync/
+          cp sync-server/Dockerfile sync-server/README.md sync-server/INTEGRATIONS.md sync-server/docker-compose.yml sync-server/server.mjs sync-server/ha.mjs sync-server/ha-replay.mjs sync-server/playback.mjs sync-server/integrations.mjs out/songsta-sync/
           (cd out && zip -r ../songsta-sync.zip songsta-sync)
+          zip -r songsta-home-assistant.zip custom_components/songsta
           # The release (often still a draft) is made after the tag is pushed.
           for i in $(seq 1 30); do
             gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && break
             sleep 20
           done
-          gh release upload "$TAG" songsta-sync.zip --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" songsta-sync.zip songsta-home-assistant.zip --clobber --repo "$GITHUB_REPOSITORY"

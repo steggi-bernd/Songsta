@@ -11,10 +11,12 @@ import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { unreadableSharedAnalysis } from "./qa-shared-analysis-stub.mjs";
 const require = createRequire(import.meta.url);
 
 const electronDir = fileURLToPath(new URL("../electron/", import.meta.url));
 const stubs = {
+  "passage-library": unreadableSharedAnalysis,
   transcode: `export const ffmpegStatus = () => ({ path: "C:/stand-in/ffmpeg.exe", version: "stand-in" });`,
   "local-library": `export const readLocalLibrary = () => globalThis.__lib;`,
 };
@@ -59,6 +61,7 @@ function load(root, lib) {
   };
   sandbox.globalThis = sandbox;
   sandbox.__lib = lib;
+  sandbox.__asked = asked;
   vm.runInNewContext(outputFiles[0].text, sandbox);
   return { api: module.exports, asked, sandbox };
 }

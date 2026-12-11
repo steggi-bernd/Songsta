@@ -157,6 +157,11 @@ declare class Media3PlayerModule extends NativeModule<Events> {
   pickFolder(): Promise<{ uri: string; name: string } | null>;
   /** Android's own picker; the chosen picture as a small data: address, or null. */
   pickImage(): Promise<string | null>;
+  /**
+   * A square cut of a data: picture (`left`, `top`, `side` in its own pixels), `size` px square as a JPEG of
+   * at most `maxChars` characters: a profile's round picture (2026-12-04). Null when it can't be made.
+   */
+  cropImage(dataUrl: string, left: number, top: number, side: number, size: number, maxChars: number): Promise<string | null>;
   /** Android's own "save as": the file made where somebody chose, or null. `size` is -1 when the place doesn't say. */
   pickSaveDocument(name: string, mimeType: string): Promise<PickedDocument | null>;
   /** Android's own picker for a file to open, or null. */
@@ -202,6 +207,8 @@ declare class Media3PlayerModule extends NativeModule<Events> {
   addItems(items: QueueItem[]): Promise<void>;
   insertItems(at: number, items: QueueItem[]): Promise<void>;
   removeItem(index: number): Promise<void>;
+  /** So many songs off the queue's front, all heard before the one playing. */
+  removeFront(count: number): Promise<void>;
   moveItem(from: number, to: number): Promise<void>;
   play(): Promise<void>;
   pause(): Promise<void>;

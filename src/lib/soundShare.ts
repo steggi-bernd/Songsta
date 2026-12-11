@@ -36,6 +36,11 @@ export interface WireSound {
   o?: number;
   h?: number;
   t?: number;
+  v?: number;
+  c?: number;
+  a?: number;
+  n?: number;
+  s?: SoundFacts["keyStatus"];
 }
 
 export interface SoundsDoc {
@@ -101,6 +106,11 @@ const round = (v: number, places: number): number => {
 /** A measurement as it travels. */
 export function toWireSound(f: SoundFacts): WireSound {
   const w: WireSound = { b: round(f.bpm, 1), k: Math.round(f.key), e: round(f.energy, 3), l: round(f.loudness, 1) };
+  if (f.analysisVersion !== undefined) w.v = f.analysisVersion;
+  if (f.keyConfidence !== undefined) w.c = round(f.keyConfidence, 3);
+  if (f.keyAgreement !== undefined) w.a = round(f.keyAgreement, 3);
+  if (f.keyWindows !== undefined) w.n = f.keyWindows;
+  if (f.keyStatus !== undefined) w.s = f.keyStatus;
   if (f.minor) w.m = 1;
   if (f.excerpt) w.x = 1;
   else {
@@ -126,6 +136,11 @@ export function fromWireSound(w: WireSound): SoundFacts {
     headDb: whole ? (w.h as number) : w.l,
     tailDb: whole ? (w.t as number) : w.l,
     ...(whole ? {} : { excerpt: true }),
+    ...(w.v !== undefined ? { analysisVersion: w.v } : {}),
+    ...(w.c !== undefined ? { keyConfidence: w.c } : {}),
+    ...(w.a !== undefined ? { keyAgreement: w.a } : {}),
+    ...(w.n !== undefined ? { keyWindows: w.n } : {}),
+    ...(w.s !== undefined ? { keyStatus: w.s } : {}),
   };
 }
 
@@ -141,12 +156,17 @@ function readWireSound(raw: unknown): WireSound | null {
   const r = object(raw);
   if (!within(r.b, 0, 400) || !within(r.k, -1, 11) || !Number.isInteger(r.k) || !within(r.e, 0, 1) || !within(r.l, -200, 20)) return null;
   const w: WireSound = { b: r.b, k: r.k, e: r.e, l: r.l };
+  if (within(r.v, 1, 1000) && Number.isInteger(r.v)) w.v = r.v;
+  if (within(r.c, 0, 1)) w.c = r.c;
+  if (within(r.a, 0, 1)) w.a = r.a;
+  if (within(r.n, 0, 1_000_000) && Number.isInteger(r.n)) w.n = r.n;
+  if (["known", "ambiguous", "changing", "insufficient"].includes(String(r.s))) w.s = r.s as WireSound["s"];
   if (r.m === 1) w.m = 1;
   if (r.x === 1) {
     w.x = 1;
     return w;
   }
-  if (within(r.i, 0, 7200) && within(r.o, 0, 7200) && within(r.h, -200, 20) && within(r.t, -200, 20)) {
+  if (within(r.i, 0, 604800) && within(r.o, 0, 604800) && within(r.h, -200, 20) && within(r.t, -200, 20)) {
     w.i = r.i;
     w.o = r.o;
     w.h = r.h;
@@ -195,6 +215,7 @@ const fixedPick = <T>(a: T, b: T): T => (JSON.stringify(a) <= JSON.stringify(b) 
 /** Of two measurements of one song: a whole one over one from a stretch, else the same one on every device. */
 function betterSound(a: WireSound, b: WireSound): WireSound {
   if (!a.x !== !b.x) return a.x ? b : a;
+  if ((a.v ?? 0) !== (b.v ?? 0)) return (a.v ?? 0) > (b.v ?? 0) ? a : b;
   return fixedPick(a, b);
 }
 

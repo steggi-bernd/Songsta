@@ -4,6 +4,7 @@ import { Chevron, Divider, ROW_INSET, SettingsGroup, SettingsRow, Switch, TEXT_I
 import {
   Activity,
   AppWindow,
+  Blocks,
   AudioLines,
   Tags,
   BarChart3,
@@ -75,6 +76,8 @@ import { SETTINGS_JUMP, type SettingsJump } from "../lib/settingsJump";
 import { MediaAnalysis } from "../components/MediaAnalysis";
 import { PrivacyBlock } from "./PrivacySettings";
 import { HomeLinkGroup } from "./HomeLinkSettings";
+import { HomeProfilesGroup } from "./HomeProfilesSettings";
+import { ExtensionsBlock } from "./HomeAssistantView";
 import { EQ_BANDS, listOutputDevices } from "../lib/audio";
 import type { OutputDeviceChoice } from "../lib/audio-output";
 import type { DiscordStatus } from "../../electron/discord";
@@ -921,7 +924,7 @@ function UpdateGroup() {
 
 /* ============================================================ the page's layout */
 
-type SettingsCategory = "playback" | "sound" | "lyrics" | "display" | "library" | "connections" | "privacy" | "startup" | "data" | "about";
+type SettingsCategory = "playback" | "sound" | "lyrics" | "display" | "library" | "connections" | "extensions" | "privacy" | "startup" | "data" | "about";
 
 const CATEGORIES: { key: SettingsCategory; label: string; blurb: string; icon: LucideIcon }[] = [
   { key: "playback", label: T("Playback"), blurb: T("How songs follow each other, and what plays when the list ends"), icon: CirclePlay },
@@ -930,13 +933,14 @@ const CATEGORIES: { key: SettingsCategory; label: string; blurb: string; icon: L
   { key: "display", label: T("Display"), blurb: T("Language, colours, and how the app moves"), icon: Palette },
   { key: "library", label: T("Library"), blurb: T("Your folders, your servers, and what fills the gaps"), icon: Library },
   { key: "connections", label: T("Sync & devices"), blurb: T("Your other devices, receivers and TVs, and Discord"), icon: MonitorSmartphone },
+  { key: "extensions", label: T("Extensions"), blurb: T("What Songsta works with: Home Assistant, built in"), icon: Blocks },
   { key: "privacy", label: T("Network & privacy"), blurb: T("What may go out to the internet, what's kept here, and where"), icon: ShieldCheck },
   { key: "startup", label: T("Startup & updates"), blurb: T("When Songsta opens, and how it stays up to date"), icon: Rocket },
   { key: "data", label: T("Your data"), blurb: T("Your listening, backups, and a fresh start"), icon: Database },
   { key: "about", label: T("About"), blurb: T("The version, and where Songsta comes from"), icon: Info },
 ];
 /** Each category's icon has a colour of its own in the list. */
-const CATEGORY_TINTS = ["#a78bfa", "#5eead4", "#f0abfc", "#fbbf24", "#7dd3fc", "#4ade80", "#60a5fa", "#fb7185", "#d4d4d8", "#a1a1aa"];
+const CATEGORY_TINTS = ["#a78bfa", "#5eead4", "#f0abfc", "#fbbf24", "#7dd3fc", "#4ade80", "#fdba74", "#60a5fa", "#fb7185", "#d4d4d8", "#a1a1aa"];
 
 /** Behind a category's name: a narrow, darkened strip of the library's own covers. Nothing without enough of them. */
 function CoverStrip() {
@@ -1630,6 +1634,7 @@ export function SettingsView() {
       <>
         <ServerSyncGroup />
         <HomeLinkGroup />
+        <HomeProfilesGroup />
         <SettingsGroup header={T("Receivers and TVs")}>
         <SettingsRow
           icon={Power}
@@ -1642,6 +1647,7 @@ export function SettingsView() {
         <DiscordGroup />
       </>
     ),
+    extensions: <ExtensionsBlock />,
     privacy: <PrivacyBlock />,
     startup: (
       <>

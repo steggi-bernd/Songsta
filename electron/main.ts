@@ -26,7 +26,7 @@ import * as subsonic from "./subsonic";
 import { indexLibraryLyrics, libraryLyrics, type LyricsRequest } from "./library-lyrics";
 import { saveLyricsIndexSync, searchLyrics } from "./lyrics-index";
 import { adoptSounds, analyseLibrarySound, configureSoundAnalysis, keepServerSound, measuredServerSongs, retrySkipped, saveSoundIndexSync, setSoundAnalysisEnabled, skippedSongs, skipServerSound, soundFacts, soundStatus } from "./sound-library";
-import { songDna, acousticGenre, cancelPassageScan, passageStatus, resetPassages, scanPassages, similarPassages } from "./passage-library";
+import { songDna, acousticGenre, cancelPassageScan, onPassageProgress, passageStatus, resetPassages, runningPassageScan, scanPassages, similarPassages } from "./passage-library";
 import * as meta from "./metadata";
 import * as songInfo from "./song-info";
 import * as listens from "./listens";
@@ -40,6 +40,7 @@ import * as persist from "./persist";
 import * as pip from "./pip";
 import * as stats from "./stats";
 import { isPeerAddress, proxyUrlForJellyfin, proxyUrlForLocalTrack, proxyUrlForPeer, proxyUrlForSubsonic, startStreamProxy } from "./stream-proxy";
+import { noteListening } from "./server-line";
 import * as transcode from "./transcode";
 import * as transition from "./data-transition";
 import { buildAppMenu, type MenuCommand, type MenuPlaybackState, type MenuWiring } from "./mac-menu";
@@ -596,6 +597,9 @@ function registerIpc(): void {
   ipc.handle("sound:status", () => soundStatus());
   ipc.handle("sound:facts", () => soundFacts());
   ipc.handle("passages:status", (_e, source) => passageStatus(source));
+  // The scan's progress as it goes: the top bar shows a running analysis wherever the user is.
+  onPassageProgress((source, status) => mainWindow?.webContents.send("passages:progress", source, status));
+  ipc.handle("passages:running", () => runningPassageScan());
   ipc.handle("passages:dna", (_e, id) => songDna(id));
   ipc.handle("passages:genre", (_e, id) => acousticGenre(id));
   ipc.handle("passages:scan", (_e, source) => scanPassages(source));
@@ -690,6 +694,8 @@ function registerIpc(): void {
     return proxyUrlForLocalTrack(key) ?? pathToFileURL(served).toString();
   });
   ipc.handle("library:trackerror", (_e, id: string) => trackUrlErrors.get(String(id ?? "")) ?? null);
+  // Song DNA's open card: a preview may start, the passage scan gives way on the server's line (server-line.ts).
+  ipc.on("server-line:hold", () => noteListening());
   // A song only a phone linked to this computer has: from its file server at home, through the proxy.
   ipc.handle("library:peerurl", async (_e, address: unknown) => {
     if (typeof address !== "string" || !isPeerAddress(address)) return null;
@@ -788,6 +794,9 @@ function registerIpc(): void {
   ipc.handle("homeSync:request", (_e, method: unknown, path: unknown, body: unknown, timeoutMs: unknown) =>
     homeSync.request(method, path, body, timeoutMs)
   );
+  // Home Assistant's Songsta integration: a code to link with, and unlinking (the Jellyfin key stays here).
+  ipc.handle("homeSync:haPair", () => homeSync.haPair());
+  ipc.handle("homeSync:haUnlink", () => homeSync.haUnlink());
 
   // Phones at home without a sync service: this computer is theirs (home-link.ts).
   ipc.handle("homeLink:status", () => homeLink.status());
@@ -843,10 +852,12 @@ function registerIpc(): void {
   ipc.on(
     "playback:event",
     (_e, ev: { type: string; track?: Track; positionSec?: number; playedSec?: number; deltaMs?: number }) => {
-      // Plays aren't kept while that's switched off (Settings → Network & privacy).
-      if (dataResetActive || !privacy().recordListening) return;
-      // A new listen re-arms the one-play rule (replays count, loops don't).
+      if (dataResetActive) return;
+      // Re-arm even a private start: this only clears transient credit state,
+      // so an earlier listen cannot affect recording enabled during this one.
       if (ev.type === "start" && ev.track?.id) stats.noteTrackStart(ev.track.id);
+      // Plays aren't kept while that's switched off (Settings → Network & privacy).
+      if (!privacy().recordListening) return;
       if ((ev.type === "progress" || ev.type === "stop" || ev.type === "pause") && ev.track && (ev.deltaMs ?? 0) > 0) {
         stats.recordListening(ev.track, ev.deltaMs as number);
       }
@@ -876,6 +887,9 @@ function registerIpc(): void {
   ipc.handle("startup:setOpenAtLogin", (_e, on: unknown) => startup.setOpenAtLogin(on === true));
 
   ipc.handle("stats:playcounts", () => stats.playCounts());
+  ipc.handle("stats:replay-read", (_e, server: string, name: string, owner?: string) => stats.readReplay(String(server).slice(0, 1000), String(name).slice(0, 80), typeof owner === "string" ? owner.slice(0, 160) : undefined));
+  ipc.handle("stats:replay-take", (_e, server: string, doc: unknown, ownId: string) => privacy().recordListening ? stats.takeReplay(String(server).slice(0, 1000), doc, String(ownId)) : false);
+  ipc.handle("stats:replay-keep", (_e, server: string) => stats.keepReplayHere(String(server).slice(0, 1000)));
   // The listening history (listens.ts): on this computer only — read a page, export it as CSV.
   ipc.handle("listens:page", (_e, before: unknown, limit: unknown) =>
     listens.readListens(typeof before === "number" ? before : undefined, Number(limit) || 100)
@@ -939,6 +953,7 @@ function registerIpc(): void {
     await persist.drainWrites();
     const data = path.join(app.getPath("userData"), "data");
     await fs.promises.rm(path.join(data, `${stats.HISTORY_STORE}.json`), { force: true });
+    await fs.promises.rm(path.join(data, "replay-state.json"), { force: true });
     await fs.promises.rm(path.join(data, "stats"), { recursive: true, force: true });
     stats.resetStats();
     return true;
@@ -1177,6 +1192,11 @@ function registerIpc(): void {
     const target = folders.find((f) => samePath(f, folder));
     if (!target || !isApprovedPath(target)) throw new Error("Choose one of your library folders");
     return archive.importArchive(zipPath, target);
+  });
+  // A Spotify export inside a ZIP (Exportify's "Export All", Spotify's data download): its files' text, nothing unpacked.
+  ipc.handle("library:readExportArchive", async (_e, zipPath: unknown) => {
+    if (typeof zipPath !== "string") throw new Error("Choose a .zip file");
+    return archive.readExportArchive(zipPath);
   });
   ipc.handle("app:revealPath", (_e, p: string) => {
     if (p && isApprovedPath(p)) shell.showItemInFolder(p);

@@ -14,7 +14,9 @@ import { useLibrary } from "../stores/library";
 import { useLibraryOrder } from "../stores/libraryOrder";
 import { useSettings } from "../stores/settings";
 import { useSmartPlaylists } from "../stores/smartPlaylists";
+import { useSongDna, type DnaEntry } from "../stores/songDna";
 import { useSound } from "../stores/sound";
+import { mergeDnaDocs, sameRelatives, wireRelatives, type DnaDoc, type WireDna } from "./dnaShare";
 import { albumRoute, parseRoute } from "./libraryCore";
 import { readExploreGroups, readGroups } from "./libraryGroups";
 import {
@@ -40,7 +42,7 @@ import {
 } from "./librarySync";
 import { storage } from "./persist";
 import { albumPictureToShare, keepSharedAlbumPicture } from "./pickPicture";
-import { keyChangesFor, keysDocOf, sharedFor, soundsDocOf, type KeysDoc, type SoundsDoc } from "./soundShare";
+import { keyChangesFor, keysDocOf, sharedFor, soundKeyOf, soundsDocOf, type KeysDoc, type SoundsDoc } from "./soundShare";
 import type { LibraryDocHost } from "./syncEngine";
 import type { Track } from "../types";
 
@@ -106,7 +108,7 @@ function quietly(change: () => void): void {
   }
 }
 
-const localChanges: Record<LibraryDocName, number> = { order: 0, groups: 0, albumedits: 0, albumpictures: 0, sounds: 0, keys: 0 };
+const localChanges: Record<LibraryDocName, number> = { order: 0, groups: 0, albumedits: 0, albumpictures: 0, sounds: 0, keys: 0, dna: 0 };
 const readAt: Partial<Record<LibraryDocName, number>> = {};
 let tell: ((name: LibraryDocName) => void) | null = null;
 
@@ -250,7 +252,11 @@ function applyGroups(doc: GroupsDoc): void {
     const { groups, exploreGroups } = useLibraryOrder.getState();
     const next: Partial<Pick<ReturnType<typeof useLibraryOrder.getState>, "groups" | "exploreGroups">> = {};
     if (doc.library?.v && canonical(doc.library.v) !== canonical(groups)) next.groups = readGroups(doc.library.v);
-    if (doc.explore?.v && canonical(doc.explore.v) !== canonical(exploreGroups)) next.exploreGroups = readExploreGroups(doc.explore.v);
+    if (doc.explore?.v) {
+      // A phone from before the Playlists tab sends none of its groups: those here stay.
+      const explore = readExploreGroups(doc.explore.v, exploreGroups);
+      if (canonical(explore) !== canonical(exploreGroups)) next.exploreGroups = explore;
+    }
     if (next.groups || next.exploreGroups) useLibraryOrder.setState(next);
   });
   useMoments.setState((m) => ({ libraryGroupsAt: doc.library?.at ?? m.libraryGroupsAt, exploreGroupsAt: doc.explore?.at ?? m.exploreGroupsAt }));
@@ -383,6 +389,58 @@ function soundsChanged(): void {
   );
 }
 
+/* ------------------------------------------------------------------ Song DNA, for the phone */
+
+/** The document as it last came (another computer's findings in it), and what this one found since. */
+let dnaKept: DnaDoc = {};
+let dnaFound: Record<string, WireDna> = {};
+
+/** This computer's findings on the document as it last came; nothing to say before the catalogue is read. */
+function readDna(): DnaDoc | null {
+  if (!useCatalog.getState().loaded) return null;
+  // Said once, they're part of what's here: the engine merges it with the service's copy before anything goes out.
+  if (Object.keys(dnaFound).length) {
+    dnaKept = mergeDnaDocs(dnaKept, { songs: dnaFound });
+    dnaFound = {};
+  }
+  return dnaKept;
+}
+
+/**
+ * Songs compared here (stores/songDna.ts: the one playing, the next, a page opened): their relatives get a
+ * moment and go out, unless they say what the document has already.
+ */
+function dnaCompared(entries: Record<string, DnaEntry>, before: Record<string, DnaEntry>): void {
+  let changed = false;
+  for (const [id, entry] of Object.entries(entries)) {
+    if (entry === before[id] || !entry.indexed) continue;
+    const song = copyOf(id);
+    const key = song ? soundKeyOf(song) : null;
+    if (!key) continue;
+    const r = wireRelatives(entry.relatives, copyOf);
+    if (sameRelatives((dnaFound[key] ?? dnaKept.songs?.[key])?.r, r)) continue;
+    dnaFound[key] = { at: now(), r };
+    changed = true;
+  }
+  if (changed) dnaSoon();
+}
+
+/** Findings go out at most every minute: a song and the next one are often compared together. */
+const DNA_EVERY_MS = 60_000;
+let dnaTimer: ReturnType<typeof setTimeout> | null = null;
+let dnaSaidAt = 0;
+function dnaSoon(): void {
+  if (dnaTimer) return;
+  dnaTimer = setTimeout(
+    () => {
+      dnaTimer = null;
+      dnaSaidAt = Date.now();
+      changedHere("dna");
+    },
+    Math.max(0, dnaSaidAt + DNA_EVERY_MS - Date.now())
+  );
+}
+
 /* ------------------------------------------------------------------ the engine's side */
 
 export function libraryDocHosts(): Partial<Record<LibraryDocName, LibraryDocHost>> {
@@ -393,6 +451,10 @@ export function libraryDocHosts(): Partial<Record<LibraryDocName, LibraryDocHost
     albumpictures: side("albumpictures", readPictures, (doc) => applyPictures(doc as AlbumPicturesDoc)),
     sounds: side("sounds", readSounds, (doc) => applySounds(doc as SoundsDoc)),
     keys: side("keys", readKeys, (doc) => applyKeys(doc as KeysDoc)),
+    // The computer finds them; it keeps the document so what it sends carries the others' findings too.
+    dna: side("dna", readDna, (doc) => {
+      dnaKept = doc as DnaDoc;
+    }),
   };
 }
 
@@ -457,11 +519,17 @@ export function watchLibraryDocs(onChange: (name: LibraryDocName) => void): () =
       if (!ready(useKeyEdits) || (s.keys === prev.keys && s.gone === prev.gone)) return;
       changedHere("keys");
     }),
+    // Songs compared here: the phone shows their passages (lib/dnaShare.ts).
+    useSongDna.subscribe((s, prev) => {
+      if (s.entries !== prev.entries) dnaCompared(s.entries, prev.entries);
+    }),
   ];
   return () => {
     tell = null;
     if (soundsTimer) clearTimeout(soundsTimer);
     soundsTimer = null;
+    if (dnaTimer) clearTimeout(dnaTimer);
+    dnaTimer = null;
     offs.forEach((off) => off());
   };
 }

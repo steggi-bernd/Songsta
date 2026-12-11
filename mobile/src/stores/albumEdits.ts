@@ -46,14 +46,14 @@ interface AlbumEditsState extends Saved {
   clear(): void;
 }
 
-const NONE: Saved = { artists: {}, mergedInto: {}, aliases: {}, songs: {}, titles: {}, covers: {}, stamps: {}, coverStamps: {} };
+const NONE: Saved = { artists: {}, mergedInto: {}, aliases: {}, songs: {}, titles: {}, covers: {}, genres: {}, stamps: {}, coverStamps: {} };
 
 /** The pictures' data as read from their files, by file: they don't change once written. */
 const pictureData = new Map<string, string>();
 
 function save(): void {
-  const { artists, mergedInto, aliases, songs, titles, covers, stamps, coverStamps } = useAlbumEdits.getState();
-  writeJson(FILE, { artists, mergedInto, aliases, songs, titles, covers, stamps, coverStamps } satisfies Saved);
+  const { artists, mergedInto, aliases, songs, titles, covers, genres, stamps, coverStamps } = useAlbumEdits.getState();
+  writeJson(FILE, { artists, mergedInto, aliases, songs, titles, covers, genres, stamps, coverStamps } satisfies Saved);
 }
 
 /** A short name from an album key, for its picture's file. */
@@ -213,6 +213,6 @@ export const usePutOnAlbum = create<{ track: Track | null; open(track: Track): v
 
 /** The edits as the library applies them. */
 export const albumEditsNow = (): AlbumEdits => {
-  const { artists, mergedInto, aliases, songs, titles, covers } = useAlbumEdits.getState();
-  return { artists, mergedInto, aliases, songs, titles, covers };
+  const { artists, mergedInto, aliases, songs, titles, covers, genres } = useAlbumEdits.getState();
+  return { artists, mergedInto, aliases, songs, titles, covers, genres };
 };

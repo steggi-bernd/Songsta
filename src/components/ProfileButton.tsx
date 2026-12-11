@@ -16,10 +16,22 @@ import { initialOf, othersAtHome, presenceOf, PROFILE_COLORS, type ProfileDoc } 
 import { leaveGuest, ownProfile, refreshHome, saveOwnProfile, useProfiles, visitProfile } from "../stores/profiles";
 import { useUI } from "../stores/ui";
 import { PairDialog } from "./PairDialog";
+import { DraftPicture, pictureFrom, ProfilePictureField, type PictureDraft } from "./ProfilePicture";
 import { ProtectionSection } from "./ProtectionParts";
 
 /** A person's round picture: their initial on their colour. */
-export function Avatar({ profile, size, className = "" }: { profile: Pick<ProfileDoc, "name" | "color">; size: number; className?: string }) {
+export function Avatar({ profile, size, className = "" }: { profile: Pick<ProfileDoc, "name" | "color" | "picture">; size: number; className?: string }) {
+  // A picture of its own (2026-12-04): round, with the profile's colour as a thin ring.
+  if (profile.picture)
+    return (
+      <img
+        aria-hidden
+        alt=""
+        src={profile.picture}
+        className={`shrink-0 rounded-full object-cover ${className}`}
+        style={{ width: size, height: size, boxShadow: `0 0 0 ${size >= 48 ? 2 : 1.5}px ${profile.color}` }}
+      />
+    );
   return (
     <span
       aria-hidden
@@ -66,16 +78,32 @@ export function EditProfileDialog({ onClose }: { onClose: () => void }) {
   const own = ownProfile();
   const [name, setName] = useState(own.name);
   const [color, setColor] = useState(own.color);
+  // A picture being cut, "remove", or null for the one there is (the user's pick A, 2026-12-04).
+  const [draft, setDraft] = useState<PictureDraft | "remove" | null>(null);
   // A service that keeps passwords: the protection part below (mockup A1, 2026-11-30).
   const protects = useProfiles((s) => s.protects);
-  const save = (): void => {
-    void saveOwnProfile({ name, color });
+  const save = async (): Promise<void> => {
+    let picture: string | null | undefined;
+    if (draft === "remove") picture = null;
+    else if (draft) {
+      try {
+        picture = await pictureFrom(draft);
+      } catch {
+        useUI.getState().toast(T("That picture can't be read"), "error");
+        return;
+      }
+    }
+    void saveOwnProfile({ name, color, picture });
     onClose();
   };
   return (
-    <Dialog label={T("Your profile")} onClose={onClose} width={protects ? 560 : 420}>
+    <Dialog label={T("Your profile")} onClose={onClose} width={protects ? 560 : 460}>
       <div className="mt-4 flex items-center gap-4">
-        <Avatar profile={{ name: name || own.name, color }} size={64} />
+        {draft && draft !== "remove" ? (
+          <DraftPicture draft={draft} size={64} ring={color} />
+        ) : (
+          <Avatar profile={{ name: name || own.name, color, picture: draft === "remove" ? undefined : own.picture }} size={64} />
+        )}
         <label className="min-w-0 flex-1">
           <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-ink-dim">{T("Name")}</span>
           <input
@@ -84,13 +112,16 @@ export function EditProfileDialog({ onClose }: { onClose: () => void }) {
             maxLength={40}
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") save();
+              if (e.key === "Enter") void save();
             }}
             className="mt-1 h-10 w-full rounded-xl bg-ink-hi/[0.08] px-3 text-[15px] text-ink-hi outline-none focus:ring-1 focus:ring-accent/60"
           />
         </label>
       </div>
-      <p className="mt-5 text-[11px] font-bold uppercase tracking-[0.08em] text-ink-dim">{T("Colour")}</p>
+      <ProfilePictureField current={own.picture} onDraft={setDraft} />
+      <p className="mt-5 text-[11px] font-bold uppercase tracking-[0.08em] text-ink-dim">
+        {T("Colour")} <span className="font-medium normal-case tracking-normal">· {T("for the ring, and without a photo")}</span>
+      </p>
       <div className="mt-2 flex flex-wrap gap-2.5">
         {PROFILE_COLORS.map((c) => (
           <button
@@ -105,13 +136,13 @@ export function EditProfileDialog({ onClose }: { onClose: () => void }) {
           </button>
         ))}
       </div>
-      <p className="mt-4 text-[12.5px] leading-snug text-ink-dim">{T("Your other devices show the same name and colour.")}</p>
+      <p className="mt-4 text-[12.5px] leading-snug text-ink-dim">{T("Your other devices show the same name, picture and colour.")}</p>
       {protects && <ProtectionSection />}
       <div className="mt-5 flex justify-end gap-2">
         <button onClick={onClose} className="h-9 rounded-full bg-ink-hi/[0.08] px-4 text-[13.5px] font-bold text-ink-hi hover:bg-ink-hi/[0.14]">
           {T("Cancel")}
         </button>
-        <button onClick={save} disabled={!name.trim()} className="h-9 rounded-full bg-white px-4 text-[13.5px] font-bold text-black disabled:opacity-50">
+        <button onClick={() => void save()} disabled={!name.trim()} className="h-9 rounded-full bg-white px-4 text-[13.5px] font-bold text-black disabled:opacity-50">
           {T("Save")}
         </button>
       </div>
@@ -280,6 +311,9 @@ export function ProfileButton() {
   const [dialog, setDialog] = useState<"edit" | "pair" | "join" | null>(null);
   const ref = useRef<HTMLDivElement | null>(null);
   const more = othersAtHome(home).length > 0;
+  // Only once somebody else is at home, or while visiting (the user's wish, 2026-12-04): until then pairing
+  // and joining a home start in Settings → Connections, as connecting always did (views/HomeProfilesSettings.tsx).
+  const shown = more || !!guest || !!dialog;
 
   useEffect(() => {
     if (!open) return;
@@ -297,6 +331,7 @@ export function ProfileButton() {
     };
   }, [open]);
 
+  if (!shown) return null;
   return (
     <div ref={ref} className="app-no-drag relative mr-1">
       <button

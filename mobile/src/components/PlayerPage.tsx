@@ -17,7 +17,7 @@ import { albumKeyOf, playingFrom } from "../playingFrom";
 import { playingNow } from "../quality";
 import { describePlayback, fmtTime, type Track } from "../shared";
 import { useCoverColor, useLibrary } from "../stores/library";
-import { usePlayer } from "../stores/player";
+import { listName, usePlayer } from "../stores/player";
 import { usePlaylists } from "../stores/playlists";
 import { feel } from "../stores/settings";
 import { colors, qualityColors } from "../theme";
@@ -147,7 +147,9 @@ export function PlayerPage({
   const insets = useSafeAreaInsets();
   const { width } = useSafeAreaFrame();
   const track = usePlayer((s) => s.queue[s.index]);
-  const context = usePlayer((s) => s.context);
+  const context = usePlayer(listName);
+  // Autoplay's song: it's from none of the lists that were started.
+  const atRandom = usePlayer((s) => !s.run && !!s.queue[s.index] && s.drawn.includes(s.queue[s.index].id));
   const playWhenReady = usePlayer((s) => s.playWhenReady);
   const shuffle = usePlayer((s) => s.shuffle);
   const repeat = usePlayer((s) => s.repeat);
@@ -172,9 +174,10 @@ export function PlayerPage({
 
   if (!track) return null;
   const titleWidth = width - SIDE * 2 - LIKE_ROOM + 9;
-  const from = playingFrom(context, track, { albums, artists, mixes, genres, playlists });
+  const listed = playingFrom(atRandom ? "" : context, track, { albums, artists, mixes, genres, playlists });
+  const from = atRandom ? { ...listed, label: T("Autoplay"), name: T("At random from your library") } : listed;
   const playing = playingNow(stream, format);
-  const OutputIcon = device ? (device.tv ? Tv : Speaker) : remote ? (remote.kind === "computer" ? Laptop : Smartphone) : OUTPUT_ICON[output.kind];
+  const OutputIcon = device ? (device.tv ? Tv : Speaker) : remote ? (remote.kind === "computer" ? Laptop : remote.kind === "room" ? Speaker : Smartphone) : OUTPUT_ICON[output.kind];
   const outputColor = !device && !remote && output.kind === "phone" ? colors.ink : colors.accent;
   const outputName = device?.name ?? remote?.name ?? output.name;
 
@@ -260,7 +263,7 @@ export function PlayerPage({
               <SkipBack size={30} color={colors.ink} fill={colors.ink} />
             </Pressable>
             <Pressable onPress={withFeel(toggle)} accessibilityLabel={playWhenReady ? T("Pause") : T("Play")} style={styles.playButton}>
-              {playWhenReady ? <Pause size={28} color="#121212" fill="#121212" /> : <Play size={28} color="#121212" fill="#121212" style={styles.playGlyph} />}
+              {playWhenReady ? <Pause size={28} color="#121212" fill="#121212" /> : <Play size={28} color="#121212" fill="#121212" />}
             </Pressable>
             <Pressable onPress={withFeel(next)} accessibilityLabel={T("Next")} style={styles.skipButton}>
               <SkipForward size={30} color={colors.ink} fill={colors.ink} />
@@ -340,7 +343,6 @@ const styles = StyleSheet.create({
   sideButton: { width: 48, height: 48, alignItems: "center", justifyContent: "center" },
   skipButton: { width: 56, height: 56, alignItems: "center", justifyContent: "center" },
   playButton: { width: 62, height: 62, borderRadius: 31, backgroundColor: colors.ink, alignItems: "center", justifyContent: "center" },
-  playGlyph: { marginLeft: 3 },
   onDot: { position: "absolute", bottom: 4, width: 4, height: 4, borderRadius: 2, backgroundColor: colors.accent },
   bottomRow: { flexDirection: "row", alignItems: "center", marginTop: 8, marginHorizontal: -9 },
   device: { flex: 1, minWidth: 44, height: 44, flexDirection: "row", alignItems: "center", gap: 7, paddingLeft: 9, paddingRight: 8 },

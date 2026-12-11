@@ -8,8 +8,9 @@
 import { create } from "zustand";
 import type { AlbumGenreEntry } from "../../electron/album-genres";
 import { songKey, useCatalog, versionsOf } from "../stores/catalog";
-import { useGenreEdits } from "../stores/genreEdits";
-import { buildGenreProfiles, classifyGenre, genreTerm, profileNames, type GenreProfile } from "./genreProfile";
+import { useAlbumEdits } from "../stores/albumEdits";
+import { moveGenreEdits } from "../stores/genreEdits";
+import { applyChosenGenres, buildGenreProfiles, classifyGenre, profileNames, type GenreProfile } from "./genreProfile";
 import { useSettings } from "../stores/settings";
 import type { Track } from "../types";
 import { albumKeyOf } from "./libraryCore";
@@ -94,17 +95,8 @@ export function watchAlbumGenres(): () => void {
     const { known } = useAlbumGenres.getState();
     const tracks = useCatalog.getState().tracks;
     const online = useSettings.getState().albumGenresOnline && serviceOn("musicbrainz");
-    const profiles = buildGenreProfiles(tracks, online ? known : {});
-    const edits = useGenreEdits.getState().genres;
-    for (const t of tracks) {
-      const ids = edits[t.id] ?? versionsOf(t).map(v => edits[v.id]).find(Boolean);
-      if (!Array.isArray(ids)) continue;
-      const ranked = ids.flatMap(id => {
-        const node = typeof id === "string" && genreTerm(id);
-        return node ? [{ id: node.id, name: node.name, score: 1, evidence: [{ source: "user" as const, raw: node.name, weight: 1 }] }] : [];
-      });
-      if (ranked.length) profiles.set(t.id, { ranked, unmapped: profiles.get(t.id)?.unmapped ?? [] });
-    }
+    // Genres chosen by hand win (the album edits, so they go to the other devices too).
+    const profiles = applyChosenGenres(buildGenreProfiles(tracks, online ? known : {}), tracks, useAlbumEdits.getState().genres, versionsOf);
     useAlbumGenres.setState({ voted: online ? votesFor(tracks, known) : new Map(), profiles });
   };
   const read = async (): Promise<void> => {
@@ -123,9 +115,13 @@ export function watchAlbumGenres(): () => void {
     void window.bytune?.albumGenresAsk([...albums.values()]).catch(() => 0);
     asked = true;
   };
+  // Genres chosen before they synced (Codex's store of them) move into the album edits once.
+  moveGenreEdits();
   void read().then(() => ask());
   const offAnswers = window.bytune?.onAlbumGenres(() => void read());
-  const offEdits = useGenreEdits.subscribe(revote);
+  const offEdits = useAlbumEdits.subscribe((s, prev) => {
+    if (s.genres !== prev.genres) revote();
+  });
   const offCatalog = useCatalog.subscribe((s, prev) => {
     if (s.tracks === prev.tracks) return;
     revote();

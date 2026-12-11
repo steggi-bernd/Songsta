@@ -12,6 +12,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { withoutOtherCopies } from "../lib/duplicates";
+import { drawnFrom, goesOn as goesOnByItself, putAhead, readRun, shuffleList, type LibraryRun } from "../lib/queueAhead";
 import * as rules from "../lib/queueCore";
 import type { ForeseenChange } from "../lib/queueEntries";
 import { placeOf, tendedBranches, type QueueBranch } from "../lib/queueSections";
@@ -20,6 +21,7 @@ import { placeOf, tendedBranches, type QueueBranch } from "../lib/queueSections"
 // hit disk/IPC several times a second.
 import { lazyJSONStorage } from "../lib/persist";
 import type { Track } from "../types";
+import { shuffleAfter, spreadTracks } from "../lib/variety";
 import { songKey } from "./catalog";
 import { isMuted } from "./muted";
 import { useSettings } from "./settings";
@@ -43,8 +45,8 @@ export function setPlayHook(hook: typeof playHook): void {
  * is for that one: one stream, wherever you stand (lib/homeSync.ts).
  */
 export interface Steering {
-  /** this list from this song; `keepOrder` when it's in its final order already */
-  play(tracks: Track[], start: number, keepOrder: boolean): void;
+  /** this list from this song; `keepOrder` when it's in its final order already; `run`: it goes on through the whole library there */
+  play(tracks: Track[], start: number, keepOrder: boolean, run?: LibraryRun): void;
   /**
    * What comes after the playing song, edited here: `all` when nothing comes after these, also what this
    * computer never saw of that queue; `line` when it was what was asked for by hand that went.
@@ -64,6 +66,11 @@ let steering: Steering | null = null;
 export function setSteering(next: Steering | null): void {
   steering = next;
 }
+
+/** While this computer follows another device, that one plays the queue and looks after it. */
+export const followsAnother = (): boolean => !!steering;
+/** What's asked for now goes to another device: the one followed, or the one music is being chosen for. */
+export const playsElsewhere = (): boolean => !!steering || !!playHook;
 
 /**
  * Told of an edit by place before it's made (an entry taken out, one moved), so the queue's entry ids
@@ -111,6 +118,10 @@ interface PlayerState {
   /** where the songs asked for by hand end in the queue, branches included: the next one asked for goes here */
   lineEnd: number;
   branches: QueueBranch[];
+  /** the songs put in by themselves once the list was through, by id: Autoplay's, or the run's (lib/queueAhead.ts) */
+  drawn: string[];
+  /** the whole library, shuffled, without an end: where it stands; null while something else was asked for */
+  run: LibraryRun | null;
   /** the volume of the device this computer follows */
   remoteVolume: number | null;
   /** bumped whenever the engine should hard-seek to `position` */
@@ -124,6 +135,8 @@ interface PlayerState {
   playQueue(tracks: Track[], startIndex?: number): void;
   /** A whole list from its Play or Shuffle button: nothing in it is asked for by name, so nothing muted plays. */
   playAll(tracks: Track[], random?: boolean): void;
+  /** The whole library from here on, shuffled and without an end: its first songs, and where the run stands after them (lib/goingOn.ts). */
+  playRun(tracks: Track[], run: LibraryRun): void;
   playTrack(track: Track): void;
   /** To a song of the queue. Shuffled and further down, it comes next: what it jumped stays to come, and Previous finds the song that was on. */
   jumpTo(at: number): void;
@@ -165,6 +178,8 @@ interface PlayerState {
   _setBuffering(buffering: boolean): void;
   _setError(error: string | null): void;
   _setSource(trackId: string, version: Track): void;
+  /** Songs drawn to come behind everything, and where the run stands after them (lib/goingOn.ts). */
+  _putAhead(tracks: Track[], run?: LibraryRun | null): void;
 }
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
@@ -194,6 +209,8 @@ export const usePlayer = create<PlayerState>()(
       unshuffled: null,
       lineEnd: 0,
       branches: [],
+      drawn: [],
+      run: null,
       remoteVolume: null,
       seekNonce: 0,
       error: null,
@@ -225,11 +242,14 @@ export const usePlayer = create<PlayerState>()(
         set({
           // Listening to another song. With nothing on, repeat-one may well be meant for this one.
           ...(playing && queue[index] && queue[index].id !== list[at].id ? leaving(repeat) : {}),
-          queue: shuffle ? [own[at], ...shuffled(own.filter((_, i) => i !== at))] : list,
+          // Shuffled with variety: artists spread over the list, an artist's albums taking turns (lib/variety.ts).
+          queue: shuffle ? [own[at], ...shuffleAfter(own[at], own.filter((_, i) => i !== at))] : list,
           index: shuffle ? 0 : at,
           unshuffled: shuffle ? own : null,
           lineEnd: 0,
           branches: [],
+          drawn: [],
+          run: null,
           playing: true,
           position: 0,
           error: null,
@@ -239,6 +259,31 @@ export const usePlayer = create<PlayerState>()(
       playAll(tracks, random = false) {
         const open = tracks.filter((t) => !isMuted(t.id));
         if (open.length) get().playQueue(open, random || get().shuffle ? Math.floor(Math.random() * open.length) : 0);
+      },
+
+      playRun(tracks, run) {
+        if (!tracks.length) return;
+        if (playHook?.(tracks, 0)) return;
+        if (steering) {
+          steering.play(tracks, 0, true, run);
+          return;
+        }
+        branchUndo.clear();
+        editAhead?.({ start: true });
+        set({
+          // It goes on and on: one song over and over isn't that. (Shuffle stays as it's set, for the next list.)
+          ...(get().repeat === "one" ? { repeat: "off" as const } : {}),
+          queue: tracks,
+          index: 0,
+          unshuffled: null,
+          lineEnd: 0,
+          branches: [],
+          drawn: tracks.map((t) => t.id),
+          run,
+          playing: true,
+          position: 0,
+          error: null,
+        });
       },
 
       playTrack(track) {
@@ -294,7 +339,7 @@ export const usePlayer = create<PlayerState>()(
         steering?.add(list);
         const { queue, index } = get();
         if (!queue.length) {
-          set({ queue: list, index: 0, playing: false, position: 0, lineEnd: 0 });
+          set({ queue: list, index: 0, playing: false, position: 0, lineEnd: 0, drawn: [], run: null });
           return 0;
         }
         // Behind what was asked for before; in the line already, it stays where it is (lib/queueCore.ts).
@@ -335,7 +380,7 @@ export const usePlayer = create<PlayerState>()(
         // From `keepFrom` on the queue stays: what the device that edited it knew nothing of. Cleared there: as if cleared here.
         const { cleared, state } = rules.replaceComing(get(), tracks, line, keepFrom, songKey);
         if (cleared) branchUndo.clear();
-        set(state);
+        set(cleared ? rules.clearComing(get(), drawnFrom(get(), get().drawn)) : state);
       },
 
       clearLine() {
@@ -350,7 +395,7 @@ export const usePlayer = create<PlayerState>()(
         if (!list.length) return;
         const { queue, index } = get();
         if (!queue.length) {
-          set({ queue: list, index: 0, playing: false, position: 0 });
+          set({ queue: list, index: 0, playing: false, position: 0, drawn: [], run: null });
           return;
         }
         const pos = clamp(Math.round(at), index + 1, queue.length);
@@ -388,7 +433,7 @@ export const usePlayer = create<PlayerState>()(
 
       clearUpcoming() {
         branchUndo.clear();
-        set(rules.clearComing(get()));
+        set(rules.clearComing(get(), drawnFrom(get(), get().drawn)));
         steering?.upcoming([], true);
       },
 
@@ -416,8 +461,9 @@ export const usePlayer = create<PlayerState>()(
         const goesOn = manual ? leaving(repeat) : {};
         let ni = index + 1;
         if (ni >= queue.length) {
-          // Skipping past the end with Autoplay on: what the queue's end does, as on the phone.
-          if (manual && (goesOn.repeat ?? repeat) !== "all" && useSettings.getState().autoplay && queueRanOut) {
+          // Skipping past the end with Autoplay on, or in a run through the library: what the queue's end does, as on the phone.
+          const { autoplay, skipEndsRepeatOne } = useSettings.getState();
+          if (manual && goesOnByItself({ run: get().run, autoplay, skipEndsRepeatOne, repeat: goesOn.repeat ?? repeat }) && queueRanOut) {
             queueRanOut();
             return;
           }
@@ -511,8 +557,9 @@ export const usePlayer = create<PlayerState>()(
           set({ shuffle: !shuffle });
           return;
         }
-        // What was asked to come next stays next; off, the list's own order again from the song playing on.
-        set(shuffle ? { shuffle: false, ...rules.shuffleOff(get(), isMuted) } : { shuffle: true, ...rules.shuffleOn(get(), shuffled) });
+        // What was asked to come next stays next, and what comes by itself after the list stays after it; off, the
+        // list's own order again from the song playing on.
+        set(shuffle ? { shuffle: false, ...rules.shuffleOff(get(), isMuted) } : { shuffle: true, ...shuffleList(get(), get().drawn, (songs) => spreadTracks(songs)) });
       },
 
       cycleRepeat() {
@@ -548,6 +595,10 @@ export const usePlayer = create<PlayerState>()(
         next[trackId] = version;
         set({ sources: next });
       },
+
+      _putAhead(tracks, run) {
+        set({ ...putAhead(get(), tracks, get().drawn).state, ...(run === undefined ? {} : { run }) });
+      },
     }),
     {
       name: "player",
@@ -568,6 +619,10 @@ export const usePlayer = create<PlayerState>()(
         }
         return s as PlayerState;
       },
+      merge: (persisted, current) => {
+        const s = persisted as Partial<PlayerState> | undefined;
+        return { ...current, ...s, drawn: Array.isArray(s?.drawn) ? s.drawn : [], run: readRun(s?.run) };
+      },
       storage: lazyJSONStorage<PlayerState>(),
       partialize: (s) =>
         ({
@@ -581,6 +636,8 @@ export const usePlayer = create<PlayerState>()(
           unshuffled: s.unshuffled,
           lineEnd: s.lineEnd,
           branches: s.branches,
+          drawn: s.drawn,
+          run: s.run,
         }) as unknown as PlayerState,
     }
   )

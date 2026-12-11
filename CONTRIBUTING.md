@@ -26,6 +26,7 @@ npm run dev
 |---|---|
 | `npm run dev` | Run the app in development with hot reload |
 | `npm test` | Run the unit tests (`node --test`) |
+| `npm run test:report` | Run the same tests and fixture preparation, save structured results and update `docs/TESTKATALOG.md` |
 | `npm run typecheck` | TypeScript check (`tsc --noEmit`) |
 | `npm run build` | Typecheck + build renderer and main process |
 | `npm run dist` | Full build + package for the current platform |
@@ -33,6 +34,8 @@ npm run dev
 | `npm run dist:mac` | DMG + ZIP, arm64 and x64, into `release/` (needs macOS) |
 
 Before opening a pull request, please make sure `npm run typecheck` and `npm test` pass.
+
+See the [test documentation](docs/TESTDOKUMENTATION.md) for native Electron checks, mobile validation, known limits and the latest [individual test results](docs/TESTKATALOG.md). The machine-readable report is saved to `.test-build/qa-test-results.json`; the Markdown catalog is kept in the repository.
 
 The Windows and macOS editions share one codebase: platform-specific behavior lives behind `process.platform` guards in `electron/main.ts`, `electron/mac-menu.ts`, `src/lib/platform.ts` and `src/lib/menuCommands.ts` — keep it that way, and check that changes work on both platforms (or are explicitly guarded).
 

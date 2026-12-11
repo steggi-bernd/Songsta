@@ -13,6 +13,10 @@ export interface SyncServiceOptions {
    * own service: the people it paired); null: in none.
    */
   home?: (userId: string) => { id: string; members: string[] } | null | Promise<{ id: string; members: string[] } | null>;
+  /** Home Assistant's bridge (sync-server/ha.mjs); never on a computer's own service, whatever this says. */
+  ha?: boolean;
+  /** Optional, isolated output-adapter protocol slots; no plugin code is loaded. Disabled with authenticate. */
+  adapters?: string[];
 }
 
 /** The service's handler, with what a computer's own service needs from it besides requests. */
@@ -23,6 +27,8 @@ export interface SyncHandler extends RequestListener {
   listensOf(userId: string): Promise<number>;
   /** a profile's "profile" document written (a person who just paired a device here) */
   putProfile(userId: string, doc: unknown): Promise<void>;
+  /** its timers stopped */
+  close(): void;
 }
 
 export declare function createSyncHandler(options: SyncServiceOptions): SyncHandler;

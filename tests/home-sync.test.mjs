@@ -54,7 +54,8 @@ const out = await build({
             usePlayer.subscribe((s, p) => follower?.(s, p));
             export function handOverToCast(f) { follower = f; globalThis.__audio.push("handOver"); }
             export function takeBackFromCast() { follower = null; globalThis.__audio.push("takeBack"); }
-            export function followClock(at, running) { globalThis.__clock = { at, running }; }`)
+            export function followClock(at, running) { globalThis.__clock = { at, running }; }
+            export function getPlaybackPosition() { return usePlayer.getState().position; }`)
         );
         b.onLoad({ filter: /[\\/]lib[\\/]cast\.ts$/ }, () => stub(`export const useCast = { getState: () => ({ active: null }) };`));
         b.onLoad({ filter: /[\\/]lib[\\/]serverSync\.ts$/ }, () => stub(`export const syncFavorites = async () => undefined;`));
@@ -656,4 +657,77 @@ test("a list the phone starts here with its order kept is a new list, though it 
   await until(() => player().queue.length === 3, "the new list");
   await until(() => service.docs.queue?.entries?.length === 3, "said with its entries");
   assert.notEqual(service.docs.queue.session, before);
+});
+
+test("another device hears from where on the songs came by themselves, and about a run through the library", async () => {
+  await playingHere(1);
+  usePlayer.setState({ queue: LIST.slice(0, 2), index: 1, drawn: [], run: null });
+  player()._putAhead([local.c, local.d]);
+  await until(() => service.docs.queue?.drawnFrom === 2, "said from where on they came by themselves");
+  assert.deepEqual(service.docs.queue.tracks.map((t) => t.title), ["A", "B", "C", "D"]);
+  assert.equal(service.docs.queue.run, undefined);
+  player().playRun([local.d, local.a], { seed: "abc", after: 0.25 });
+  await until(() => service.docs.queue?.run, "said the run");
+  assert.deepEqual(service.docs.queue.run, { seed: "abc", after: 0.25 });
+  assert.equal(service.docs.queue.drawnFrom, 0);
+  player()._putAhead([local.b], { seed: "abc", after: 0.5 });
+  await until(() => service.docs.queue?.run?.after === 0.5, "and how far it has come");
+  player().playQueue(LIST, 0);
+  await until(() => service.docs.queue && service.docs.queue.run === undefined, "and that it's over");
+  assert.equal(service.docs.queue.drawnFrom, undefined);
+});
+
+test("the music coming here from the phone goes on with its run, and knows which songs came by themselves; a song this computer lacks doesn't shift that", async () => {
+  await playingHere();
+  phone.silent();
+  const stranger = { id: "jf:x", title: "X", artist: "Elsewhere", album: "Far", duration: 100 };
+  phone.note("a", { queueId: "q-run", place: 1, doc: { drawnFrom: 3, run: { seed: "abc", after: 0.5 } } }, [stranger, wire("a"), wire("b"), stranger, wire("c"), wire("d")]);
+  usePlayer.setState({ playing: false });
+  phone.tell({ action: "takeOver" });
+  await until(() => player().playing && player().run, "takes the run");
+  assert.deepEqual(player().queue.map((t) => t.title), ["A", "B", "C", "D"]);
+  assert.equal(player().queue[player().index].title, "A");
+  assert.deepEqual(player().drawn, player().queue.slice(2).map((t) => t.id));
+  assert.deepEqual(player().run, { seed: "abc", after: 0.5 });
+  // Nonsense isn't a run.
+  phone.note("c", { queueId: "q-run2", place: 0, doc: { run: { seed: 7, after: "x" } } }, [wire("c"), wire("b")]);
+  usePlayer.setState({ playing: false });
+  phone.tell({ action: "takeOver" });
+  await until(() => player().playing && player().queue.length === 2, "takes the next list");
+  assert.equal(player().run, null);
+  assert.deepEqual(player().drawn, []);
+});
+
+test("the whole library asked for on the phone starts here as a run, with repeat-one off; a list without one is a list", async () => {
+  await playingHere(0);
+  usePlayer.setState({ repeat: "one" });
+  phone.tell({ action: "playList", tracks: [wire("d"), wire("b"), wire("a")], start: 0, keepOrder: true, run: { seed: "abc", after: 0.1 } });
+  await until(() => player().queue.length === 3, "the run's first songs");
+  assert.deepEqual(player().queue.map((t) => t.title), ["D", "B", "A"]);
+  assert.equal(player().index, 0);
+  assert.deepEqual(player().run, { seed: "abc", after: 0.1 });
+  assert.deepEqual(player().drawn, player().queue.map((t) => t.id));
+  assert.equal(player().repeat, "off");
+  phone.tell({ action: "playList", tracks: [wire("c"), wire("b")], start: 0, keepOrder: true });
+  await until(() => player().queue.length === 2, "a list");
+  assert.equal(player().run, null);
+  assert.deepEqual(player().drawn, []);
+});
+
+test("the whole library asked for here while the phone is followed: the phone gets the run, in its order, and nothing plays here", async () => {
+  await followingPhone("a");
+  player().playRun([local.c, local.a, local.d], { seed: "xyz", after: 0.3 });
+  await until(() => phone.heard("playList").length === 1, "asked the phone");
+  const asked = phone.heard("playList")[0];
+  assert.deepEqual(service.docs.queue.tracks.map((t) => t.title), ["C", "A", "D"]);
+  assert.equal(asked.start, 0);
+  assert.equal(asked.keepOrder, true);
+  assert.deepEqual(asked.run, { seed: "xyz", after: 0.3 });
+  assert.equal(useHomeSync.getState().followed?.id, "phone");
+  // The phone's word about it comes back with the run: the queue shown here says so.
+  phone.note("c", { queueId: "q-run3", place: 0, doc: { drawnFrom: 0, run: { seed: "xyz", after: 0.3 } } }, [wire("c"), wire("a"), wire("d")]);
+  phone.say("c", { queueId: "q-run3" });
+  await until(() => player().queue.length === 3 && player().run, "the phone's queue, with its run");
+  assert.deepEqual(player().queue.map((t) => t.title), ["C", "A", "D"]);
+  assert.equal(player().drawn.length, 3);
 });

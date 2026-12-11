@@ -11,10 +11,12 @@ import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { unreadableSharedAnalysis } from "./qa-shared-analysis-stub.mjs";
 const require = createRequire(import.meta.url);
 
 const electronDir = fileURLToPath(new URL("../electron/", import.meta.url));
 const stubs = {
+  "passage-library": unreadableSharedAnalysis,
   transcode: `export const ffmpegStatus = () => ({ path: "C:/stand-in/ffmpeg.exe", version: "stand-in" });`,
   "local-library": `export const readLocalLibrary = () => globalThis.__lib;`,
 };
@@ -56,6 +58,7 @@ function load(root, lib) {
   };
   sandbox.globalThis = sandbox;
   sandbox.__lib = lib;
+  sandbox.__asked = asked;
   vm.runInNewContext(outputFiles[0].text, sandbox);
   return { api: module.exports, asked };
 }
@@ -95,9 +98,9 @@ test("taken in: a file isn't measured again, a server song keeps what came, the 
     assert.equal(known["local:b"], undefined);
     assert.equal(first.api.adoptSounds([{ id: "local:a", facts: { ...whole, bpm: 50 } }]), 0, "measured here already: kept as it is");
     assert.equal(first.api.adoptSounds("nonsense"), 0);
-    // The analysis: only B is left to measure.
+    // Both files still need their DNA descriptors and the new multi-window analysis version.
     await first.api.analyseLibrarySound();
-    assert.deepEqual([...first.asked], [fileB]);
+    assert.deepEqual([...first.asked], [fileA, fileB]);
     first.api.saveSoundIndexSync();
 
     // The next start: what was taken in is still there, and A still isn't measured.

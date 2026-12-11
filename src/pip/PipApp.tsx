@@ -444,7 +444,7 @@ export function PipApp() {
                   <Loader2 className="h-5 w-5 animate-spin" />
                 ) : (
                   <span key={playing ? "pause" : "play"} className="icon-swap">
-                    {playing ? <SpPause className="h-5 w-5" /> : <SpPlay className="ml-0.5 h-5 w-5" />}
+                    {playing ? <SpPause className="h-5 w-5" /> : <SpPlay className="h-5 w-5" />}
                   </span>
                 )}
               </button>

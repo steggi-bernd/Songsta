@@ -25,8 +25,8 @@
  *  - while another device has the music: a "Playing on …" strip above the
  *    bar, tinted in the accent colour, with *Play here* to bring it back
  */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { AudioLines, ArrowLeftRight, Check, Heart, ListMusic, ListPlus, Loader2, Smartphone, Speaker } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { AudioLines, ArrowLeftRight, Check, Heart, Laptop, ListMusic, ListPlus, Loader2, Smartphone, Speaker } from "lucide-react";
 import {
   SpCheck,
   SpCoverNote,
@@ -59,7 +59,7 @@ import { isLibraryTrack } from "../lib/libraryTracks";
 import { ArtistLinks } from "./ArtistLinks";
 import { describePlayback, formatLine } from "../lib/playbackFormat";
 import { getPlaybackPosition } from "../lib/audio";
-import { DNA_COLORS, changeOver, dnaKnows, loadDna, passageHere, useSongDna, type DnaEntry } from "../stores/songDna";
+import { changeOver, passageHere, useSongDna, type DnaEntry } from "../stores/songDna";
 import { otherDevices, useHomeSync } from "../lib/homeSync";
 import { stopCasting, useCast, useVolumeTarget } from "../lib/cast";
 import { useDeviceNames } from "../stores/deviceNames";
@@ -154,8 +154,39 @@ function TrackMeta({ track, dna }: { track: Track | null; dna?: DnaEntry }) {
       <span className="block truncate text-[12px] leading-[17px] text-[#b3b3b3]">
         {library ? <ArtistLinks artist={track.artist} className="hover:text-white" /> : track.artist}
       </span>
-      {dna ? <PassageLine dna={dna} fallback={<PlaybackFormatLine track={track} />} /> : <PlaybackFormatLine track={track} />}
+      {dna ? <PassageLine dna={dna} track={track} fallback={<PlaybackFormatLine track={track} />} /> : <PlaybackFormatLine track={track} />}
     </div>
+  );
+}
+
+/**
+ * The line under the artist rolls like Home's greeting (LibraryFront's ticker): the new line comes up from
+ * below and pushes the one before off the top, so a shared passage doesn't just appear over the format line,
+ * and when it's over it leaves upwards again and the format line rolls back in (the user, 2026-12-11).
+ */
+function RollingLine({ id, children }: { id: string; children: React.ReactNode }) {
+  const [shown, setShown] = useState<{ id: string; node: React.ReactNode }>({ id, node: children });
+  const [before, setBefore] = useState<{ id: string; node: React.ReactNode } | null>(null);
+  if (shown.id !== id) {
+    setBefore(shown);
+    setShown({ id, node: children });
+  }
+  return (
+    <span className="relative block h-[17px] overflow-hidden">
+      {before && (
+        <span
+          key={`out-${before.id}`}
+          aria-hidden
+          className="pointer-events-none absolute inset-0 flex flex-col justify-end animate-ticker-out"
+          onAnimationEnd={() => setBefore(null)}
+        >
+          {before.node}
+        </span>
+      )}
+      <span key={id} className={`absolute inset-0 flex flex-col justify-end ${before ? "animate-ticker-in" : ""}`}>
+        {children}
+      </span>
+    </span>
   );
 }
 
@@ -163,29 +194,30 @@ function TrackMeta({ track, dna }: { track: Track | null; dna?: DnaEntry }) {
  * While the playing song is in a passage it shares with another (Song DNA), the line under the artist says
  * which, and a click changes over into that song at the same spot (the user's pick of 2026-11-27, mockup B).
  */
-function PassageLine({ dna, fallback }: { dna: DnaEntry; fallback: React.ReactNode }) {
+function PassageLine({ dna, track, fallback }: { dna: DnaEntry; track: Track; fallback: React.ReactNode }) {
   // Only entering or leaving a passage renders: the key, not every position.
   const key = usePlayer((s) => {
-    const here = passageHere(dna, s.position);
+    const here = passageHere(dna, s.position, track);
     return here ? `${here.relative.id}|${here.passage.a}` : null;
   });
-  const here = key ? passageHere(dna, usePlayer.getState().position) : null;
+  const here = key ? passageHere(dna, usePlayer.getState().position, track) : null;
   const other = useCatalog((s) => (here ? s.byId.get(here.relative.id) : undefined));
-  if (!here || !other) return <>{fallback}</>;
+  if (!here || !other) return <RollingLine id="format">{fallback}</RollingLine>;
   return (
-    <button
-      key={key ?? ""}
-      onClick={() => {
-        const now = passageHere(dna, getPlaybackPosition());
-        changeOver(other, now && now.relative.id === here.relative.id ? now.there : here.there);
-      }}
-      title={T("Change over to {title} at the same spot", { title: other.title })}
-      className="mt-0.5 flex max-w-full items-center gap-1.5 truncate text-[11.5px] font-bold leading-[16px] hover:underline animate-fade-in"
-      style={{ color: here.color }}
-    >
-      <ArrowLeftRight className="h-3 w-3 shrink-0" />
-      <span className="truncate">{T("Sounds like {title} here", { title: other.title })}</span>
-    </button>
+    <RollingLine id={`passage:${key}`}>
+      <button
+        onClick={() => {
+          const now = passageHere(dna, getPlaybackPosition(), track);
+          changeOver(other, now && now.relative.id === here.relative.id ? now.there : here.there);
+        }}
+        title={T("Change over to {title} at the same spot", { title: other.title })}
+        className="mt-0.5 flex max-w-full items-center gap-1.5 truncate text-[11.5px] font-bold leading-[16px] hover:underline"
+        style={{ color: here.color }}
+      >
+        <ArrowLeftRight className="h-3 w-3 shrink-0" />
+        <span className="truncate">{T("Sounds like {title} here", { title: other.title })}</span>
+      </button>
+    </RollingLine>
   );
 }
 
@@ -290,22 +322,9 @@ function DevicesButton() {
 
 export function PlayerBar() {
   const track = usePlayer((s) => s.queue[s.index] ?? null);
-  // Song DNA for the song on, once it has played a little: marks on the seek bar, the passage line.
+  // Prepared when selected and while next in the queue, independently of playback position. It says
+  // "Sounds like … here" under the title; the seek bar carries no passage marks (the user, 2026-12-04).
   const dna = useSongDna((s) => (track ? s.entries[track.id] : undefined));
-  // A scan of the passage index ended since it was asked: asked again (the marks shown stay till then).
-  const round = useSongDna((s) => s.round);
-  const heard = usePlayer((s) => s.position >= 8);
-  useEffect(() => {
-    if (track && heard && (!dna || dna.round !== round) && dnaKnows(track.id)) void loadDna(track.id).catch(() => undefined);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [track?.id, heard, dna, round]);
-  const dnaMarks = useMemo(
-    () =>
-      (dna?.relatives.filter((r) => !r.weak) ?? []).flatMap((r, i) =>
-        r.passages.map((p) => ({ from: p.a, length: p.length, color: DNA_COLORS[i % DNA_COLORS.length] }))
-      ),
-    [dna]
-  );
   const playing = usePlayer((s) => s.playing);
   const buffering = usePlayer((s) => s.buffering);
   const shuffle = usePlayer((s) => s.shuffle);
@@ -426,7 +445,7 @@ export function PlayerBar() {
     <footer className="shrink-0 z-30 bg-black px-2">
       {(castingTo || followed) && (
         <div className="mt-1.5 flex h-8 items-center gap-2 rounded-lg bg-accent/[0.16] pl-3 pr-1 text-[12.5px] font-semibold text-ink-hi ring-1 ring-inset ring-accent/40">
-          {castingTo ? <Speaker className="h-3.5 w-3.5 shrink-0 text-accent" /> : <Smartphone className="h-3.5 w-3.5 shrink-0 text-accent" />}
+          {castingTo || followed?.kind === "room" ? <Speaker className="h-3.5 w-3.5 shrink-0 text-accent" /> : followed?.kind === "computer" ? <Laptop className="h-3.5 w-3.5 shrink-0 text-accent" /> : <Smartphone className="h-3.5 w-3.5 shrink-0 text-accent" />}
           <span className="min-w-0 flex-1 truncate">{castingTo ? T("Playing on {castingLabel}", { castingLabel }) : T("Playing on {name}", { name: followed?.name ?? "" })}</span>
           <button
             onClick={() => (followed && !castingTo ? otherDevices.takeHere() : void stopCasting())}
@@ -531,12 +550,12 @@ export function PlayerBar() {
               </TransportButton>
             </div>
           </div>
-          <SeekBar thin marks={dnaMarks} />
+          <SeekBar thin />
         </div>
 
         {/* Right — lyrics, queue, volume, miniplayer, fullscreen. */}
         <div className="flex items-center justify-end">
-          <BarButton onClick={() => useUI.getState().navigate({ name: "songdna", param: track?.id })} title={T("Song DNA")}>
+          <BarButton onClick={() => useUI.getState().navigate({ name: "soundslike", param: track?.id })} title={T("Sounds like")}>
             <AudioLines size={16} />
           </BarButton>
           <BarButton onClick={toggleLyrics} title={T("Lyrics")} active={lyricsCenter}>

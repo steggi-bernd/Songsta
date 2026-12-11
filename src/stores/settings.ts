@@ -69,6 +69,8 @@ interface SettingsState {
   setupDone: boolean;
   /** lists downloaded as a whole: they stay whole (lib/keptLists.ts) */
   keptLists: string[];
+  /** Liked Songs' own picture, chosen by hand (a localart:// file on this computer); null: the heart */
+  likedCover: string | null;
   /** which device hangs on which input of a receiver (lib/devicePower.ts) */
   deviceLinks: DeviceLink[];
   /** TVs that took this app's code: they can be switched off from here (lib/tvRemote.ts) */
@@ -177,6 +179,7 @@ interface SettingsState {
   setNewVersion(v: NewVersionMemory): void;
   setSetupDone(v: boolean): void;
   setKeptLists(v: string[]): void;
+  setLikedCover(v: string | null): void;
   setDeviceLinks(v: DeviceLink[]): void;
   setPairedTvs(v: string[]): void;
   setPlayAhead(id: string, ms: number): void;
@@ -264,6 +267,7 @@ export const useSettings = create<SettingsState>()(
       newVersion: NO_VERSION_MEMORY,
       setupDone: false,
       keptLists: [],
+      likedCover: null,
       deviceLinks: [],
       pairedTvs: [],
       playAhead: {},
@@ -342,6 +346,7 @@ export const useSettings = create<SettingsState>()(
       setNewVersion: (newVersion) => set({ newVersion }),
       setSetupDone: (setupDone) => set({ setupDone }),
       setKeptLists: (keptLists) => set({ keptLists }),
+      setLikedCover: (likedCover) => set({ likedCover }),
       setDeviceLinks: (deviceLinks) => set({ deviceLinks }),
       setPairedTvs: (pairedTvs) => set({ pairedTvs }),
       setPairHinted: (pairHinted) => set({ pairHinted }),
@@ -397,12 +402,15 @@ export const useSettings = create<SettingsState>()(
       // An Application ID saved before Songsta had its own Discord application
       // ("discordClientId") was one the user had to make, named ByTune as the
       // app said then: Discord would go on showing that name, so it is let go.
+      // Explore's orders saved before a tab was there (Playlists, 2026-12-05)
+      // take that tab's own default.
       merge: (persisted, current) => {
         const saved = { ...(persisted ?? {}) } as Partial<SettingsState> & { librarySort?: string; discordClientId?: unknown };
         delete saved.discordClientId;
         const libraryOrder: LibraryOrder =
           saved.libraryOrder ?? (saved.librarySort === "alpha" || saved.librarySort === "artist" ? saved.librarySort : "played");
-        return { ...current, ...saved, libraryOrder };
+        const exploreSort = { ...DEFAULT_EXPLORE_SORTS, ...(saved.exploreSort ?? {}) };
+        return { ...current, ...saved, libraryOrder, exploreSort };
       },
     }
   )

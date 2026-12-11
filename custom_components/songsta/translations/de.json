@@ -1,0 +1,78 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Songstas Sync-Dienst finden",
+        "description": "Songstas Sync-Dienst läuft neben deinem Jellyfin-Server. Er wurde nicht von selbst gefunden: Gib seine Adresse ein.",
+        "data": {
+          "url": "Adresse des Sync-Dienstes"
+        },
+        "data_description": {
+          "url": "Zum Beispiel http://192.168.1.10:8196"
+        }
+      },
+      "code": {
+        "title": "Songsta verbinden",
+        "description": "Songstas Sync-Dienst gefunden: {url}.\n\nÖffne in Songsta auf deinem Computer Einstellungen → Erweiterungen → Home Assistant → Verbinden und gib den sechsstelligen Code ein, der dort steht.",
+        "data": {
+          "code": "Code aus Songsta"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Songsta neu verbinden",
+        "description": "Songsta unter {url} nimmt den Schlüssel dieses Home Assistant nicht mehr an: Dort wurde getrennt, oder ein anderes Home Assistant wurde verbunden.\n\nHol dir in Songsta einen neuen Code (Einstellungen → Erweiterungen → Home Assistant) und gib ihn hier ein.",
+        "data": {
+          "code": "Code aus Songsta"
+        }
+      }
+    },
+    "error": {
+      "invalid_url": "Das ist keine Adresse.",
+      "cannot_connect": "Dort antwortet nichts.",
+      "no_home_assistant": "Dieser Sync-Dienst kann Home Assistant noch nicht: Bring ihn auf den neuesten Stand.",
+      "invalid_code": "Der Code passt nicht. Ein Code gilt zehn Minuten und nur einmal.",
+      "too_many_tries": "Zu viele falsche Codes: Versuch es in ein paar Minuten noch einmal."
+    },
+    "abort": {
+      "already_configured": "Songsta ist schon eingerichtet.",
+      "reauth_successful": "Wieder verbunden."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "now_playing": {
+        "name": "Läuft gerade"
+      }
+    }
+  },
+  "services": {
+    "play": {
+      "name": "Abspielen",
+      "description": "Spielt einen Mix, eine Playlist, deine Lieblingssongs, ein Album, einen Künstler oder einen Song aus Songsta, nach Namen.",
+      "fields": {
+        "what": {
+          "name": "Was",
+          "description": "Ein Name, wie du ihn sagen würdest: „Morgen-Mix“, „Lange Abende“, „Lieblingssongs“, ein Album, ein Künstler oder ein Song."
+        },
+        "shuffle": {
+          "name": "Zufällig",
+          "description": "Gemischt. Ohne diese Angabe werden Lieblingssongs und Künstler gemischt, alles andere läuft der Reihe nach."
+        }
+      }
+    },
+    "play_mix": {
+      "name": "Mix starten",
+      "description": "Startet einen von Songstas Mixen; ohne Namen den Mix des Moments: was du um diese Zeit gewöhnlich hörst.",
+      "fields": {
+        "mix": {
+          "name": "Mix",
+          "description": "Der Name des Mixes. Leer für den Mix des Moments."
+        },
+        "shuffle": {
+          "name": "Zufällig",
+          "description": "Gemischt."
+        }
+      }
+    }
+  }
+}

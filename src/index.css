@@ -1438,14 +1438,25 @@ html.platform-mac body {
 }
 
 /* Song DNA's cards size from their own width (a half-screen window with both panels, German words): the
-   kinship word stands under the name until there's room beside it, the little ladder only when wide. */
+   kinship word stands under the name until there's room beside it. Closed, no little ladder (mockup E). */
 .dna-card { container-type: inline-size; }
-.dna-tag-inline, .dna-mini { display: none; }
+.dna-tag-inline { display: none; }
+/* A narrow card gives the title's column all the room (the tag under the title stays whole); a wide one keeps
+   the column to 300 px, the tag beside it and the rest to the right. */
 .dna-tag-below { display: inline-block; }
+.dna-spacer { display: none; }
 @container (min-width: 600px) {
   .dna-tag-inline { display: inline-block; }
   .dna-tag-below { display: none; }
+  .dna-who { max-width: 300px; }
+  .dna-spacer { display: block; }
 }
-@container (min-width: 880px) {
-  .dna-mini { display: block; }
+/* Song DNA's list (SoundsLikeView): on a narrow page the energy bar goes first and the columns sit closer, so
+   the title keeps its room; sized by the list's width, not the window's. */
+.fits-list { container-type: inline-size; }
+.fit-row { gap: 12px; }
+.fit-energy, .fit-wide { display: none; }
+@container (min-width: 620px) {
+  .fit-row { gap: 16px; }
+  .fit-energy, .fit-wide { display: block; }
 }

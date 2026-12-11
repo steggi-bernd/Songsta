@@ -831,6 +831,7 @@ function outputOf(zone: Zone): PlayerOutput {
     addItems: async (items) => zone.insert(zone.state.queue.length, items.map(songOf)),
     insertItems: async (at, items) => zone.insert(at, items.map(songOf)),
     removeItem: async (index) => zone.remove(index),
+    removeFront: async (count) => zone.removeFront(count),
     moveItem: async (from, to) => zone.move(from, to),
     play: async () => {
       if (zone.state.state !== "playing" && zone.state.state !== "loading") await zone.toggle();

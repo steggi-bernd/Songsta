@@ -23,6 +23,8 @@ interface AlbumEditsState extends AlbumEdits {
   setTitle(key: string, title: string | null): void;
   /** an album's picture; null goes back to the one its songs bring */
   setCover(key: string, cover: string | null): void;
+  /** a song's genres chosen by hand, under every id of it (`copies`); null goes back to the ones found for it */
+  setGenres(copies: string[], genres: string[] | null): void;
 }
 
 export const useAlbumEdits = create<AlbumEditsState>()(
@@ -34,6 +36,7 @@ export const useAlbumEdits = create<AlbumEditsState>()(
       songs: {},
       titles: {},
       covers: {},
+      genres: {},
 
       setArtists(key, credit) {
         set((s) => {
@@ -87,11 +90,22 @@ export const useAlbumEdits = create<AlbumEditsState>()(
           return { covers };
         });
       },
+
+      setGenres(copies, chosen) {
+        set((s) => {
+          const genres = { ...(s.genres ?? {}) };
+          for (const id of copies) {
+            if (chosen?.length) genres[id] = chosen;
+            else delete genres[id];
+          }
+          return { genres };
+        });
+      },
     }),
     {
       name: "album-edits",
       storage: createJSONStorage(() => storage),
-      partialize: (s) => ({ artists: s.artists, mergedInto: s.mergedInto, aliases: s.aliases, songs: s.songs, titles: s.titles, covers: s.covers }) as unknown as AlbumEditsState,
+      partialize: (s) => ({ artists: s.artists, mergedInto: s.mergedInto, aliases: s.aliases, songs: s.songs, titles: s.titles, covers: s.covers, genres: s.genres }) as unknown as AlbumEditsState,
     }
   )
 );

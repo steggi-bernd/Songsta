@@ -265,6 +265,13 @@ class Media3PlayerModule : Module() {
       }
     }.runOnQueue(Queues.MAIN)
 
+    /** A square cut of a picked picture as a small JPEG: a profile's round picture (2026-12-04). */
+    AsyncFunction("cropImage") { dataUrl: String, left: Double, top: Double, side: Double, size: Int, maxChars: Int, promise: Promise ->
+      thread(isDaemon = true) {
+        promise.resolve(runCatching { PickedImage.cropped(dataUrl, left, top, side, size, maxChars) }.getOrNull())
+      }
+    }
+
     /** Android's own "save as": where a file goes and its name; null when somebody changed their mind. */
     AsyncFunction("pickSaveDocument") { name: String, mimeType: String, promise: Promise ->
       val activity = appContext.currentActivity
@@ -610,6 +617,14 @@ class Media3PlayerModule : Module() {
 
     AsyncFunction("removeItem") { index: Int ->
       withPlayer { player -> player.removeMediaItem(index) }
+    }.runOnQueue(Queues.MAIN)
+
+    /** Songs heard long ago leave the front, in one go: one by one, each would tell of a place that's only passed through. */
+    AsyncFunction("removeFront") { count: Int ->
+      withPlayer { player ->
+        val heard = count.coerceAtMost(player.currentMediaItemIndex)
+        if (heard > 0) player.removeMediaItems(0, heard)
+      }
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("moveItem") { from: Int, to: Int ->

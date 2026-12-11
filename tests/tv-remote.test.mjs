@@ -8,15 +8,19 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 globalThis.__store = new Map();
+globalThis.__tvTls = tls;
+globalThis.__tvPorts = new Map();
 const stubs = {
   name: "stubs",
   setup(b) {
+    b.onResolve({ filter: /^tls$/ }, () => ({ path: "tls", namespace: "stub" }));
     b.onResolve({ filter: /^\.\/(persist|secrets)$/ }, (a) => ({ path: a.path.slice(2), namespace: "stub" }));
     b.onLoad({ filter: /.*/, namespace: "stub" }, (a) => ({
       loader: "js",
       contents: {
         persist: "export const readData = (n) => globalThis.__store.get(n) ?? null; export const writeData = async (n, v) => { globalThis.__store.set(n, v); };",
         secrets: "export const sealSecret = (s) => 'sealed:' + s; export const openSecret = (s) => (typeof s === 'string' && s.startsWith('sealed:') ? s.slice(7) : null);",
+        tls: "export const connect = (options, ready) => globalThis.__tvTls.connect({ ...options, port: globalThis.__tvPorts.get(options.port) ?? 0 }, ready);",
       }[a.path],
     }));
   },
@@ -148,14 +152,21 @@ function pairingTv({ refuse = false } = {}) {
   };
 }
 
-/** The stand-in on the port the protocol fixes. */
+/** Real TLS on isolated ephemeral ports: never contact another test run or a real local TV service. */
 async function onPort(port, handler) {
   const own = desk.makeCertificate("Stand-in TV");
   const server = tls.createServer({ key: own.key, cert: own.cert, requestCert: true, rejectUnauthorized: false }, (socket) => handler(socket, own));
+  const sockets = new Set();
+  server.on("connection", socket => { sockets.add(socket); socket.once("close", () => sockets.delete(socket)); });
+  const close = server.close.bind(server);
+  server.close = callback => { for (const socket of sockets) socket.destroy(); return close(callback); };
   await new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(port, "127.0.0.1", resolve);
+    server.listen(0, "127.0.0.1", resolve);
   });
+  const isolated = server.address().port;
+  globalThis.__tvPorts.set(port, isolated);
+  server.once("close", () => { if (globalThis.__tvPorts.get(port) === isolated) globalThis.__tvPorts.delete(port); });
   return server;
 }
 

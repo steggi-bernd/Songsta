@@ -18,6 +18,7 @@ import {
   Volume2,
   VolumeX,
   Speaker,
+  Tags,
 } from "lucide-react";
 import { downloadForOffline, getDownload, removeOfflineCopy, SERVER_SONG } from "./downloads";
 import { playlistListKey } from "./keptLists";
@@ -31,6 +32,7 @@ import { startZone } from "./zones";
 import { useDeviceNames } from "../stores/deviceNames";
 import { useLibrary, type Playlist } from "../stores/library";
 import { useSettings } from "../stores/settings";
+import { openGenreEditor } from "../stores/genreEditor";
 import { isMuted, useMuted } from "../stores/muted";
 import { usePlayer } from "../stores/player";
 import { useUI, type MenuItem } from "../stores/ui";
@@ -75,7 +77,8 @@ export function trackMenuItems(track: Track, from?: TrackSource): MenuItem[] {
   const liked = lib.isLiked(track.id);
 
   const items: MenuItem[] = [
-    { label: T("Song DNA"), icon: Disc3, action: () => useUI.getState().navigate({ name: "songdna", param: track.id }) },
+    // Klingt wie, with Song DNA in it since mockup E (views/SoundsLikeView.tsx).
+    { label: T("Sounds like"), icon: Disc3, action: () => useUI.getState().navigate({ name: "soundslike", param: track.id }) },
     {
       label: T("Play now"),
       icon: Play,
@@ -118,6 +121,8 @@ export function trackMenuItems(track: Track, from?: TrackSource): MenuItem[] {
         useUI.getState().toast(nowMuted ? T("“{title}” is skipped from now on", { title: track.title }) : T("“{title}” plays again", { title: track.title }));
       },
     },
+    // A song's genres by hand (components/SongGenreEditor.tsx; the user, 2026-12-05).
+    { label: T("Edit genres…"), icon: Tags, action: () => openGenreEditor([track]) },
   ];
 
   // Straight to a device, next to whatever plays here. Those that a look around the network found.
@@ -293,25 +298,30 @@ export function playlistHeaderItems(playlist: Playlist): MenuItem[] {
           },
         ]
       : []),
-    {
-      label: T("Delete playlist"),
-      icon: Trash2,
-      danger: true,
-      action: () => {
-        useUI.getState().openDialog({
-          title: T("Delete \"{name}\"?", { name: playlist.name }),
-          body: T("This can't be undone. The tracks themselves aren't affected."),
-          confirmLabel: T("Delete"),
-          danger: true,
-          onConfirm: () => {
-            useLibrary.getState().deletePlaylist(playlist.id);
-            useUI.getState().navigate({ name: "playlists" });
-            useUI.getState().toast(T("Playlist deleted"), "info");
-          },
-        });
-      },
-    },
+    playlistDeleteItem(playlist),
   ];
+}
+
+/** "Delete playlist", asking first. The playlist's own page has it in its "More" menu beside the edit and download buttons. */
+export function playlistDeleteItem(playlist: Playlist): MenuItem {
+  return {
+    label: T("Delete playlist"),
+    icon: Trash2,
+    danger: true,
+    action: () => {
+      useUI.getState().openDialog({
+        title: T("Delete \"{name}\"?", { name: playlist.name }),
+        body: T("This can't be undone. The tracks themselves aren't affected."),
+        confirmLabel: T("Delete"),
+        danger: true,
+        onConfirm: () => {
+          useLibrary.getState().deletePlaylist(playlist.id);
+          useUI.getState().navigate({ name: "playlists" });
+          useUI.getState().toast(T("Playlist deleted"), "info");
+        },
+      });
+    },
+  };
 }
 
 /** File a playlist into a library folder (or back out to the top level). */

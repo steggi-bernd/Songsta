@@ -1,19 +1,24 @@
 /**
- * Shelf tiles for the library: albums, artists and mixes, in the same shape
- * as the catalogue cards (Cards.tsx) — square cover over title/subtitle, the
- * translucent tile fading in on hover, a play button over the cover.
+ * Shelf tiles for the library: albums, artists, genres, playlists and mixes,
+ * in the same shape as the catalogue cards (Cards.tsx) — square cover over
+ * title/subtitle, the translucent tile fading in on hover, a play button over
+ * the cover.
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { resolveArtistAbout } from "../lib/artistAbout";
 import { resolveArtistImages } from "../lib/songInfo";
 import type { LibAlbum, LibGenre } from "../lib/catalogIndex";
+import type { PlaylistEntry } from "../lib/exploreRows";
+import { LikedListCover } from "./LikedCover";
 import { trackAvailable } from "../stores/availability";
 import { sameSong, songKey } from "../stores/catalog";
 import { usePlayer } from "../stores/player";
 import { tintHoverHandlers, useUI } from "../stores/ui";
 import type { Track } from "../types";
 import { Artwork, PlayOverlay } from "./primitives";
+import { PauseGlyph, PlayGlyph } from "./PlayGlyph";
 import { useDrag } from "../lib/dnd";
+import { drawnSince } from "../lib/queueAhead";
 import { T } from "../lib/i18n";
 
 const NO_TRACKS: Track[] = [];
@@ -28,13 +33,16 @@ const NO_TRACKS: Track[] = [];
 export function useCollectionPlayback(tracks: Track[], exact = false): { active: boolean; playing: boolean } {
   const currentId = usePlayer((s) => s.queue[s.index]?.id ?? null);
   const queue = usePlayer((s) => (exact ? s.queue : null));
+  const drawn = usePlayer((s) => s.drawn);
   const playing = usePlayer((s) => s.playing);
   const active = useMemo(() => {
     if (!currentId || !tracks.some((t) => sameSong(t.id, currentId))) return false;
     if (!queue) return true;
     const keys = new Set(tracks.map((t) => songKey(t.id)));
-    return queue.every((q) => keys.has(songKey(q.id)));
-  }, [tracks, currentId, queue]);
+    // What comes by itself after the list isn't of it.
+    const own = queue.slice(0, drawnSince(queue, drawn));
+    return own.length > 0 && own.every((q) => keys.has(songKey(q.id)));
+  }, [tracks, currentId, queue, drawn]);
   return { active, playing: active && playing };
 }
 
@@ -235,6 +243,44 @@ export function GenreTile({ genre, fluid }: { genre: LibGenre; fluid?: boolean }
   );
 }
 
+/** Where one of Explore's playlists opens: Liked Songs' own page, a smart playlist's, or the playlist's. */
+export function openPlaylistEntry(list: PlaylistEntry): void {
+  const { navigate } = useUI.getState();
+  if (list.kind === "liked") navigate({ name: "library", param: "liked" });
+  else if (list.kind === "smart") navigate({ name: "smart", param: list.id });
+  else navigate({ name: "playlist", param: list.id });
+}
+
+const TILE_ART = "rounded-xl transition-transform duration-300 ease-out origin-top group-hover:scale-[1.05]";
+
+/** A playlist of Explore's: the picture chosen for it, the heart for Liked Songs, else a collage of its covers, as its page shows it. */
+export function PlaylistTile({ list, fluid }: { list: PlaylistEntry; fluid?: boolean }) {
+  const { active, playing } = useCollectionPlayback(list.tracks);
+  const thumb = list.cover ?? list.tracks.find((t) => t.thumb)?.thumb ?? "";
+  const drag = useDrag({ collection: { title: list.name, sub: list.kind === "smart" ? T("Smart playlist") : T("Playlist"), thumb, tracks: list.tracks } });
+  const n = list.tracks.length;
+  const songs = `${n} ${n === 1 ? T("song") : T("songs")}`;
+  return (
+    <Tile
+      dragProps={drag.props}
+      fluid={fluid}
+      thumb={thumb}
+      title={list.name}
+      subtitle={list.kind === "smart" ? `${T("Smart playlist")} · ${songs}` : songs}
+      onOpen={() => openPlaylistEntry(list)}
+      onPlay={playOrToggle(active, () => playCollection(list.tracks))}
+      playing={playing}
+      art={
+        list.kind === "liked" ? (
+          <LikedListCover className={`w-full aspect-square ${TILE_ART}`} heartClassName="w-14 h-14" />
+        ) : list.cover ? undefined : (
+          <CoverCollage tracks={list.tracks} className={TILE_ART} />
+        )
+      }
+    />
+  );
+}
+
 /** 2×2 cover collage — mixes and smart playlists. */
 export function CoverCollage({ tracks, className = "" }: { tracks: Track[]; className?: string }) {
   const covers: string[] = [];
@@ -294,16 +340,7 @@ export function BigPlayButton({
       aria-label={title}
       className="w-14 h-14 shrink-0 rounded-full bg-primary text-on-primary grid place-items-center shadow-float hover:scale-105 active:scale-95 transition-transform"
     >
-      {playing ? (
-        <svg viewBox="0 0 24 24" className="w-6 h-6 fill-current" aria-hidden>
-          <rect x="6" y="5" width="4" height="14" rx="1" />
-          <rect x="14" y="5" width="4" height="14" rx="1" />
-        </svg>
-      ) : (
-        <svg viewBox="0 0 24 24" className="w-6 h-6 fill-current ml-0.5" aria-hidden>
-          <path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14z" />
-        </svg>
-      )}
+      {playing ? <PauseGlyph /> : <PlayGlyph />}
     </button>
   );
 }
@@ -337,9 +374,7 @@ export function QuickTile({ title, thumb, art, onOpen, onPlay, className }: { ti
         }}
         className="w-9 h-9 shrink-0 rounded-full bg-primary text-on-primary grid place-items-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 shadow-float transition-opacity hover:scale-105"
       >
-        <svg viewBox="0 0 24 24" className="w-4 h-4 fill-current ml-0.5" aria-hidden>
-          <path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14z" />
-        </svg>
+        <PlayGlyph className="w-4 h-4" />
       </button>
       )}
     </div>

@@ -8,6 +8,14 @@ It holds no music and has no accounts of its own: a client signs in with its Jel
 
 An app from before a document never asks for it, and a new app finding a service from before a document keeps that part on the device until the service is updated: updating the service doesn't break older apps, and updating an app doesn't need the service updated first.
 
+Replay shares measured listening time through the revisioned `replay` document, separately from the play journal's song lengths. Each device owns its totals; a newer snapshot replaces its earlier one. Imported plays are excluded before sharing and replaced by measured totals when available, so they count once. Update the desktop app, phone app and service for matching measured Replay statistics. The service bundled with the desktop app updates with it.
+
+Existing measured desktop history is retained and can be shared. Old phone plays contain song lengths rather than measured time and remain explicitly marked estimates. Removing a device's shared plays also removes its shared Replay totals; devices that already received them keep their copy, as with the play journal.
+
+Profile access grants are bound to the authenticated login as well as the device ID. Changing an app's client version keeps access; a different login cannot reuse a granted device ID. Grants from versions without this binding require the profile password once again. When a device gives the password again after signing in anew, its older grants for that profile are removed instead of staying listed beside the new one; other devices keep theirs. Concurrent grants and revocations are committed individually so that neither overwrites the other.
+
+Song DNA reaches the phones through the merged `dna` document: for each song a computer compared, the songs it shares passages with and where. Only computers compare songs; phones read the document. With a service from before it, Song DNA stays on the computers.
+
 ## Running it
 
 Each Songsta release comes with a ready image, `ghcr.io/steggi-bernd/songsta-sync`, for amd64 and arm64 (a Raspberry Pi too). On the machine with your Jellyfin container, in this folder or the unpacked `songsta-sync.zip` from the [Releases page](https://github.com/steggi-bernd/Songsta/releases/latest), put your settings in a file `.env` next to `docker-compose.yml`:
@@ -106,6 +114,24 @@ Commands stay for 60 seconds, also through a restart of the service (`inbox.json
 A document file the service can't read is kept aside as `<name>.json.unreadable-<time>`. A merged document goes on from its newest readable version under `versions/`, numbered past what any device may know, so the apps merge their own copies back in. Without such a version it stays shut (HTTP 423) until the file is restored, and nothing is written over it. The other documents carry on, and `queue`, `position`, `likes` and `muted` simply start afresh.
 
 `GET /health` answers without a login and lists the documents this service keeps and what else it can do (`features`). An app goes the newer ways only with a service that says it can.
+
+## Home Assistant integration (unreleased)
+
+The current source includes an optional bridge for Jellyfin-backed rooms. The dedicated service enables it by default; `SONGSTA_HA=off` disables it. A computer's own phone-at-home service does not provide it. Pairing requires a Jellyfin administrator on the home network, and each speaker must be explicitly enabled.
+
+The bridge exposes Songsta's own `/v1/ha` protocol. The companion integration is included in `custom_components/songsta`. In Home Assistant 2026.11 and newer, add `steggi-bernd/Songsta` under **Settings → Marketplace → Add from link** and install it there (older versions with HACS: as a custom repository of the type integration). Without either, unpack `songsta-home-assistant.zip` from Releases into Home Assistant's configuration folder and restart HA. Home Assistant never fetches it by itself, and updating this service doesn't update the integration. Songsta's desktop page under **Settings → Extensions → Home Assistant** provides pairing, speaker approval, volume limits and connection status. Add Songsta under HA's Devices & services and enter the code from the app. A general plugin loader is not provided.
+
+The bridge keeps queues on the sync service and uses revocable song tickets for streams and covers. New Replay contributions use time in reported playing states; old full-length estimates remain marked as estimates. Configure the service process's time zone consistently when local hour/day statistics matter. Unlinking revokes the integration key and pending requests; changing the owner also revokes old song tickets. A speaker may still hold bytes it already buffered.
+
+The service modules must ship together: `server.mjs`, `ha.mjs`, `ha-replay.mjs`, `playback.mjs` and `integrations.mjs`. See the [bridge test report](../docs/HA-PLUGIN-PRUEFUNG.md) and [translation audit](../docs/FEHLENDE-UEBERSETZUNGEN.md) (German) for tested behavior and remaining integration checks.
+
+## Shared playback core and integration API
+
+The HA bridge now uses the shared `playback.mjs` engine. Its existing paths, keys, room ids and stored data remain compatible. Optional output-adapter slots expose the same queue, streaming and playback functions without Home Assistant-specific player ids, under `/v1/integrations/<id>`. Each slot has its own owner, credentials, players and persisted queues. Additional read/control clients use individually revocable scoped keys.
+
+The standalone service enables a `generic` slot by default; `SONGSTA_ADAPTERS=generic,mqtt,music-assistant` reserves more slots, and an empty value disables them. Slot names do not install MQTT or Music Assistant implementations. `SONGSTA_HA` controls the HA adapter independently. The built-in desktop UI manages HA; a general plugin loader is not included.
+
+The API adds queue controls, stable content references, complete room status, long-poll status events, bounded command retry deduplication and output execution receipts. See the [integration API contract](INTEGRATIONS.md) for pairing, scopes, payloads, limits and adapter responsibilities. A separate output adapter must execute commands and report player state; configuring a slot alone cannot play music.
 
 ## Without Docker
 

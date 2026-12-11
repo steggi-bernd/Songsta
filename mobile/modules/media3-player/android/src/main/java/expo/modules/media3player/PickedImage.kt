@@ -45,6 +45,29 @@ internal object PickedImage {
     return null
   }
 
+  /**
+   * A square cut of a data: picture, `size` px square as a JPEG of at most `maxChars` characters: a profile's
+   * round picture (the computer does the same: components/ProfilePicture.tsx). Null when it can't be made.
+   */
+  fun cropped(dataUrl: String, left: Double, top: Double, side: Double, size: Int, maxChars: Int): String? {
+    val comma = dataUrl.indexOf(',')
+    if (!dataUrl.startsWith("data:image/") || comma < 0) return null
+    val bytes = Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT)
+    val source = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+    val s = side.roundToInt().coerceIn(1, minOf(source.width, source.height))
+    val x = left.roundToInt().coerceIn(0, source.width - s)
+    val y = top.roundToInt().coerceIn(0, source.height - s)
+    val square = Bitmap.createBitmap(source, x, y, s, s)
+    val out = Bitmap.createScaledBitmap(square, size, size, true)
+    for (quality in intArrayOf(86, 72, 60)) {
+      val buffer = ByteArrayOutputStream()
+      out.compress(Bitmap.CompressFormat.JPEG, quality, buffer)
+      val url = "data:image/jpeg;base64," + Base64.encodeToString(buffer.toByteArray(), Base64.NO_WRAP)
+      if (url.length <= maxChars) return url
+    }
+    return null
+  }
+
   private fun rotated(bitmap: Bitmap, orientation: Int): Bitmap {
     val degrees = when (orientation) {
       ExifInterface.ORIENTATION_ROTATE_90 -> 90f

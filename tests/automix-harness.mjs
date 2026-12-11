@@ -203,18 +203,19 @@ async function bundleEngine() {
       export function hasBridge() { return true; }
       export function requireBridge() {
         return {
-          localTrackUrl: async (id) => "fake:" + id,
+          localTrackUrl: async (id) => globalThis.__resolveUrl ? globalThis.__resolveUrl(id) : "fake:" + id,
         };
       }`,
     playEvents: `
-      export function emitPlayEvent(type, track, position, playedMs, pendingMs) {
-        (globalThis.__events ||= []).push({ type, id: track && track.id, position });
+      export function emitPlayEvent(type, track, position, playedSec, deltaMs) {
+        (globalThis.__events ||= []).push({ type, id: track && track.id, position, playedSec, deltaMs });
       }`,
     analysis: `
       export const analyseTrackHead = {
         getCached: () => (globalThis.__tempo ?? null),
-        ensure: async () => {},
+        ensure: async (id) => globalThis.__tempoWait?.(id),
       };
+      export async function fetchAnalysisAudio(url) { const response = await fetch(url); return response.ok && response.body ? response.arrayBuffer() : null; }
       export async function detectEdgeSilence() { return globalThis.__trims ?? null; }`,
     artwork: `export function upgradeArtwork(t) { return t || ""; }`,
     persist: `
@@ -298,6 +299,8 @@ export async function createEngine({ tickMs = 20 } = {}) {
   delete globalThis.__tempo;
   delete globalThis.__trims;
   delete globalThis.__playTakesMs;
+  delete globalThis.__resolveUrl;
+  delete globalThis.__tempoWait;
   globalThis.__registry = elements;
 
   const prev = {
@@ -351,6 +354,9 @@ export async function createEngine({ tickMs = 20 } = {}) {
     setDuration(id, seconds) {
       durations[`fake:${id}`] = seconds;
     },
+    setResolver(fn) { globalThis.__resolveUrl = fn; },
+    setTempoWait(fn) { globalThis.__tempoWait = fn; },
+    setTrims(value) { globalThis.__trims = value; },
     /**
      * Declare where the stream actually runs out, when that differs from the
      * duration it reports. Real streams do this: the engine plans the blend

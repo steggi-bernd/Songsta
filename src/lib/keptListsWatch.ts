@@ -13,7 +13,7 @@ import type { Track } from "../types";
 import { buildAlbums } from "./catalogBuild";
 import { downloadForOffline, downloadsReconciled, getDownload, SERVER_SONG, startDownload } from "./downloads";
 import { T } from "./i18n";
-import { albumListKey, KEPT_LISTS_LOOK_EVERY_MS, missingFromLists, playlistListKey } from "./keptLists";
+import { albumListKey, KEPT_LISTS_LOOK_EVERY_MS, LIKED_LIST, missingFromLists, playlistListKey } from "./keptLists";
 
 const AFTER_A_CHANGE_MS = 3000;
 
@@ -25,6 +25,8 @@ function serverCopy(track: Track): Track | null {
 }
 
 function songsOf(key: string): Track[] {
+  // Liked Songs download as a whole too, as on the phone (the user, 2026-12-05: only single songs could).
+  if (key === LIKED_LIST) return useLibrary.getState().liked;
   if (key.startsWith("playlist:")) return useLibrary.getState().playlists.find((p) => playlistListKey(p.id) === key)?.tracks ?? [];
   if (key.startsWith("album:")) {
     const { tracks } = useCatalog.getState();
@@ -111,7 +113,7 @@ export function watchKeptLists(): () => void {
     }, AFTER_A_CHANGE_MS);
   };
   const offLibrary = useLibrary.subscribe((s, prev) => {
-    if (s.playlists !== prev.playlists) soon();
+    if (s.playlists !== prev.playlists || s.liked !== prev.liked) soon();
   });
   const offCatalog = useCatalog.subscribe((s, prev) => {
     if (s.tracks !== prev.tracks || s.loaded !== prev.loaded) soon();

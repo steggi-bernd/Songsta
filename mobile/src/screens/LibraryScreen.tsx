@@ -10,20 +10,20 @@
  */
 import { ProfileButton } from "../components/ProfileParts";
 import { useNavigation } from "@react-navigation/native";
-import { ArrowDownAZ, ArrowUpDown, CalendarPlus, ChevronDown, ChevronRight, CircleArrowDown, FolderMinus, FolderOpen, FolderPlus, Heart, History, Pencil, Pin, PinOff, Play, Plus, Shuffle, Ungroup, User, type LucideIcon } from "lucide-react-native";
+import { ArrowDownAZ, ArrowUpDown, CalendarPlus, ChevronDown, ChevronRight, CircleArrowDown, FolderMinus, FolderOpen, FolderPlus, History, ListStart, Pencil, Pin, PinOff, Play, Plus, Shuffle, Ungroup, User, type LucideIcon } from "lucide-react-native";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Animated, Easing, FlatList, Pressable, StyleSheet, Text, View } from "react-native";
-import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { GroupOrderSheet } from "../components/GroupOrderSheet";
 import { useHoldDrag, type Over } from "../components/HoldDrag";
 import { NameDialog } from "../components/PlaylistSheets";
 import { MenuSheet, type SheetRow } from "../components/Sheet";
 import { glideList, PullRow } from "../components/SwipeRow";
-import { Chip, Cover, CoverGrid, EqBars } from "../components/ui";
+import { Chip, Cover, CoverGrid, EqBars, LikedArt } from "../components/ui";
 import {
   albumListKey,
   arrangeGroups,
+  filedByName,
   groupOf,
   LIBRARY_SORTS,
   LIKED_KEY,
@@ -49,7 +49,7 @@ import { useLibrarySync } from "../stores/librarySync";
 import { chooseLibrarySort } from "../libraryDocs";
 import { usePlayed } from "../stores/played";
 import { usePlayer } from "../stores/player";
-import { playlistTracks, usePlaylists } from "../stores/playlists";
+import { playlistTracks, usePlaylists, type PlaylistTrack } from "../stores/playlists";
 import { toast } from "../stores/popups";
 import { feel, useSettings } from "../stores/settings";
 import { colors, PAGE_END } from "../theme";
@@ -64,7 +64,7 @@ type Row =
   | { kind: "liked"; key: string; count: number }
   | { kind: "downloads"; key: string; line: string }
   | { kind: "local"; key: string; line: string }
-  | { kind: "playlist"; key: string; title: string; subtitle: string; tracks: Track[]; lastAt: number; cover?: string; inGroup?: string }
+  | { kind: "playlist"; key: string; title: string; subtitle: string; tracks: PlaylistTrack[]; lastAt: number; cover?: string; inGroup?: string }
   | { kind: "mix"; key: string; id: string; title: string; subtitle: string; tracks: Track[]; lastAt: number }
   | { kind: "album"; key: string; album: LibAlbum; lastAt: number; inGroup?: string }
   | { kind: "group"; key: string; group: Group; members: Member[]; lastAt: number }
@@ -138,8 +138,8 @@ function groupLine(members: Member[]): string {
 
 const coverOf = (m: Member): string => (m.kind === "album" ? m.album.thumb : m.cover ?? m.tracks.find((t) => t.thumb)?.thumb ?? "");
 
-/** Everything in a group, album after album and playlist after playlist, in the group's own order. */
-const songsOf = (members: Member[]): Track[] => members.flatMap((m) => (m.kind === "album" ? m.album.tracks : m.tracks));
+/** Everything in them that the library has, album after album and playlist after playlist, in a group's own order. */
+const songsOf = (members: Member[]): Track[] => members.flatMap((m) => (m.kind === "album" ? m.album.tracks : m.tracks.filter((t) => !t.missing)));
 
 function playGroup(row: Extract<Row, { kind: "group" }>, shuffled: boolean): void {
   const songs = songsOf(row.members);
@@ -217,7 +217,10 @@ export function LibraryScreen() {
   const albums = useLibrary((s) => s.albums);
   const artists = useLibrary((s) => s.artists);
   const mixes = useLibrary((s) => s.mixes);
+  const songs = useLibrary((s) => s.tracks.length);
   const playingAlbum = usePlayer((s) => s.queue[s.index]?.albumId);
+  // The whole library is what plays: its button shows it.
+  const everything = usePlayer((s) => !!s.run);
   const kept = useDownloads((s) => s.kept);
   // Recently played counts real plays only (the user's wish, 2026-11-22): what was played from since the
   // play times count that way (stores/played.ts homeSince), not the times once guessed from past plays.
@@ -271,7 +274,12 @@ export function LibraryScreen() {
       for (const m of mixes) rest.push({ kind: "mix", key: m.id, id: m.id, title: m.title, subtitle: T("Mix · {count}", { count: plural(m.tracks.length, T("song"), T("songs")) }), tracks: m.tracks, lastAt: playedAt(`mix:${m.id}`) });
     }
     // A group stands as one row, as recent as its most recent album or playlist; under a chip, with what of it the chip shows.
-    for (const item of arrangeGroups(libraryGroups, entries, itemKey)) {
+    // While the albums run A–Z, one of albums stands among them under its own name, as on the computer.
+    const filing =
+      sort === "alpha" || sort === "artist"
+        ? filedByName<Member>((m) => (m.kind === "playlist" ? m.title : sort === "artist" ? m.album.artist : m.album.title), { sorts: (m) => m.kind === "album" })
+        : undefined;
+    for (const item of arrangeGroups(libraryGroups, entries, itemKey, filing)) {
       if ("entry" in item) rest.push(item.entry);
       else rest.push({ kind: "group", key: item.group.id, group: item.group, members: item.members, lastAt: Math.max(0, ...item.members.map((m) => m.lastAt)) });
     }
@@ -347,6 +355,7 @@ export function LibraryScreen() {
       const name = newGroupName(groupsNow(), groupName);
       setGroups(withNewGroup(groupsNow(), id, name, [itemKey(target), key]));
       setOpen((prev) => new Set(prev).add(id));
+      drag.goTo(`group:${id}`);
       toast(T("Made the group “{name}”", { name }));
     },
     onHold: hold,
@@ -386,7 +395,7 @@ export function LibraryScreen() {
     toast(T("Put in “{name}”", { name: group.name }));
   };
 
-  /** A held row's menu: its pin; an album's or a playlist's way into a group or out of it; a group's own. */
+  /** A held row's menu: its pin; an album's or a playlist's way into the queue and into a group or out of it; a group's own. */
   const menuRows = (row: Row): SheetRow[] => {
     if (row.kind === "group") {
       const whole = { ...row, members: wholeGroup(row.group) };
@@ -409,7 +418,9 @@ export function LibraryScreen() {
     const pin: SheetRow = { label: isPinned(row) ? T("Unpin") : T("Pin to the top"), Icon: isPinned(row) ? PinOff : Pin, run: () => togglePin(row) };
     if (row.kind !== "album" && row.kind !== "playlist") return [pin];
     const mine = groupOf(libraryGroups, itemKey(row));
-    const items: SheetRow[] = [...(mine ? [] : [pin]), { label: T("Add to group"), Icon: FolderPlus, run: () => setGrouping(row) }];
+    const songs = songsOf([row]);
+    const queue: SheetRow = { label: T("Add to queue"), Icon: ListStart, run: () => usePlayer.getState().addAllToQueue(songs, row.kind === "album" ? row.album.title : row.title) };
+    const items: SheetRow[] = [...(songs.length ? [queue] : []), ...(mine ? [] : [pin]), { label: T("Add to group"), Icon: FolderPlus, run: () => setGrouping(row) }];
     if (mine) {
       items.push({
         label: T("Take out of “{name}”", { name: mine.name }),
@@ -456,9 +467,7 @@ export function LibraryScreen() {
       case "liked":
         return (
           <Pressable style={styles.row} onPress={() => nav.navigate("Collection", { kind: "liked" })}>
-            <LinearGradient colors={[colors.accent, "#3F3463"]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.liked}>
-              <Heart size={24} color={colors.ink} fill={colors.ink} />
-            </LinearGradient>
+            <LikedArt size={56} />
             <View style={styles.rowText}>
               <Text style={styles.rowTitle}>{T("Liked Songs")}</Text>
               <View style={styles.pinned}>
@@ -588,17 +597,36 @@ export function LibraryScreen() {
         <Pressable onPress={() => setNaming(true)} accessibilityLabel={T("New playlist")} style={styles.plus}>
           <Plus size={26} color={colors.ink} />
         </Pressable>
-        <ProfileButton />
+        <ProfileButton alone="nothing" />
       </View>
       <View style={styles.chips}>
         {chip(T("Playlists"), "playlists")}
         {chip(T("Albums"), "albums")}
         {chip(T("Artists"), "artists")}
       </View>
-      <Pressable style={styles.sort} onPress={() => setSorting(true)} accessibilityLabel={T("Sort by")}>
-        <ArrowUpDown size={16} color={colors.ink} />
-        <Text style={styles.sortText}>{SORT_LABEL[sort]}</Text>
-      </Pressable>
+      <View style={styles.sortRow}>
+        <Pressable style={styles.sort} onPress={() => setSorting(true)} accessibilityLabel={T("Sort by")}>
+          <ArrowUpDown size={16} color={colors.ink} />
+          <Text style={styles.sortText}>{SORT_LABEL[sort]}</Text>
+        </Pressable>
+        {/* The whole library, shuffled and without an end (the user's wish, 2026-12-11). */}
+        {songs > 0 && (
+          <Pressable
+            style={styles.everything}
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityLabel={T("Shuffle your whole library")}
+            accessibilityState={{ selected: everything }}
+            onPress={() => {
+              feel("press");
+              usePlayer.getState().shuffleEverything();
+            }}
+          >
+            <Shuffle size={15} color={everything ? colors.accent : colors.ink} strokeWidth={2.4} />
+            <Text style={[styles.everythingText, everything && { color: colors.accent }]}>{T("Shuffle everything")}</Text>
+          </Pressable>
+        )}
+      </View>
       <MenuSheet
         visible={sorting}
         title={T("Sort by")}
@@ -660,13 +688,16 @@ export function LibraryScreen() {
         onCancel={() => setGroupNaming(null)}
         onDone={(name) => {
           const now = groupsNow();
-          if (groupNaming && "group" in groupNaming) setGroups(withGroupNamed(now, groupNaming.group.id, name));
-          else if (groupNaming && "item" in groupNaming) {
+          if (groupNaming && "group" in groupNaming) {
+            setGroups(withGroupNamed(now, groupNaming.group.id, name));
+            drag.goTo(`group:${groupNaming.group.id}`);
+          } else if (groupNaming && "item" in groupNaming) {
             const id = newGroupId();
             const named = name || newGroupName(now, groupName);
             glideList();
             setGroups(withNewGroup(now, id, named, [itemKey(groupNaming.item)]));
             setOpen((prev) => new Set(prev).add(id));
+            drag.goTo(`group:${id}`);
             toast(T("Made the group “{name}”", { name: named }));
           }
           setGroupNaming(null);
@@ -693,10 +724,12 @@ const styles = StyleSheet.create({
   title: { color: colors.ink, fontSize: 26, fontWeight: "800", letterSpacing: -0.7 },
   plus: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   chips: { flexDirection: "row", gap: 8, paddingHorizontal: 16, paddingBottom: 12 },
-  sort: { flexDirection: "row", alignItems: "center", gap: 8, height: 36, paddingHorizontal: 16 },
+  sortRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingRight: 16, marginBottom: 4 },
+  sort: { flexShrink: 1, flexDirection: "row", alignItems: "center", gap: 8, height: 36, paddingHorizontal: 16 },
+  everything: { flexDirection: "row", alignItems: "center", gap: 7, height: 32, paddingHorizontal: 13, borderRadius: 16, backgroundColor: colors.panel },
+  everythingText: { color: colors.ink, fontSize: 13, fontWeight: "600" },
   sortText: { color: colors.ink, fontSize: 13, fontWeight: "500" },
   row: { flexDirection: "row", alignItems: "center", gap: 12, height: ROW_H, paddingHorizontal: 16 },
-  liked: { width: 56, height: 56, borderRadius: 4, alignItems: "center", justifyContent: "center" },
   downloads: { width: 56, height: 56, borderRadius: 4, alignItems: "center", justifyContent: "center", backgroundColor: colors.panel },
   rowText: { flex: 1, minWidth: 0 },
   rowTitle: { color: colors.ink, fontSize: 15, fontWeight: "600" },

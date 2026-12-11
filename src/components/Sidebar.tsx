@@ -12,9 +12,10 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CoverStack } from "./ExploreGroups";
 import { ArrowUpDown, Check, ChevronDown, ChevronRight, Disc3, Folder, Library, FolderMinus, FolderPlus, Heart, ListEnd, ListMusic, ListPlus, Music2, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Play, Plus, Shuffle, Sparkles, Ungroup, User, Trash2 } from "lucide-react";
 import { newestFirst, useLibraryIndex, type LibAlbum } from "../lib/catalogIndex";
-import { arrangeGroups, groupOf, newGroupId, newGroupName, withGroupNamed, withItemIn, withItemOut, withNewGroup, withoutGroup, type Group, type GroupPlace } from "../lib/libraryGroups";
+import { arrangeGroups, filedByName, groupOf, newGroupId, newGroupName, withGroupNamed, withItemIn, withItemOut, withNewGroup, withoutGroup, type Group, type GroupPlace } from "../lib/libraryGroups";
 import { albumListKey, playlistListKey } from "../lib/keptLists";
 import { plural } from "../lib/format";
+import { bringIntoView } from "../lib/bringIntoView";
 import { useAlbumEditorRequest } from "./AlbumEditor";
 import { artistRoute, splitCredits } from "../lib/libraryTracks";
 import { RELEASE_LABEL } from "../lib/releases";
@@ -29,10 +30,11 @@ import { useSmartPlaylists } from "../stores/smartPlaylists";
 import { useSmartEditor } from "./SmartPlaylistEditor";
 import { useUI, type MenuItem } from "../stores/ui";
 import { EqBars } from "./primitives";
-import { LikedCover } from "./LikedCover";
+import { LikedListCover } from "./LikedCover";
 import { upgradeArtwork } from "../lib/artwork";
 import { CreateMenu } from "./CreateMenu";
 import { playlistFolderItems, playlistHeaderItems } from "../lib/trackActions";
+import { shuffleEverything } from "../lib/goingOn";
 import { beginCollectionDrag, beginPlaylistDrag, dragHasPlaylist, dragHasTrack, readPlaylist, readTrack } from "../lib/dnd";
 import type { Track } from "../types";
 import { T } from "../lib/i18n";
@@ -127,6 +129,8 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
   const openContextMenu = useUI((s) => s.openContextMenu);
   const current = usePlayer((s) => s.queue[s.index] ?? null);
   const playing = usePlayer((s) => s.playing);
+  // The whole library is what plays: its button in the head shows it.
+  const everything = usePlayer((s) => !!s.run);
   const { albums, tracks: libraryTracks } = useLibraryIndex();
   // Songs whose tags name no album show on no album — they get a row of their own.
   const looseCount = useMemo(() => libraryTracks.filter(isLoose).length, [libraryTracks]);
@@ -271,13 +275,20 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
     available: albumAvailable.get(a.route) ?? true,
     itemKey: albumListKey(a.key),
   });
-  // A group stands where its first member would, folded until it's opened; what's in it, in its own order.
+  // A group stands folded until it's opened; what's in it, in its own order. It stands where its first one
+  // would: in Recently played, the panel's own order, where what was heard last of it belongs. Only when the
+  // person has the albums run A–Z does one of albums stand among them under its own name, as in Explore (the
+  // user, 2026-12-11: called T…, it moved to A once an album with A went in).
+  const filing =
+    libraryOrder === "alpha" || libraryOrder === "artist"
+      ? filedByName<LibRow>((r) => (libraryOrder === "artist" ? r.release?.artist : undefined) ?? r.title, { sorts: (r) => r.kind === "album" })
+      : undefined;
   const entries: LibRow[] = [
     ...playlists.filter((p) => !p.folderId || grouped.has(playlistListKey(p.id))).map((p) => playlistRow(p)),
     ...folders.map((f): LibRow => ({ id: f.id, title: f.name, subtitle: T("Folder"), kind: "folder", folderId: f.id })),
     ...sortedAlbums.map(albumRow),
   ];
-  for (const item of arrangeGroups(groups, entries, (r) => r.itemKey ?? `row:${r.id}`)) {
+  for (const item of arrangeGroups(groups, entries, (r) => r.itemKey ?? `row:${r.id}`, filing)) {
     if ("entry" in item) {
       top.push(item.entry);
       continue;
@@ -401,6 +412,9 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
     window.setTimeout(() => setPulse((cur) => (cur === id ? null : cur)), 650);
   };
 
+  /** A group made or renamed stands under its name, which can be far from here: the panel goes there. */
+  const showGroup = (id: string): void => bringIntoView(`[data-library-group="${CSS.escape(id)}"]`, () => pulseRow(`group:${id}`));
+
   const groupName = (n: number): string => T("Group {count}", { count: n });
 
   /** A playlist put in a group stands there, not in its folder. */
@@ -436,6 +450,7 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
         keys.forEach(leaveFolder);
         o.setGroups(withNewGroup(o.groups, id, value.trim() || suggested, keys));
         setExpanded((prev) => new Set(prev).add(`group:${id}`));
+        showGroup(id);
       },
     });
   };
@@ -471,7 +486,7 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
     o.setGroups(withNewGroup(o.groups, id, name, [r.itemKey, key]));
     setExpanded((prev) => new Set(prev).add(`group:${id}`));
     useUI.getState().toast(T("Made the group “{name}”", { name }), "success");
-    pulseRow(`group:${id}`);
+    showGroup(id);
   };
 
   /** An album's or a playlist's group entries: into a group (a new one or one there is), out of the one it's in. */
@@ -649,6 +664,13 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
       setPinDrop((d) => (d?.id === r.id && d.below === below ? d : { id: r.id, below }));
       return;
     }
+    // Spotify exports dropped on a playlist go into it: the window's drop reads them (lib/spotifyFiles.ts).
+    if (r.kind === "playlist" && r.id !== "__liked__" && e.dataTransfer.types.includes("Files")) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      setDropHover(r.id);
+      return;
+    }
     const isTrack = dragHasTrack(e);
     const isPlaylist = dragHasPlaylist(e);
     // Playlist rows take tracks (__liked__ carries kind "playlist").
@@ -677,6 +699,11 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
 
   const onRowDrop = (e: React.DragEvent, r: LibRow): void => {
     cancelPendingExpand();
+    if (e.dataTransfer.types.includes("Files")) {
+      // Files go on to the window's drop, which knows this row by its data-drop-playlist.
+      setDropHover(null);
+      return;
+    }
     if (!(dragHasPin(e) && isPinned(r))) {
       const fromPage = !itemDrag && r.kind === "group" && dragHasPlaylist(e) ? readPlaylist(e) : null;
       const key = itemDrag ?? (fromPage ? playlistListKey(fromPage.id) : null);
@@ -777,6 +804,7 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
               onConfirm: (value) => {
                 const o = useLibraryOrder.getState();
                 o.setGroups(withGroupNamed(o.groups, group.id, value));
+                showGroup(group.id);
               },
             }),
         },
@@ -994,7 +1022,17 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
         </button>
         {!collapsed && (
           <>
-            <div className="ml-auto flex items-center">
+            <div className="ml-auto flex items-center gap-1">
+              {/* The whole library, shuffled and without an end (the user's wish, 2026-12-11). */}
+              <button
+                onClick={shuffleEverything}
+                title={T("Shuffle your whole library")}
+                aria-label={T("Shuffle your whole library")}
+                aria-pressed={everything}
+                className={`w-8 h-8 grid place-items-center rounded-full hover:bg-ink-hi/[0.08] transition-colors ${everything ? "text-accent" : "text-ink-hi/60 hover:text-ink-hi"}`}
+              >
+                <Shuffle className="w-4 h-4" />
+              </button>
               {/* + opens Spotify's create dropdown — Playlist / Folder, no modal. */}
               <CreateMenu onFolderCreated={(f) => setExpanded((prev) => new Set(prev).add(f.id))} />
             </div>
@@ -1096,6 +1134,8 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
             return (
               <button
                 key={rowKey(r)}
+                data-drop-playlist={r.kind === "playlist" && r.id !== "__liked__" ? r.id : undefined}
+                data-library-group={r.group?.id}
                 onClick={() => onClickRow(r)}
                 draggable={pinnedRow || dragsItem || dragsSongs}
                 onDragStart={
@@ -1161,7 +1201,7 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
                     once the list scrolls) that squeezed covers into
                     portrait rectangles. */}
                 {r.singleKey === "liked" ? (
-                  <LikedCover className="w-12 h-12 rounded-md art-hairline shrink-0" />
+                  <LikedListCover className="w-12 h-12 rounded-md art-hairline shrink-0" />
                 ) : r.kind === "group" ? (
                   <CoverStack covers={(r.members ?? []).map((m) => m.thumb ?? "")} className="w-12" />
                 ) : r.kind === "folder" ? (

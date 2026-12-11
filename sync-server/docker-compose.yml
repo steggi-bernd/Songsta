@@ -11,6 +11,8 @@ services:
     container_name: songsta-sync
     restart: unless-stopped
     environment:
+      SONGSTA_ADAPTERS: ${SONGSTA_ADAPTERS-generic}
+      SONGSTA_HA: ${SONGSTA_HA:-on}
       JELLYFIN_URL: ${JELLYFIN_URL:-http://jellyfin:8096}
     ports:
       - "${SYNC_PORT:-8196}:8196"

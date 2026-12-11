@@ -12,8 +12,8 @@ import { Animated, FlatList, PanResponder, PixelRatio, Pressable, StyleSheet, Te
 import { useSafeAreaFrame, useSafeAreaInsets } from "react-native-safe-area-context";
 import { glideList, PullRow } from "../components/SwipeRow";
 import { Cover, EqBars } from "../components/ui";
-import { handRows, type Track } from "../shared";
-import { usePlayer } from "../stores/player";
+import { drawnFrom, handRows, type Track } from "../shared";
+import { listName, usePlayer } from "../stores/player";
 import { toast, useOverBottomBar } from "../stores/popups";
 import { feel } from "../stores/settings";
 import { colors } from "../theme";
@@ -43,7 +43,8 @@ type Row =
   | { kind: "song"; key: string; track: Track; at: number; inHand: boolean }
   | { kind: "more"; key: string; name: string; count: number }
   | { kind: "handEnd"; key: string }
-  | { kind: "list"; key: string; title: string };
+  /** `byItself`: over the songs nobody asked for, Autoplay's or the run's through the library */
+  | { kind: "list"; key: string; title: string; byItself?: boolean };
 
 /** The row being dragged: its whole cell comes up, or the rows after it would cover it. */
 const HeldRow = createContext<string | null>(null);
@@ -163,10 +164,12 @@ export function QueueScreen() {
   const insets = useSafeAreaInsets();
   const queue = usePlayer((s) => s.queue);
   const index = usePlayer((s) => s.index);
-  const context = usePlayer((s) => s.context);
+  const context = usePlayer(listName);
   const homeContext = usePlayer((s) => s.homeContext);
   const lineEnd = usePlayer((s) => s.lineEnd);
   const branches = usePlayer((s) => s.branches);
+  const drawn = usePlayer((s) => s.drawn);
+  const run = usePlayer((s) => !!s.run);
   const playWhenReady = usePlayer((s) => s.playWhenReady);
   const shuffle = usePlayer((s) => s.shuffle);
   const repeat = usePlayer((s) => s.repeat);
@@ -175,6 +178,9 @@ export function QueueScreen() {
   const [heldRow, setHeldRow] = useState<string | null>(null);
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const current = queue[index];
+  // From here on the songs come by themselves, once the list is through (src/lib/queueAhead.ts).
+  const drawnAt = useMemo(() => drawnFrom({ queue, index, lineEnd }, drawn), [queue, index, lineEnd, drawn]);
+  const source = run ? T("Your whole library, shuffled") : T("At random from your library");
   const onDragChange = useCallback((row: string | null) => setHeldRow(row), []);
   const openOrClose = (name: string): void => {
     glideList();
@@ -205,8 +211,11 @@ export function QueueScreen() {
     }
     const from = Math.min(queue.length, Math.max(index + 1, lineEnd));
     const list = homeContext ?? context;
-    if (from < queue.length) out.push({ kind: "list", key: "list", title: list ? T("Next from {name}", { name: list }) : T("Next up") });
-    for (let at = from; at < queue.length; at++) out.push({ kind: "song", key: once(`song:${queue[at].id}`), track: queue[at], at, inHand: false });
+    if (from < drawnAt) out.push({ kind: "list", key: "list", title: list ? T("Next from {name}", { name: list }) : T("Next up") });
+    for (let at = from; at < queue.length; at++) {
+      if (at === drawnAt) out.push({ kind: "list", key: "byItself", title: source, byItself: true });
+      out.push({ kind: "song", key: once(`song:${queue[at].id}`), track: queue[at], at, inHand: false });
+    }
     let y = 0;
     const places = out.map((row) => {
       const top = y;
@@ -214,7 +223,7 @@ export function QueueScreen() {
       return top;
     });
     return { rows: out, tops: places };
-  }, [queue, index, lineEnd, branches, opened, homeContext, context]);
+  }, [queue, index, lineEnd, branches, opened, homeContext, context, drawnAt, source]);
 
   const placeFor = useCallback(
     (at: number, dy: number): number => {
@@ -297,11 +306,14 @@ export function QueueScreen() {
           <View style={styles.head}>
             <View style={styles.headText}>
               <Text style={styles.heading}>{T("Queue")}</Text>
-              <Text numberOfLines={1} style={styles.from}>{context ? T("Playing from '{context}'", { context }) : ""}</Text>
+              <Text numberOfLines={1} style={styles.from}>{current && drawn.includes(current.id) ? source : context ? T("Playing from '{context}'", { context }) : ""}</Text>
             </View>
-            <Pressable onPress={clearUpcoming} style={styles.pill}>
-              <Text style={styles.pillText}>{T("Clear")}</Text>
-            </Pressable>
+            {/* Only what was asked for can be cleared: what comes by itself goes with Autoplay. */}
+            {drawnAt > index + 1 && (
+              <Pressable onPress={clearUpcoming} style={styles.pill}>
+                <Text style={styles.pillText}>{T("Clear")}</Text>
+              </Pressable>
+            )}
           </View>
         </View>
 
@@ -407,6 +419,7 @@ export function QueueScreen() {
               case "list":
                 return (
                   <View style={styles.listHead}>
+                    {item.byItself && <Shuffle size={14} color={colors.dim} strokeWidth={2.4} />}
                     <Text numberOfLines={1} style={styles.listTitle}>
                       {item.title}
                     </Text>
@@ -478,9 +491,9 @@ const styles = StyleSheet.create({
   branchCount: { color: colors.dim, fontSize: 12.5 },
   moreRow: { height: HEIGHT.more, flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 15 - AREA_MARGIN + 46 + 12, backgroundColor: AREA },
   moreText: { color: colors.soft, fontSize: 13.5, fontWeight: "600" },
-  listHead: { height: HEIGHT.list, justifyContent: "center", paddingHorizontal: 15 },
+  listHead: { height: HEIGHT.list, flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 15 },
   nowTitle: { height: NOW_TITLE, paddingHorizontal: 15, paddingTop: 4, color: colors.dim, fontSize: 13, fontWeight: "700" },
-  listTitle: { color: colors.ink, fontSize: 13.5, fontWeight: "700" },
+  listTitle: { flexShrink: 1, color: colors.ink, fontSize: 13.5, fontWeight: "700" },
   rowMain: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 12, height: "100%" },
   rowText: { flex: 1, minWidth: 0 },
   rowTitle: { color: colors.ink, fontSize: 15.5 },

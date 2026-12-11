@@ -13,20 +13,32 @@
  *
  * Only measured songs take part: local files once FFmpeg measured them, server songs from a short
  * stretch in the background (lib/serverSound.ts). Nothing here is estimated.
+ *
+ * Since mockup E (the user's own page, 2026-12-04) Song DNA lives here too: the head says how many songs
+ * share passages with this one; a band under it shows where, a cover over each passage; "<song> klingt
+ * wie" lists those songs as Song DNA's cards (views/SongDnaView.tsx, closed without the little double
+ * strand); the songs that fit by tempo, key and energy follow under "Song DNA". The "songdna" route opens
+ * this page.
  */
-import { useEffect, useMemo, useState } from "react";
-import { AudioLines, ChevronDown, ListPlus, Pause, Pencil, Play, RotateCcw, Search, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AudioLines, ChevronDown, ChevronRight, ListPlus, Pause, Pencil, Play, RotateCcw, Search, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import type { SoundFacts } from "../../electron/sound-analysis";
 import { Artwork, Btn, EmptyState, Pills } from "../components/primitives";
 import { CamelotWheel } from "../components/CamelotWheel";
 import { MediaAnalysis } from "../components/MediaAnalysis";
+import { Strand } from "../components/SongStrand";
+import { TrackGenreTags } from "../components/TrackGenreTags";
+import { passageFinished } from "../lib/autoPassages";
 import { useLibraryGenres, useLibraryIndex } from "../lib/catalogIndex";
+import { albumOfTrack } from "../lib/catalogBuild";
+import { namedVersions, namesOf, otherVersionLabel, type OtherVersionKind } from "../lib/otherVersions";
 import { genresOfTrack } from "../lib/albumGenres";
 import { flowOrder } from "../lib/flowOrder";
 import { familyOf, GENRE_FAMILIES, type GenreFamily } from "../lib/genres";
-import { plural } from "../lib/format";
+import { fmtTime, plural } from "../lib/format";
 import { T } from "../lib/i18n";
 import { isServerSong, measureSoon } from "../lib/serverSound";
+import type { DnaRelative } from "../lib/songDna";
 import { camelotLabel, camelotOf, DEFAULT_MATCH, keyLabel, keyOfCamelot, matchSong, mixRules, sameCamelot, songsInKey, type Camelot, type EnergyRule, type KeyRule, type MatchMode, type MatchOptions, type MatchResult, type MixRule } from "../lib/soundMatch";
 import { useKeyEdits } from "../stores/keyEdits";
 import { songKey, sameSong, useCatalog, versionsOf } from "../stores/catalog";
@@ -34,9 +46,11 @@ import { useLibrary } from "../stores/library";
 import { usePlayer } from "../stores/player";
 import { useSettings } from "../stores/settings";
 import { skipsOf } from "../stores/skips";
+import { DNA_COLORS, dnaKnows, likeRelatives, loadDna, useSongDna, versionKindOf } from "../stores/songDna";
 import { soundOf, useSound } from "../stores/sound";
 import { useUI } from "../stores/ui";
 import type { Track } from "../types";
+import { FAINT, MoreWithIt, RelativeCard } from "./SongDnaView";
 
 const SHOWN = 50;
 const MODES: readonly MatchMode[] = ["tempo", "key", "both", "energy"];
@@ -71,6 +85,7 @@ function SongSpot({
   line,
   keyNote,
   hidden,
+  overlaps,
   onPlay,
 }: {
   track: Track;
@@ -79,6 +94,8 @@ function SongSpot({
   line: string;
   keyNote: string;
   hidden: boolean;
+  /** how many songs share passages with it (Song DNA), once that's known */
+  overlaps?: number;
   onPlay?: () => void;
 }) {
   return (
@@ -98,7 +115,7 @@ function SongSpot({
             aria-label={T("Play {title}", { title: track.title })}
             className="absolute right-2.5 bottom-2.5 w-12 h-12 rounded-full bg-accent text-on-primary grid place-items-center shadow-[0_8px_20px_rgba(0,0,0,0.5)] hover:scale-105 active:scale-95 transition-transform"
           >
-            <Play className="w-5 h-5 fill-current ml-0.5" />
+            <Play className="w-5 h-5 fill-current" />
           </button>
         )}
       </div>
@@ -106,19 +123,42 @@ function SongSpot({
         <div className="text-[12px] font-black tracking-[0.3em] text-accent uppercase truncate">{eyebrow}</div>
         <h1 className="text-[40px] font-black tracking-[-0.04em] text-white leading-[1.05] mt-1.5 break-words">{track.title}</h1>
         <div className="text-[14px] text-zinc-400 mt-1 truncate">{line}</div>
-        {facts && (
-          <div className="flex gap-9 mt-5 flex-wrap">
-            <Fact value={facts.bpm ? String(Math.round(facts.bpm)) : "–"} label={T("BPM")} />
-            <Fact value={keyLabel(facts.key, facts.minor) || "–"} label={keyNote} />
-            <Fact value={`${Math.round(facts.energy * 100)}%`} label={T("Energy")}>
-              <div className="h-1.5 w-24 rounded-full bg-white/[0.1] mt-2">
-                <div className="h-1.5 rounded-full bg-accent" style={{ width: `${Math.round(facts.energy * 100)}%` }} />
-              </div>
-            </Fact>
+        {(facts || overlaps !== undefined) && (
+          <div className="flex gap-x-9 gap-y-4 mt-5 flex-wrap">
+            {facts && (
+              <>
+                <Fact value={facts.bpm ? String(Math.round(facts.bpm)) : "–"} label={T("BPM")} />
+                <Fact value={keyLabel(facts.key, facts.minor) || "–"} label={keyNote} />
+                <Fact value={`${Math.round(facts.energy * 100)}%`} label={T("Energy")}>
+                  <div className="h-1.5 w-24 rounded-full bg-white/[0.1] mt-2">
+                    <div className="h-1.5 rounded-full bg-accent" style={{ width: `${Math.round(facts.energy * 100)}%` }} />
+                  </div>
+                </Fact>
+              </>
+            )}
+            {overlaps !== undefined && <Fact value={String(overlaps)} label={T("Songs with overlaps")} />}
           </div>
         )}
       </div>
     </div>
+  );
+}
+
+/** The song found again: on another release, in another take, or someone else's (lib/otherVersions.ts). */
+interface Version {
+  track: Track;
+  kind: OtherVersionKind;
+}
+
+/** A part of the page under its name, folded away with a click (the chevron of the user's E). */
+function SectionHead({ title, open, onToggle }: { title: string; open: boolean; onToggle: () => void }) {
+  return (
+    <h2 className="mt-8 mb-3">
+      <button onClick={onToggle} aria-expanded={open} className="flex max-w-full items-center gap-2 text-left text-[20px] font-semibold tracking-[-0.01em] text-ink-hi hover:text-white transition-colors">
+        <ChevronDown className={`w-[18px] h-[18px] shrink-0 text-zinc-400 transition-transform ${open ? "" : "-rotate-90"}`} />
+        <span className="truncate">{title}</span>
+      </button>
+    </h2>
   );
 }
 
@@ -135,7 +175,7 @@ function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boolean) =
 
 export function SoundsLikeView({ id }: { id?: string }) {
   const facts = useSound((s) => s.facts);
-  const { tracks } = useLibraryIndex();
+  const { tracks, albums } = useLibraryIndex();
   const genres = useLibraryGenres();
   const byId = useCatalog((s) => s.byId);
   const playCounts = useCatalog((s) => s.playCounts);
@@ -190,10 +230,71 @@ export function SoundsLikeView({ id }: { id?: string }) {
   // The wheel: another key picked on it aims the matches there; correcting, the next pick is the song's key.
   const [aim, setAim] = useState<Camelot | null>(null);
   const [correcting, setCorrecting] = useState(false);
+  // Song DNA's cards: the one open, the faint ones shown.
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [faint, setFaint] = useState(false);
   useEffect(() => {
     setAim(null);
     setCorrecting(false);
+    setOpenId(null);
+    setFaint(false);
   }, [seed?.id]);
+
+  // Song DNA: the songs this one shares passages with (stores/songDna.ts), asked for once per song and
+  // again when a scan of the passage index ends. Library songs only: the analysis knows no others.
+  const dnaId = seed && dnaKnows(seed.id) ? seed.id : null;
+  const dna = useSongDna((s) => (dnaId ? s.entries[dnaId] : undefined));
+  useEffect(() => {
+    if (!dnaId) return undefined;
+    const ask = (): void => void loadDna(dnaId).catch(() => undefined);
+    ask();
+    window.addEventListener(passageFinished, ask);
+    return () => window.removeEventListener(passageFinished, ask);
+  }, [dnaId]);
+  // The song found again (on another release, in another take, as a cover: lib/otherVersions.ts) is no
+  // "sounds like" (the user, 2026-12-04): it gets a row of its own under Other takes, and the band, the
+  // cards, the count and the matches leave it out.
+  const relatives = useMemo(
+    () => likeRelatives(seed, dna?.relatives ?? []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [dna, byId, tracks, seed?.id, seed?.title, seed?.artist]
+  );
+  const strong = useMemo(() => relatives.filter((r) => !r.weak), [relatives]);
+  const weak = useMemo(() => relatives.filter((r) => r.weak), [relatives]);
+  const byName = useMemo(() => namesOf(tracks), [tracks]);
+  const versions = useMemo((): Version[] => {
+    if (!seed) return [];
+    const out: Version[] = [];
+    const seen = new Set<string>([songKey(seed.id)]);
+    const add = (t: Track, kind: OtherVersionKind): void => {
+      const key = songKey(t.id);
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({ track: shownById.get(key) ?? t, kind });
+    };
+    for (const r of dna?.relatives ?? []) {
+      const other = byId.get(r.id);
+      const kind = other ? versionKindOf(seed, r) : null;
+      if (other && kind) add(other, kind);
+    }
+    // By name too, where Song DNA hasn't compared them (yet).
+    for (const v of namedVersions(seed, byName, (a, b) => songKey(a.id) === songKey(b.id))) add(v.track, v.kind);
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seed?.id, seed?.title, seed?.artist, dna, byId, byName, shownById]);
+  const versionKeys = useMemo(() => new Set(versions.map((v) => songKey(v.track.id))), [versions]);
+  const albumByKey = useMemo(() => new Map(albums.map((a) => [a.key, a])), [albums]);
+  /** a related song's colour: the same on the band and its card, in the order the player used too */
+  const colorOf = (r: DnaRelative): string => {
+    const i = strong.indexOf(r);
+    return i < 0 ? FAINT : DNA_COLORS[i % DNA_COLORS.length];
+  };
+  const [pointed, setPointed] = useState<string | null>(null);
+  const [likeOpen, setLikeOpen] = useState(true);
+  const [versionsOpen, setVersionsOpen] = useState(true);
+  const versionsRef = useRef<HTMLElement | null>(null);
+  const [fitsOpen, setFitsOpen] = useState(true);
+  const cards = useRef<HTMLDivElement | null>(null);
   const aimedFacts = useMemo(() => (seedFacts && aim ? { ...seedFacts, ...keyOfCamelot(aim) } : seedFacts), [seedFacts, aim]);
   // To hear a key by: songs of yours in the key pointed at on the wheel, else the one aimed at, else the song's own.
   const [pointedKey, setPointedKey] = useState<Camelot | null>(null);
@@ -237,7 +338,7 @@ export function SoundsLikeView({ id }: { id?: string }) {
     const dayStart = new Date().setHours(0, 0, 0, 0);
     const out = none;
     for (const t of tracks) {
-      if (sameSong(t.id, seed.id)) continue;
+      if (sameSong(t.id, seed.id) || versionKeys.has(songKey(t.id))) continue;
       const f = soundOf(t, facts);
       if (!f) continue;
       if (likedKeys && !likedKeys.has(songKey(t.id))) continue;
@@ -252,7 +353,7 @@ export function SoundsLikeView({ id }: { id?: string }) {
     const sinks = (fit: Fit): number => fit.result.score * (1 - Math.min(0.4, skipsOf(fit.track.id) * 0.1));
     for (const mode of MODES) out[mode].sort((a, b) => sinks(b) - sinks(a));
     return out;
-  }, [seed, aimedFacts, tracks, facts, options, onlyLiked, liked, skipToday, playCounts, families]);
+  }, [seed, aimedFacts, tracks, facts, options, onlyLiked, liked, skipToday, playCounts, families, versionKeys]);
   // Both when they give enough, else the stricter of key and tempo that does, else energy.
   const autoMode: MatchMode = byMode.both.length >= 5 ? "both" : Math.max(byMode.key.length, byMode.tempo.length) >= 5 ? (byMode.key.length >= byMode.tempo.length ? "key" : "tempo") : byMode.energy.length ? "energy" : "both";
   const mode = picked ?? autoMode;
@@ -405,6 +506,12 @@ export function SoundsLikeView({ id }: { id?: string }) {
     );
   }
 
+  // The band's time line: a mark every minute (two on long songs), the length at the end.
+  const dnaSeconds = Math.max(seed.duration, 1);
+  const dnaTicks: number[] = [];
+  const dnaEvery = dnaSeconds > 480 ? 120 : 60;
+  for (let t = 0; t < dnaSeconds - dnaEvery * 0.4; t += dnaEvery) dnaTicks.push(t);
+
   return (
     <div className="pb-10">
       {/* The song, and what it sounds like. */}
@@ -419,6 +526,7 @@ export function SoundsLikeView({ id }: { id?: string }) {
             line={lineOf(seed)}
             keyNote={seedKey ? (measuredKey ? T("Key · {camelot} · set by you", { camelot: camelotLabel(seedKey) }) : T("Key · {camelot} on the wheel", { camelot: camelotLabel(seedKey) })) : T("Key")}
             hidden={hearingOther}
+            overlaps={dna?.indexed ? strong.length : undefined}
           />
           {hearKey &&
             (keyRef ? (
@@ -480,32 +588,57 @@ export function SoundsLikeView({ id }: { id?: string }) {
         )}
       </section>
 
+      {/* Where the song is like others: a cover over each passage it shares (Song DNA). Plain, like the
+          rest of Songsta (the user, 2026-12-04: no wash behind it). */}
+      {dna?.indexed && strong.length > 0 && (
+        <section className="mt-8" aria-label={T("Matching passages")}>
+          <h2 className="text-[13px] font-extrabold uppercase tracking-[0.1em] text-ink-hi/45 truncate">{T("Where “{title}” is like other songs", { title: seed.title })}</h2>
+          <div className="mt-9">
+            <Strand
+              track={seed}
+              seconds={dnaSeconds}
+              height={46}
+              spans={strong.flatMap((r) => r.passages.map((p) => ({ from: p.a, length: p.length, color: colorOf(r), lit: pointed === r.id })))}
+            >
+              {strong.flatMap((r) =>
+                r.passages.map((p, i) => {
+                  const other = byId.get(r.id);
+                  return (
+                    <button
+                      key={`${r.id}:${i}`}
+                      onPointerEnter={() => setPointed(r.id)}
+                      onPointerLeave={() => setPointed(null)}
+                      onClick={() => {
+                        setLikeOpen(true);
+                        setOpenId(r.id);
+                        requestAnimationFrame(() => cards.current?.querySelector(`[data-relative="${CSS.escape(r.id)}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+                      }}
+                      title={`${other?.title ?? ""} · ${fmtTime(p.a)}`}
+                      className="absolute -top-8 w-[22px] h-[22px] -translate-x-1/2 rounded-[5px] overflow-hidden transition-transform hover:scale-110"
+                      style={{ left: `${((p.a + p.length / 2) / dnaSeconds) * 100}%`, boxShadow: `0 0 0 2px ${colorOf(r)}` }}
+                    >
+                      {other?.thumb ? <img src={other.thumb} alt="" className="w-full h-full object-cover" /> : <span className="block w-full h-full" style={{ background: colorOf(r) }} />}
+                    </button>
+                  );
+                })
+              )}
+            </Strand>
+            <div className="relative h-5 mt-1.5 text-[11px] text-ink-hi/40 tabular-nums">
+              {dnaTicks.map((t) => (
+                <span key={t} className="absolute -translate-x-1/2 first:translate-x-0" style={{ left: `${(t / dnaSeconds) * 100}%` }}>
+                  {fmtTime(t)}
+                </span>
+              ))}
+              <span className="absolute right-0">{fmtTime(dnaSeconds)}</span>
+            </div>
+          </div>
+        </section>
+      )}
 
-      {!seedFacts && !analysisStarted ? (
-        // Never started: the start is right here (the first run measures the whole library).
-        <div className="mt-10 max-w-[720px]">
-          <MediaAnalysis />
-        </div>
-      ) : !seedFacts ? (
-        <div className="mt-10">
-          <EmptyState
-            icon={AudioLines}
-            title={seedSkipped ? T("This song can't be measured") : T("This song isn't measured yet")}
-            body={
-              seedSkipped
-                ? T("Its file can't be read, or the stretch your server makes of it is too short. It's tried again when the file changes, or in a month.")
-                : !analysisOn
-                  ? T("The media analysis is paused (Settings → Library). Let it go on to measure your songs.")
-                  : seed && isServerSong(seed.id)
-                    ? T("It's being measured now, from a short stretch your server makes. In a few seconds the matches show here.")
-                    : T("The media analysis measures your songs in the background (Settings → Library). Try again in a little while, or pick another song.")
-            }
-          />
-        </div>
-      ) : (
+      {seedFacts && (
         <>
           {/* Four plain ways to match; the rest under Advanced. */}
-          <section className="mt-9 flex flex-wrap items-center gap-3">
+          <section className="mt-7 flex flex-wrap items-center gap-3">
             <Pills options={modes} value={mode} onChange={setPicked} />
             <span className="text-[13.5px] font-semibold text-zinc-400 ml-1">
               {fits.length === 1 ? T("1 fits") : T("{count} fit", { count: fits.length.toLocaleString() })}
@@ -591,18 +724,140 @@ export function SoundsLikeView({ id }: { id?: string }) {
               </div>
             </section>
           )}
+        </>
+      )}
 
-          {/* The songs that fit, the closest first. */}
-          <section className="mt-6">
+      {/* "<song> klingt wie": the songs it shares passages with, as Song DNA's cards. */}
+      {dna && (!dna.indexed || strong.length > 0) && (
+        <section aria-label={T("{title} sounds like", { title: seed.title })}>
+          <SectionHead title={T("{title} sounds like", { title: seed.title })} open={likeOpen} onToggle={() => setLikeOpen(!likeOpen)} />
+          {likeOpen &&
+            (!dna.indexed ? (
+              <p className="text-[14px] text-zinc-400">{T("This song is waiting for audio analysis.")}</p>
+            ) : (
+              <div ref={cards} className="flex flex-col gap-2.5 scroll-mt-4">
+                {strong.map((r) => (
+                  <RelativeCard
+                    key={r.id}
+                    song={seed}
+                    relative={r}
+                    other={byId.get(r.id) as Track}
+                    color={colorOf(r)}
+                    open={openId === r.id}
+                    lit={pointed === r.id}
+                    onToggle={() => setOpenId(openId === r.id ? null : r.id)}
+                    onOpenDna={() => navigate({ name: "soundslike", param: r.id })}
+                  />
+                ))}
+                {weak.length > 0 && (
+                  <>
+                    <button onClick={() => setFaint(!faint)} className="self-start flex items-center gap-1.5 mx-1 mt-1 text-[12.5px] text-ink-hi/45 hover:text-ink-hi/75">
+                      {faint ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                      {faint ? T("Hide the faint ones") : weak.length === 1 ? T("1 more with a faint likeness") : T("{count} more with a faint likeness", { count: weak.length })}
+                    </button>
+                    {faint &&
+                      weak.map((r) => (
+                        <RelativeCard
+                          key={r.id}
+                          song={seed}
+                          relative={r}
+                          other={byId.get(r.id) as Track}
+                          color={FAINT}
+                          open={openId === r.id}
+                          lit={false}
+                          onToggle={() => setOpenId(openId === r.id ? null : r.id)}
+                          onOpenDna={() => navigate({ name: "soundslike", param: r.id })}
+                        />
+                      ))}
+                  </>
+                )}
+              </div>
+            ))}
+        </section>
+      )}
+
+      {/* The song found again: on another album, EP or single, in another take, or as a cover. */}
+      {versions.length > 0 && (
+        <section ref={versionsRef} className="scroll-mt-4" aria-label={T("Other takes")}>
+          <SectionHead title={T("Other takes")} open={versionsOpen} onToggle={() => setVersionsOpen(!versionsOpen)} />
+          {versionsOpen && (
+            <div className="fits-list rounded-2xl overflow-hidden">
+              {versions.map((v, i) => {
+                const on = current && sameSong(current.id, v.track.id);
+                const album = albumByKey.get(albumOfTrack(v.track) ?? "");
+                const label = otherVersionLabel(v.kind, v.track, seed, album?.kind);
+                return (
+                  <div key={v.track.id} className="fit-row group flex items-center px-3 py-2 rounded-xl transition-colors hover:bg-ink-hi/[0.05]">
+                    <button
+                      onClick={() => (on ? usePlayer.getState().toggle() : play(versions.map((x) => x.track), i))}
+                      aria-label={on && playing ? T("Pause") : T("Play {title}", { title: v.track.title })}
+                      className="relative w-11 h-11 shrink-0 rounded-md overflow-hidden"
+                    >
+                      <Artwork src={v.track.thumb} className="w-full h-full" rounded="rounded-md" alt="" />
+                      <span className="absolute inset-0 grid place-items-center bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity">
+                        {on && playing ? <Pause className="w-4 h-4 fill-white text-white" /> : <Play className="w-4 h-4 fill-white text-white" />}
+                      </span>
+                    </button>
+                    <div className="min-w-0 flex-1">
+                      <div className={`text-[14.5px] font-bold truncate ${on ? "text-accent" : "text-white"}`}>{v.track.title}</div>
+                      <div className="text-[12.5px] text-zinc-400 truncate">{[v.track.artist, v.track.album].filter(Boolean).join(" · ")}</div>
+                    </div>
+                    <span title={label} className="max-w-[45%] min-w-0 truncate rounded-full bg-ink-hi/[0.08] px-2.5 py-1 text-[12px] font-bold text-ink-hi/80">
+                      {label}
+                    </span>
+                    <div className="fit-wide w-[44px] shrink-0 text-right text-[12.5px] text-zinc-500 tabular-nums">{album?.year ?? ""}</div>
+                    <div className="w-[44px] shrink-0 text-right text-[12.5px] text-zinc-500 tabular-nums">{v.track.duration > 0 ? fmtTime(v.track.duration) : ""}</div>
+                    <button
+                      onClick={() => album && navigate({ name: "album", param: album.route })}
+                      disabled={!album}
+                      title={T("Go to album")}
+                      aria-label={T("Go to album")}
+                      className="w-8 h-8 shrink-0 rounded-full grid place-items-center text-zinc-500 hover:text-white hover:bg-ink-hi/[0.08] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity disabled:invisible"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* "Song DNA": the songs that fit by tempo, key and energy, the closest first. */}
+      <section aria-label={T("Song DNA")}>
+        <SectionHead title={T("Song DNA")} open={fitsOpen} onToggle={() => setFitsOpen(!fitsOpen)} />
+        {fitsOpen &&
+          (!seedFacts && !analysisStarted ? (
+            // Never started: the start is right here (the first run measures the whole library).
+            <div className="max-w-[720px]">
+              <MediaAnalysis />
+            </div>
+          ) : !seedFacts ? (
+            <EmptyState
+              icon={AudioLines}
+              title={seedSkipped ? T("This song can't be measured") : T("This song isn't measured yet")}
+              body={
+                seedSkipped
+                  ? T("Its file can't be read, or the stretch your server makes of it is too short. It's tried again when the file changes, or in a month.")
+                  : !analysisOn
+                    ? T("The media analysis is paused (Settings → Library). Let it go on to measure your songs.")
+                    : isServerSong(seed.id)
+                      ? T("It's being measured now, from a short stretch your server makes. In a few seconds the matches show here.")
+                      : T("The media analysis measures your songs in the background (Settings → Library). Try again in a little while, or pick another song.")
+              }
+            />
+          ) : (
+          <div>
             {shown.length === 0 ? (
               <p className="text-[14px] text-zinc-400 py-8">{T("Nothing in your library fits this closely. Try another way to match, or a wider tempo window under Advanced.")}</p>
             ) : (
-              <div className="rounded-2xl overflow-hidden">
+              <div className="fits-list rounded-2xl overflow-hidden">
                 {shown.map((f, i) => {
                   const on = current && sameSong(current.id, f.track.id);
                   const camelot = camelotOf(f.facts.key, f.facts.minor);
                   return (
-                    <div key={f.track.id} className={`group flex items-center gap-4 px-3 py-2 rounded-xl transition-colors hover:bg-ink-hi/[0.05] ${f.result.keyStep === 0 && f.result.score > 0.95 ? "bg-accent/[0.08]" : ""}`}>
+                    <div key={f.track.id} className={`fit-row group flex items-center px-3 py-2 rounded-xl transition-colors hover:bg-ink-hi/[0.05] ${f.result.keyStep === 0 && f.result.score > 0.95 ? "bg-accent/[0.08]" : ""}`}>
                       <button
                         onClick={() => (on ? usePlayer.getState().toggle() : play(shown.map((x) => x.track), i))}
                         aria-label={on && playing ? T("Pause") : T("Play {title}", { title: f.track.title })}
@@ -617,7 +872,7 @@ export function SoundsLikeView({ id }: { id?: string }) {
                         <div className={`text-[14.5px] font-bold truncate ${on ? "text-accent" : "text-white"}`}>{f.track.title}</div>
                         <div className="text-[12.5px] text-zinc-400 truncate">{f.track.artist}</div>
                       </div>
-                      <div className="w-[96px] shrink-0 text-right tabular-nums">
+                      <div className="w-[96px] shrink-0 text-right tabular-nums whitespace-nowrap">
                         <div className="text-[13.5px] font-bold text-white">{f.facts.bpm ? `${Math.round(f.facts.bpm)} BPM` : "–"}</div>
                         <div className="text-[11.5px] text-zinc-500">{f.result.tempoNote === "½" ? T("half time") : f.result.tempoNote === "2×" ? T("double time") : f.result.tempoNote}</div>
                       </div>
@@ -631,7 +886,7 @@ export function SoundsLikeView({ id }: { id?: string }) {
                           </span>
                         )}
                       </div>
-                      <div className="w-[64px] shrink-0 hidden sm:block">
+                      <div className="fit-energy w-[64px] shrink-0">
                         <div className="h-1.5 rounded-full bg-white/[0.08]">
                           <div className="h-1.5 rounded-full bg-white/50" style={{ width: `${Math.round(f.facts.energy * 100)}%` }} />
                         </div>
@@ -650,8 +905,21 @@ export function SoundsLikeView({ id }: { id?: string }) {
                 })}
               </div>
             )}
-          </section>
-        </>
+          </div>
+          ))}
+      </section>
+
+      {/* More with the shared passages: the echo mix, other takes, the family (Song DNA's row). */}
+      {dna?.indexed && strong.length > 0 && (
+        <MoreWithIt
+          song={seed}
+          strong={strong}
+          takes={versions.length}
+          onTakes={() => {
+            setVersionsOpen(true);
+            requestAnimationFrame(() => versionsRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }));
+          }}
+        />
       )}
 
       {/* What you play around this song, and a mix for you made of it. */}
@@ -747,6 +1015,13 @@ export function SoundsLikeView({ id }: { id?: string }) {
             ))}
           </div>
         </section>
+      )}
+
+      {/* Its genres, and what the sound analysis would call it (Song DNA's page had these at its foot). */}
+      {dnaId && (
+        <div className="mt-12">
+          <TrackGenreTags track={seed} recording={seed} indexed={!!dna?.indexed} />
+        </div>
       )}
 
       <p className="text-[12.5px] text-zinc-500 mt-10">

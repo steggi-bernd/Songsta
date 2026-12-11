@@ -18,6 +18,7 @@ async function load(file) {
 const { wireListen, readListenPage, listenKey, LISTEN_BATCH } = await load("../src/lib/listenSync.ts");
 const { createSyncEngine } = await load("../src/lib/syncEngine.ts");
 const { toPlaylistDoc } = await load("../src/lib/playlistSync.ts");
+const { addReplaySpan } = await load("../src/lib/replayStats.ts");
 
 const NOW = Date.UTC(2026, 10, 15, 12);
 const play = (id, minutesAgo, over = {}) => ({ at: NOW - minutesAgo * 60_000, id, title: `Song ${id}`, artist: "Lumen Harbor", album: "Lanterns", ms: 200_000, ...over });
@@ -152,8 +153,9 @@ const longPoll = async (url, body) => {
 };
 
 /** A device with its plays in memory: what it played, how far it sent and read, what came from the others. */
-function device(id, kind, own, { request } = {}) {
+function device(id, kind, own, { request, replay } = {}) {
   const me = { own: [...own], sent: 0, upTo: 0, got: [], missing: false, startedOver: 0 };
+  me.snapshot = replay;
   me.engine = createSyncEngine({
     deviceId: id,
     request:
@@ -168,6 +170,7 @@ function device(id, kind, own, { request } = {}) {
     wantsPlayback: () => false,
     adoptPlayback() {},
     listens: {
+      ...(replay ? { replay: async () => me.snapshot, takeReplay(doc) { me.replayDoc = doc; } } : {}),
       device: () => ({ name: id.toUpperCase(), kind }),
       // By place, as the apps keep it: how many of its own the service has.
       pending: async (max) => me.own.slice(me.sent, me.sent + max),
@@ -193,6 +196,29 @@ function device(id, kind, own, { request } = {}) {
   });
   return me;
 }
+
+test("measured Replay totals travel independently of song lengths and update without a new play", async (t) => {
+  const measured = [];
+  addReplaySpan(measured, { id: "jf:measured", title: "Measured", artist: "Band", album: "LP", thumb: "" }, 80_123, 1, NOW);
+  const pc = device("measured-pc", "computer", [play("jf:measured", 5)], { replay: { at: Date.now(), name: "PC", buckets: measured } });
+  const phone = device("measured-phone", "phone", [], { replay: { at: Date.now(), name: "Phone", buckets: [] } });
+  t.after(() => { pc.engine.stop(); phone.engine.stop(); });
+  pc.engine.start(); phone.engine.start();
+  await until(() => phone.replayDoc?.devices["measured-pc"] && pc.replayDoc?.devices["measured-phone"], "both measured snapshots");
+  assert.equal(phone.replayDoc.devices["measured-pc"].buckets[0].tracks["jf:measured"].ms, 80_123);
+  assert.equal(phone.got.find((l) => l.id === "jf:measured").ms, 200_000, "scrobble lengths stay compatible");
+  addReplaySpan(measured, { id: "jf:measured", title: "Measured", artist: "Band", album: "LP", thumb: "" }, 5000, 0, NOW);
+  pc.snapshot = { ...pc.snapshot, at: pc.snapshot.at + 1 };
+  await pc.engine.listensNow();
+  await until(() => phone.replayDoc?.devices["measured-pc"]?.buckets[0].tracks["jf:measured"].ms === 85_123, "time update without a new play");
+  assert.equal(phone.got.filter((l) => l.id === "jf:measured").length, 1);
+  const before = (await ask("GET", "/v1/docs/replay")).body;
+  await ask("DELETE", "/v1/listens?device=measured-pc");
+  const after = (await ask("GET", "/v1/docs/replay")).body;
+  assert.deepEqual(after.doc.devices["measured-pc"].buckets, []);
+  assert.ok(after.doc.devices["measured-pc"].at > pc.snapshot.at);
+  assert.equal((await ask("PUT", "/v1/docs/replay", { rev: before.rev, doc: before.doc })).status, 409, "stale uploads cannot overwrite a removal");
+});
 
 test("the computer's plays reach the phone and the phone's the computer; more than one page goes too", async (t) => {
   const many = Array.from({ length: LISTEN_BATCH + 20 }, (_, i) => play(`jf:pc${i}`, 10_000 - i));

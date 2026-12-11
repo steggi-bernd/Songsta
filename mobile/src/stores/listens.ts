@@ -11,6 +11,7 @@ import { create } from "zustand";
 import { listenKey, type ListenDevice, type SharedListen, type Track, type WireListen } from "../shared";
 import { readJson, writeJson } from "../storage";
 import { useSettings } from "./settings";
+import { useReplay } from "./replay";
 
 const FILE = "listens.json";
 const SHARED_FILE = "listens-shared.json";
@@ -22,10 +23,14 @@ const KEPT_SHARED = 150_000;
 const WRITE_AFTER_MS = 4000;
 
 export interface PhoneListen {
+  /** Original source retained on restore, without re-uploading its old rows. */
+  originDevice?: string;
   id: string;
   at: number;
   /** the song's length, ms */
   ms: number;
+  /** Present on measured aggregates; journal rows always represent one play. */
+  plays?: number;
   title: string;
   artist: string;
   album?: string;
@@ -95,6 +100,10 @@ let sharedKeys: Set<string> | null = null;
 /** the version of the shared history being read afresh, from its start */
 let afresh: string | null = null;
 let writeTimer: ReturnType<typeof setTimeout> | null = null;
+let loading: Promise<void> | null = null;
+let resetGeneration = 0;
+/** Number of not-yet-loaded plays present when "keep here" was requested. */
+let privateBeforeLoad: number | null = null;
 
 function saveShared(): void {
   if (writeTimer) return;
@@ -123,36 +132,57 @@ export const useListens = create<ListensState>((set, get) => ({
   loaded: false,
   async load() {
     if (get().loaded) return;
-    const [saved, shared] = await Promise.all([readJson<PhoneListen[]>(FILE), readJson<SharedSaved>(SHARED_FILE)]);
-    // Listens noted before the files were read stay, after what was saved.
-    set((s) => {
-      const listens = [...(Array.isArray(saved) ? saved : []), ...s.listens];
-      const sentCount = typeof shared?.sentCount === "number" && shared.sentCount >= 0 ? Math.floor(shared.sentCount) : 0;
-      const sentFloor = typeof shared?.sentFloor === "number" && shared.sentFloor >= 0 ? Math.floor(shared.sentFloor) : 0;
-      // More sent than there are: the plays here were lost; what's here goes again (kept once there).
-      const lost = sentCount > listens.length || sentFloor > listens.length;
-      return {
-        listens,
-        shared: Array.isArray(shared?.listens) ? shared.listens : [],
-        server: shared?.server,
-        sentCount: lost ? 0 : sentCount,
-        sentFloor: lost ? 0 : sentFloor,
-        readUpTo: typeof shared?.readUpTo === "number" ? shared.readUpTo : 0,
-        generation: typeof shared?.generation === "string" && shared.generation ? shared.generation : null,
-        loaded: true,
-      };
-    });
-    sharedKeys = null;
+    if (loading) return loading;
+    const generation = resetGeneration;
+    const task = (async () => {
+      const [saved, shared] = await Promise.all([readJson<PhoneListen[]>(FILE), readJson<SharedSaved>(SHARED_FILE)]);
+      if (generation !== resetGeneration) return;
+      const savedListens = Array.isArray(saved) ? saved : [];
+      const pendingCount = get().listens.length;
+      const privateThrough = privateBeforeLoad;
+      privateBeforeLoad = null;
+      // Listens noted before the files were read stay, after what was saved.
+      set((s) => {
+        const listens = [...savedListens, ...s.listens];
+        const sentCount = typeof shared?.sentCount === "number" && shared.sentCount >= 0 ? Math.floor(shared.sentCount) : 0;
+        const sentFloor = typeof shared?.sentFloor === "number" && shared.sentFloor >= 0 ? Math.floor(shared.sentFloor) : 0;
+        // More sent than there are: the plays here were lost; what's here goes again (kept once there).
+        const lost = sentCount > listens.length || sentFloor > listens.length;
+        const floor = Math.max(lost ? 0 : sentFloor, privateThrough === null ? 0 : savedListens.length + privateThrough);
+        const server = s.server ?? shared?.server;
+        const sameServer = server === shared?.server;
+        return {
+          listens,
+          shared: sameServer && Array.isArray(shared?.listens) ? shared.listens : [],
+          server,
+          sentCount: Math.max(floor, sameServer && !lost ? sentCount : 0),
+          sentFloor: floor,
+          readUpTo: sameServer && typeof shared?.readUpTo === "number" ? shared.readUpTo : 0,
+          generation: sameServer && typeof shared?.generation === "string" && shared.generation ? shared.generation : null,
+          loaded: true,
+        };
+      });
+      sharedKeys = null;
+      if (pendingCount) writeJson(FILE, get().listens);
+      if (privateThrough !== null || get().server !== shared?.server) saveShared();
+    })();
+    loading = task;
+    try { await task; } finally { if (loading === task) loading = null; }
   },
   keepOwnHere() {
+    useReplay.getState().keepHere();
+    if (!get().loaded) { privateBeforeLoad = get().listens.length; void get().load(); return; }
     const n = get().listens.length;
     set((s) => ({ sentFloor: n, sentCount: Math.max(s.sentCount, n) }));
     saveShared();
   },
   clearAll() {
+    resetGeneration++;
+    privateBeforeLoad = null;
+    useReplay.getState().clear();
     sharedKeys = null;
     // How far the shared history was read stays: what's gone doesn't come in again.
-    set({ listens: [], shared: [], sentCount: 0, sentFloor: 0 });
+    set({ listens: [], shared: [], sentCount: 0, sentFloor: 0, loaded: true });
     writeJson(FILE, []);
     saveShared();
   },
@@ -179,7 +209,7 @@ export const useListens = create<ListensState>((set, get) => ({
     sharedKeys = null;
     set((s) => ({ server, shared: [], sentCount: s.sentFloor, readUpTo: 0, generation: null }));
     afresh = null;
-    saveShared();
+    if (get().loaded) saveShared();
   },
   pending(max) {
     const from = Math.max(get().sentCount, get().sentFloor);
@@ -206,7 +236,7 @@ export const useListens = create<ListensState>((set, get) => ({
       saveShared();
       return;
     }
-    sharedKeys ??= new Set(get().shared.map((l) => listenKey(l.device ?? "", l)));
+    sharedKeys ??= new Set([...get().shared.map((l) => listenKey(l.device ?? "", l)), ...get().listens.filter(l => l.originDevice).map(l => listenKey(l.originDevice!, l))]);
     const keys = sharedKeys;
     const fresh: PhoneListen[] = [];
     for (const l of listens) {
@@ -240,6 +270,7 @@ export interface ReplayTop {
   name: string;
   sub: string;
   thumb: string;
+  coverFallbacks?: string[];
   ms: number;
   plays: number;
   /** a song's id, for playing it */
@@ -248,6 +279,7 @@ export interface ReplayTop {
 
 export interface ReplaySummary {
   totalMs: number;
+  estimatedMs?: number;
   plays: number;
   tracks: ReplayTop[];
   albums: ReplayTop[];

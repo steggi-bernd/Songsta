@@ -20,6 +20,7 @@
  */
 import { BrowserWindow, dialog } from "electron";
 import * as fs from "fs";
+import { randomUUID } from "crypto";
 import * as persist from "./persist";
 import {
   envelope,
@@ -29,11 +30,14 @@ import {
   settingsToBackup,
   storeEnvelopeFromBackup,
 } from "./backup-transfer";
-import { exportAll as statsExportAll, importAll as statsImportAll, type MonthBucket } from "./stats";
+import { exportAll as statsExportAll, replayForBackup, replayFilesFromBackup, reloadStatsAfterRestore, type MonthBucket } from "./stats";
+import { journalForBackup, journalFromBackup, reloadJournalAfterRestore, type Listen } from "./listens";
 import * as transition from "./data-transition";
 
-const BACKUP_VERSION = 1;
+const BACKUP_VERSION = 2;
 const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
+/** Personal edits and organisation, without account/session or cached other people's data. */
+const PORTABLE_STORES = ["album-edits", "library-order", "smart-playlists", "muted", "key-edits", "genre-edits", "own-profile", "skips", "list-dates"];
 
 export interface BackupFile {
   app: string;
@@ -44,23 +48,13 @@ export interface BackupFile {
   player: unknown;
   recentSearches: unknown;
   listening: MonthBucket[];
+  replay?: unknown;
+  journal?: Listen[];
+  stores?: Record<string, unknown>;
 }
 
 export async function backupExport(parent: BrowserWindow | null): Promise<{ path?: string; cancelled?: boolean }> {
   const now = new Date();
-  const file: BackupFile = {
-    app: "bytune",
-    version: BACKUP_VERSION,
-    exportedAt: now.toISOString(),
-    // Stores live on disk as zustand envelopes { state, version }; the backup
-    // carries portable shapes (settings map, searches array). Passing the
-    // envelope's top level here is what used to export settings/searches empty.
-    settings: settingsToBackup(persist.readData("settings")),
-    library: persist.readData("library"),
-    player: persist.readData("player"),
-    recentSearches: searchesToBackup(persist.readData("recent-searches")),
-    listening: statsExportAll(),
-  };
   const stamp = now.toISOString().slice(0, 10);
   const saveOpts = {
     title: "Export Songsta backup",
@@ -71,7 +65,19 @@ export async function backupExport(parent: BrowserWindow | null): Promise<{ path
     ? await dialog.showSaveDialog(parent, saveOpts)
     : await dialog.showSaveDialog(saveOpts);
   if (res.canceled || !res.filePath) return { cancelled: true };
-  await fs.promises.writeFile(res.filePath, JSON.stringify(file, null, 2), "utf-8");
+  const file = await transition.serializeData(async (): Promise<BackupFile> => {
+    const journal = await journalForBackup();
+    const replay = replayForBackup();
+    return JSON.parse(JSON.stringify({ app: "bytune", version: BACKUP_VERSION, exportedAt: now.toISOString(),
+      settings: settingsToBackup(persist.readData("settings")), library: persist.readData("library"), player: persist.readData("player"),
+      recentSearches: searchesToBackup(persist.readData("recent-searches")), listening: statsExportAll(), replay, journal: journal.map(l => !l.device && !l.originDevice && replay.owner ? { ...l, originDevice: replay.owner } : l),
+      stores: Object.fromEntries(PORTABLE_STORES.map(name => [name, persist.readData(name)]).filter(([, value]) => value !== null)) }));
+  });
+  const text = JSON.stringify(file, null, 2);
+  if (Buffer.byteLength(text, "utf8") > MAX_BACKUP_BYTES) throw new Error("This backup exceeds the supported size");
+  const tmp = `${res.filePath}.${randomUUID()}.tmp`;
+  try { await fs.promises.writeFile(tmp, text, "utf8"); await fs.promises.rename(tmp, res.filePath); }
+  finally { await fs.promises.rm(tmp, { force: true }).catch(() => undefined); }
   return { path: res.filePath };
 }
 
@@ -103,7 +109,7 @@ export async function backupImport(
   }
   const doc = raw as Record<string, unknown>;
   if (doc.app !== "bytune") throw new Error("That backup is from another app");
-  if (typeof doc.version !== "number" || doc.version > BACKUP_VERSION) {
+  if (!Number.isInteger(doc.version) || Number(doc.version) < 1 || Number(doc.version) > BACKUP_VERSION) {
     throw new Error("That backup was written by a newer version of Songsta");
   }
 
@@ -111,6 +117,15 @@ export async function backupImport(
   // written verbatim and broke the store the renderer hydrates from.
   const nextLibrary = doc.library != null ? storeEnvelopeFromBackup(doc.library, "library") : null;
   const nextPlayer = doc.player != null ? storeEnvelopeFromBackup(doc.player, "player") : null;
+  const restored = Array.isArray(doc.listening) ? replayFilesFromBackup(doc.listening as MonthBucket[], doc.replay) : null;
+  if (Number(doc.version) >= 2 && (!restored || !doc.replay || typeof doc.replay !== "object" || !Array.isArray(doc.journal))) throw new Error("Malformed Replay section in backup");
+  const restoredJournal = doc.journal !== undefined ? journalFromBackup(doc.journal) : null;
+  const stores: Record<string, unknown> = {};
+  if (doc.stores != null && (typeof doc.stores !== "object" || Array.isArray(doc.stores))) throw new Error("Malformed personal stores in backup");
+  for (const name of PORTABLE_STORES) {
+    const value = (doc.stores as Record<string, unknown> | undefined)?.[name];
+    if (value !== undefined) stores[name] = storeEnvelopeFromBackup(value, name);
+  }
 
   // The write section is serialized with resets and renderer writes (dialog +
   // parse stay outside — they must not hold the queue while the user browses
@@ -122,32 +137,28 @@ export async function backupImport(
     // reload. Re-read inside the queue so a queued write's outcome is the
     // base, not a snapshot taken while the picker was open.
     const nextSettings = settingsFromBackup(doc.settings, persist.readData("settings"));
-    await persist.writeData("settings", envelope(nextSettings));
-
-    if (nextLibrary) {
-      await persist.writeData("library", nextLibrary);
-    }
-    if (nextPlayer) await persist.writeData("player", nextPlayer);
+    const files: Record<string, string> = { "settings.json": JSON.stringify(envelope(nextSettings)) };
+    if (nextLibrary) files["library.json"] = JSON.stringify(nextLibrary);
+    if (nextPlayer) files["player.json"] = JSON.stringify(nextPlayer);
+    for (const [name, value] of Object.entries(stores)) files[`${name}.json`] = JSON.stringify(value);
     // Recent searches: plain array (current format) or a raw zustand envelope
     // (what older exports captured — previously this import was a no-op).
     // An absent field leaves the local store untouched.
     if (doc.recentSearches != null) {
-      await persist.writeData("recent-searches", envelope({ searches: searchesFromBackup(doc.recentSearches) }));
+      files["recent-searches.json"] = JSON.stringify(envelope({ searches: searchesFromBackup(doc.recentSearches) }));
     }
 
-    let months = 0;
-    if (Array.isArray(doc.listening)) {
-      // The import runs synchronously on the main process; a hostile backup with
-      // millions of buckets would freeze the app for minutes. Cap at the
-      // retention horizon the stats module keeps (36 months).
-      const buckets = (doc.listening as unknown[])
-        .filter(
-          (b): b is MonthBucket => !!b && typeof b === "object" && typeof (b as MonthBucket).month === "string"
-        )
-        .slice(0, 36);
-      statsImportAll(buckets);
-      months = buckets.length;
+    // Drain journal producers before replacing their file. A legacy backup has
+    // no journal; retain today's rows locally without folding them into unrelated restored months.
+    const currentJournal = await journalForBackup();
+    if (restored) {
+      files["listening-history.json"] = JSON.stringify(restored.history);
+      files["replay-state.json"] = JSON.stringify(restored.replay);
+      files["listens.jsonl"] = restoredJournal ?? journalFromBackup(currentJournal, true);
     }
-    return { restored: true, months };
+    await persist.replaceDataFiles(files);
+    if (restored) { reloadJournalAfterRestore(); reloadStatsAfterRestore(); }
+    transition.invalidateResetDocuments();
+    return { restored: true, months: restored?.months ?? 0 };
   });
 }

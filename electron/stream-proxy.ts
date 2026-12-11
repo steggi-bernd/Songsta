@@ -12,6 +12,7 @@ import { fetchStream as fetchJellyfinStream } from "./jellyfin";
 import { fetchStream as fetchSubsonicStream } from "./subsonic";
 import { localStreamPath } from "./local-library";
 import { servedPathFor } from "./transcode";
+import { scanPacer } from "./server-line";
 
 const PASSTHROUGH_HEADERS = ["content-type", "content-length", "content-range", "accept-ranges"];
 
@@ -133,7 +134,7 @@ const LOCAL_MIME: Record<string, string> = {
   ".wma": "audio/x-ms-wma",
 };
 
-function serveLocalFile(id: string, range: string | undefined, res: http.ServerResponse, req: http.IncomingMessage): void {
+function serveLocalFile(id: string, range: string | undefined, res: http.ServerResponse): void {
   // Formats Chromium can't decode are served from their converted FLAC.
   const original = localStreamPath(id);
   const filePath = original ? servedPathFor(original) : null;
@@ -190,7 +191,9 @@ function serveLocalFile(id: string, range: string | undefined, res: http.ServerR
     console.warn(`[bytune] local file read error (${path.basename(filePath)}):`, err instanceof Error ? err.message : err);
     res.destroy();
   });
-  req.on("close", () => stream.destroy());
+  // An IncomingMessage closes when its request has been consumed, even while
+  // the response is still streaming. Only the response owns this file's lifetime.
+  res.once("close", () => stream.destroy());
   stream.pipe(res);
 }
 
@@ -207,8 +210,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         res.end("not a phone's song");
         return;
       }
-      const range = req.headers.range;
-      await pipeUpstream(await fetch(peer, { headers: range ? { Range: range } : {} }), "a phone's song", req, res);
+      const ctrl = new AbortController();
+      res.once("close", () => ctrl.abort());
+      const ask = (wanted: string | undefined) => fetch(peer, { headers: wanted ? { Range: wanted } : {}, signal: ctrl.signal });
+      await pipeUpstream(await ask(req.headers.range), "a phone's song", res, undefined, ask);
       return;
     }
     if (!localId && !jellyfinId && !subsonicId) {
@@ -218,33 +223,44 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     }
     const range = req.headers.range;
     if (localId) {
-      serveLocalFile(localId, range, res, req);
+      serveLocalFile(localId, range, res);
       return;
     }
     const scope = url.searchParams.get("analysis") || undefined;
     const ctrl = new AbortController();
     res.once("close", () => ctrl.abort());
-    const upstream = jellyfinId
-      ? await fetchJellyfinStream(jellyfinId, range, scope, ctrl.signal)
-      : await fetchSubsonicStream(subsonicId as string, range, scope, ctrl.signal);
-    await pipeUpstream(upstream, jellyfinId ? `jf:${jellyfinId}` : `ss:${subsonicId}`, req, res);
+    const ask = (wanted: string | undefined) =>
+      jellyfinId ? fetchJellyfinStream(jellyfinId, wanted, scope, ctrl.signal) : fetchSubsonicStream(subsonicId as string, wanted, scope, ctrl.signal);
+    // The passage scan's reads give way to listening for a moment (server-line.ts).
+    await pipeUpstream(await ask(range), jellyfinId ? `jf:${jellyfinId}` : `ss:${subsonicId}`, res, scope ? scanPacer() : undefined, ask);
   } catch (err) {
     console.warn("[bytune] proxy error:", err instanceof Error ? err.message : err);
+    // Once the head has gone out no 502 can follow: the answer is broken off, so the player sees it end and
+    // asks again from where it was (Chromium does, with a Range). Left open, it waited for bytes that never
+    // came, and a server song hung for good.
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
     try {
       res.writeHead(502);
       res.end("proxy error");
     } catch {
-      /* response already gone */
+      res.destroy();
     }
   }
 }
 
-/** Relay an upstream audio response (status, range headers, body) to the media element. */
+/**
+ * Relay an upstream audio response (status, range headers, body) to the media element; `pace` says how long
+ * to wait after a chunk, `again` asks the server once more from a byte on when its connection breaks off.
+ */
 async function pipeUpstream(
   upstream: Response,
   label: string,
-  req: http.IncomingMessage,
-  res: http.ServerResponse
+  res: http.ServerResponse,
+  pace?: (bytes: number) => number,
+  again?: AskAgain
 ): Promise<void> {
   if (!upstream.ok || !upstream.body) {
     console.warn(`[bytune] proxy upstream HTTP ${upstream.status} for ${label}`);
@@ -263,21 +279,130 @@ async function pipeUpstream(
   }
   res.writeHead(upstream.status, outHeaders);
 
-  const reader = upstream.body.getReader();
-  req.on("close", () => {
+  const reader = resumable(upstream, upstream.body.getReader(), label, res, again);
+  res.once("close", () => {
     void reader.cancel().catch(() => undefined);
   });
   for (;;) {
+    if (res.destroyed) return;
     const { done, value } = await reader.read();
     if (done) break;
-    if (value && value.length > 0 && !res.write(value)) {
-      if (res.destroyed) break;
-      await new Promise<void>((resolve) => {
-        const resume = () => { res.off("close", resume); res.off("drain", resume); resolve(); };
-        res.once("drain", resume);
-        res.once("close", resume);
+    if (!value?.length) continue;
+    // Pace before delivery. After the last advertised byte the client can reuse
+    // this HTTP connection immediately; no pacing wait may keep its response open.
+    // Bounded slices also keep a coalesced upstream read from causing a long silence.
+    const chunkSize = pace ? 64 * 1024 : value.length;
+    for (let at = 0; at < value.length; at += chunkSize) {
+      const chunk = value.subarray(at, at + chunkSize);
+      const wait = pace ? pace(chunk.length) : 0;
+      if (wait > 0) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(go, wait);
+          function go(): void { clearTimeout(timer); res.off("close", go); resolve(); }
+          res.once("close", go);
+        });
+      }
+      if (res.destroyed) return;
+      // The write callback acknowledges this particular chunk even when an
+      // already-drained transport would have no later `drain` event to observe.
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const complete = (error?: Error | null) => {
+          if (settled) return; settled = true; res.off("close", closed);
+          if (error && !res.destroyed) reject(error); else resolve();
+        };
+        const closed = () => complete();
+        res.once("close", closed);
+        try { res.write(chunk, complete); }
+        catch (error) { complete(error as Error); }
       });
     }
   }
-  res.end();
+  if (!res.destroyed) res.end();
+}
+
+/** Asks the server for the same song once more, for a stretch of it (a Range header's value). */
+type AskAgain = (range: string) => Promise<Response>;
+
+interface ByteSpan {
+  from: number;
+  to: number;
+  /** the file's whole length, where the server said it */
+  total: number | null;
+}
+
+/**
+ * Where an answer's bytes lie in the file, when the server said it can start elsewhere: a 206's
+ * Content-Range, or a whole answer of known length with Accept-Ranges. Without it nothing can be taken up.
+ */
+function byteSpan(upstream: Response): ByteSpan | null {
+  const range = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(upstream.headers.get("content-range")?.trim() ?? "");
+  if (upstream.status === 206) return range ? { from: Number(range[1]), to: Number(range[2]), total: range[3] === "*" ? null : Number(range[3]) } : null;
+  const length = Number(upstream.headers.get("content-length") ?? Number.NaN);
+  const ranges = /\bbytes\b/i.test(upstream.headers.get("accept-ranges") ?? "");
+  return upstream.status === 200 && ranges && Number.isSafeInteger(length) && length > 0 ? { from: 0, to: length - 1, total: length } : null;
+}
+
+/**
+ * Reads a server's answer and, when its connection breaks off in the middle (the Pi's Wi-Fi, a server
+ * closing on a reader it found too slow), asks again from the next byte, so neither the player nor the
+ * analysis notices. Only where the server said it can start elsewhere, and twice in a row at most;
+ * otherwise the error stands and handle() breaks the answer off.
+ */
+function resumable(upstream: Response, first: ReadableStreamDefaultReader<Uint8Array>, label: string, res: http.ServerResponse, again?: AskAgain) {
+  const span = again ? byteSpan(upstream) : null;
+  let current = first;
+  let given = 0;
+  let tries = 0;
+  return {
+    async read(): ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]> {
+      for (;;) {
+        try {
+          const step = await current.read();
+          if (step.value?.length) {
+            given += step.value.length;
+            tries = 0;
+          }
+          return step;
+        } catch (error) {
+          if (!span || !again || res.destroyed || tries >= 2) throw error;
+          tries += 1;
+          const next = await takeUp(again, span, given, tries, res);
+          if (!next) throw error;
+          console.warn(`[bytune] proxy: ${label} broke off at byte ${span.from + given}, taken up again`);
+          current = next;
+        }
+      }
+    },
+    cancel(): Promise<void> {
+      return current.cancel();
+    },
+  };
+}
+
+/** The rest of a broken-off answer, from the next byte on; null when the server can't or won't give it. */
+async function takeUp(again: AskAgain, span: ByteSpan, given: number, attempt: number, res: http.ServerResponse): Promise<ReadableStreamDefaultReader<Uint8Array> | null> {
+  const from = span.from + given;
+  if (from > span.to) return null;
+  // A moment for the line to come back; none of it once the listener has gone.
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(go, attempt === 1 ? 300 : 1500);
+    function go(): void { clearTimeout(timer); res.off("close", go); resolve(); }
+    res.once("close", go);
+  });
+  if (res.destroyed) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const next = await Promise.race([
+    again(`bytes=${from}-${span.to}`).catch(() => null),
+    new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 10_000); }),
+  ]);
+  clearTimeout(timer);
+  if (!next) return null;
+  const range = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(next.headers.get("content-range")?.trim() ?? "");
+  const sameFile = span.total === null || range?.[3] === "*" || Number(range?.[3]) === span.total;
+  if (res.destroyed || next.status !== 206 || !next.body || !range || Number(range[1]) !== from || Number(range[2]) !== span.to || !sameFile) {
+    void next.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  return next.body.getReader();
 }

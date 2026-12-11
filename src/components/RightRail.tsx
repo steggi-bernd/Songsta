@@ -12,7 +12,8 @@
  * (see LyricsCenter.tsx), not here.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, Music2, Smartphone, Split, X } from "lucide-react";
+import { AudioLines, ChevronDown, ChevronRight, ChevronUp, Music2, Smartphone, Split, X, Shuffle } from "lucide-react";
+import { useCatalog } from "../stores/catalog";
 import { usePlayer } from "../stores/player";
 import { useUI } from "../stores/ui";
 import { isElsewhere, useAvailabilityCheck } from "../stores/availability";
@@ -34,8 +35,9 @@ import { soundOf, useSound } from "../stores/sound";
 import { keyLabel } from "../lib/soundMatch";
 import type { Track } from "../types";
 import { Strand } from "./SongStrand";
-import { DNA_COLORS, useSongDna } from "../stores/songDna";
+import { DNA_COLORS, likeRelatives, useSongDna } from "../stores/songDna";
 import { upgradeArtwork } from "../lib/artwork";
+import { drawnFrom } from "../lib/queueAhead";
 import { usePlayingFrom } from "../lib/recentlyPlayed";
 import { songKey } from "../stores/catalog";
 import { useCanvas } from "../lib/canvas";
@@ -72,6 +74,7 @@ function TrackRow({
   queueIndex,
   available = true,
   elsewhere,
+  random,
   dropEdge,
   onDragOver,
   onDrop,
@@ -86,6 +89,8 @@ function TrackRow({
   available?: boolean;
   /** only on another device of the person (mockup D3): skipped while that's away, said why */
   elsewhere?: string;
+  /** drawn at random from the library, not chosen: a little faded, whole again when pointed at */
+  random?: boolean;
   /** where a dragged row would land relative to this one */
   dropEdge?: "before" | "after" | null;
   onDragOver?: (e: React.DragEvent) => void;
@@ -100,9 +105,9 @@ function TrackRow({
       onDragOver={onDragOver}
       onDrop={onDrop}
       title={available ? undefined : elsewhere ?? T("Not available right now — its drive or server can't be reached")}
-      className={`group relative flex items-center gap-3 h-12 px-2 rounded-lg select-none transition-colors ${
+      className={`group relative flex items-center gap-3 h-12 px-2 rounded-lg select-none ${random ? "transition" : "transition-colors"} ${
         available ? "cursor-pointer" : "cursor-default"
-      } ${isCurrent ? "bg-ink-hi/[0.14]" : "hover:bg-ink-hi/[0.05]"} ${drag.dragging || !available ? "opacity-40" : ""}`}
+      } ${isCurrent ? "bg-ink-hi/[0.14]" : "hover:bg-ink-hi/[0.05]"} ${drag.dragging || !available ? "opacity-40" : random ? "opacity-60 hover:opacity-100" : ""}`}
     >
       {dropEdge && (
         <span
@@ -223,6 +228,17 @@ function useQueueDrop(tail: () => number) {
 
 /* ------------------------------------------------------------ queue sheet */
 
+/** Over the songs that come by themselves once the list is through (lib/queueAhead.ts): where they're from. */
+function ByItselfLine() {
+  const run = usePlayer((s) => !!s.run);
+  return (
+    <p className="flex items-center gap-2 px-2 pt-0.5 pb-1.5 text-[12.5px] font-semibold text-ink-hi/55">
+      <Shuffle className="w-3.5 h-3.5 shrink-0" />
+      <span className="truncate">{run ? T("Your whole library, shuffled") : T("At random from your library")}</span>
+    </p>
+  );
+}
+
 /** Exported for the fullscreen player's Queue view — the same sheet, data
     and behavior as the right-rail queue; only the mount point differs. */
 export function QueuePanel({ onClose }: { onClose: () => void }) {
@@ -242,7 +258,10 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
   const [openBranches, setOpenBranches] = useState<ReadonlySet<string>>(new Set());
   const handEnd = Math.min(queue.length, Math.max(index + 1, lineEnd));
   const hand = handRows(queue, index, lineEnd, branches, openBranches);
-  const fromTheList = queue.slice(handEnd);
+  const drawn = usePlayer((s) => s.drawn);
+  const drawnAt = drawnFrom({ queue, index, lineEnd }, drawn);
+  const fromTheList = queue.slice(handEnd, drawnAt);
+  const byItself = queue.slice(drawnAt);
 
   const { drop, setDrop, accepts, moveTo, dropSong, rowDragOver, rowDrop, slotAt } = useQueueDrop(() => queue.length - 1);
   // Row keys must not depend on the current queue index: embedding `index`
@@ -326,7 +345,7 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
         <div className="flex-1 min-h-0 flex flex-col">
           <div className="flex items-center justify-between px-4 pt-3 pb-2">
             <span className="micro-label text-ink-hi/55">{T("Now playing")}</span>
-            {upcoming.length > 0 && (
+            {upcoming.length > byItself.length && (
               <button
                 onClick={() => usePlayer.getState().clearUpcoming()}
                 className="text-[13px] font-semibold text-ink-hi/75 hover:text-ink-hi transition-colors"
@@ -416,9 +435,11 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
                 </div>
               </div>
             )}
-            {(fromTheList.length > 0 || !hand.length) && <h2 className="px-2 pt-1 pb-1 text-[20px] font-extrabold tracking-[-0.4px] text-ink-hi">{T("Next up")}</h2>}
+            {(fromTheList.length > 0 || byItself.length > 0 || !hand.length) && <h2 className="px-2 pt-1 pb-1 text-[20px] font-extrabold tracking-[-0.4px] text-ink-hi">{T("Next up")}</h2>}
             {upcoming.length === 0 && <div className="px-3 py-6 text-center text-[13px] text-ink-hi/45">{T("Your queue is empty.")}</div>}
             {fromTheList.map((t, i) => queueRow(t, handEnd + i))}
+            {byItself.length > 0 && <ByItselfLine />}
+            {byItself.map((t, i) => queueRow(t, drawnAt + i))}
             {skippedAhead && (
               <div className="mx-1 mt-3 flex items-center gap-2.5 rounded-xl border border-ink-hi/[0.08] bg-ink-hi/[0.04] px-3 py-2.5 text-[12.5px] leading-snug text-ink-hi/75">
                 <Smartphone className="h-4 w-4 shrink-0" />
@@ -450,9 +471,11 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
  */
 function PlayingFrom({ track }: { track: Track }) {
   const from = usePlayingFrom((s) => s.from);
+  const everything = usePlayer((s) => !!s.run && s.drawn.includes(track.id));
   const playlists = useLibrary((s) => s.playlists);
   const liked = useLibrary((s) => s.liked);
   const navigate = useUI((s) => s.navigate);
+  if (everything) return <PlayingFromButton name={T("Your whole library")} open={() => navigate({ name: "explore" })} />;
   if (!from) return null;
   const key = songKey(track.id);
   const artist = parseRoute(from, "artist");
@@ -473,6 +496,10 @@ function PlayingFrom({ track }: { track: Track }) {
     else if (artist) navigate({ name: "artist", param: from });
     else navigate({ name: "playlist", param: from });
   };
+  return <PlayingFromButton name={name} open={open} />;
+}
+
+function PlayingFromButton({ name, open }: { name: string; open: () => void }) {
   return (
     <button onClick={open} title={name} className="group block w-full min-w-0 px-0.5 text-left">
       <span className="block text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-dim">{T("Playing from")}</span>
@@ -665,7 +692,10 @@ function DetailsBody() {
 function NextUpCard() {
   const queue = usePlayer((s) => s.queue);
   const index = usePlayer((s) => s.index);
-  const playQueue = usePlayer((s) => s.playQueue);
+  // Where the songs drawn at random begin: those are a little faded, so what was chosen stands out (the user,
+  // 2026-12-11: "damit man eine bessere Übersicht hat").
+  const drawnAt = usePlayer((s) => drawnFrom(s, s.drawn));
+  const byItself = drawnAt === index + 1;
   const available = useAvailabilityCheck();
   const next = queue.slice(index + 1, index + 4);
   const last = index + next.length;
@@ -704,6 +734,7 @@ function NextUpCard() {
           className="text-[12.5px] font-semibold text-ink-hi/65 hover:text-ink-hi transition-colors"
         >{T("Open queue")}</button>
       </div>
+      {byItself && <ByItselfLine />}
       {next.map((t, i) => {
         const at = index + 1 + i;
         return (
@@ -713,8 +744,9 @@ function NextUpCard() {
             queueIndex={at}
             available={available(t)}
             elsewhere={isElsewhere(t) ? elsewhereLine(phone, available(t)) : undefined}
+            random={at >= drawnAt}
             dropEdge={drop?.index === at ? (drop.before ? "before" : "after") : null}
-            onPlay={() => playQueue(queue, at)}
+            onPlay={() => usePlayer.getState().jumpTo(at)}
           />
         );
       })}
@@ -724,11 +756,15 @@ function NextUpCard() {
 
 /**
  * Song DNA in short (mockup A, the user's pick of 2026-11-27): the playing song as a line with the passages
- * it shares, where the music is now, and the way to the page. Shows once the player has asked (PlayerBar).
+ * it shares and where the music is now. Shows once the player has asked (PlayerBar). The way to the page
+ * is the card's one "Klingt wie" button under it (mockup E, 2026-12-04).
  */
 function DnaStrand({ track }: { track: Track }) {
   const dna = useSongDna((s) => s.entries[track.id]);
-  const strong = dna?.relatives.filter((r) => !r.weak) ?? [];
+  // The names a song goes by can change (album edits); then it's looked at again whose song it is.
+  useCatalog((s) => s.tracks);
+  // Other songs only, as on the page: another take shares the whole song and would colour all of it.
+  const strong = dna ? likeRelatives(track, dna.relatives).filter((r) => !r.weak) : [];
   if (!strong.length) return null;
   const seconds = Math.max(track.duration, 1);
   return (
@@ -741,12 +777,6 @@ function DnaStrand({ track }: { track: Track }) {
       >
         <DnaPlayhead seconds={seconds} />
       </Strand>
-      <button
-        onClick={() => useUI.getState().navigate({ name: "songdna", param: track.id })}
-        className="mt-2.5 h-7 px-3 rounded-full bg-accent/[0.14] text-accent text-[12px] font-bold hover:bg-accent/[0.24] transition-colors whitespace-nowrap"
-      >
-        {T("Song DNA · {count}", { count: strong.length })} →
-      </button>
     </div>
   );
 }
@@ -773,6 +803,7 @@ function AboutSongCard({ track }: { track: Track }) {
   const info = songInfo && (songInfo.description || songInfo.credits.length || songInfo.released) ? songInfo : null;
   const tempo = sound?.bpm ? `${Math.round(sound.bpm)} BPM` : "";
   const key = sound ? keyLabel(sound.key, sound.minor) : "";
+  const shares = useSongDna((s) => s.entries[track.id]?.relatives.some((r) => !r.weak) ?? false);
   if (!info && !tempo && !key) return null;
 
   const credits = !info ? [] : open ? info.credits : info.credits.slice(0, 4);
@@ -792,28 +823,33 @@ function AboutSongCard({ track }: { track: Track }) {
       {info && (info.released || info.album) && (
         <div className="text-[12.5px] text-ink-hi/55 mt-1 truncate">{[info.released, info.album].filter(Boolean).join(" · ")}</div>
       )}
-      {(tempo || key) && (
-        <dl className="mt-2.5 flex items-end gap-7" title={T("Measured from the audio by the sound analysis")}>
-          {tempo && (
-            <div>
-              <dt className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-hi/45">{T("Tempo")}</dt>
-              <dd className="text-[13px] text-ink-hi/85 mt-0.5 tabular-nums">{tempo}</dd>
-            </div>
-          )}
-          {key && (
-            <div>
-              <dt className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-hi/45">{T("Key")}</dt>
-              <dd className="text-[13px] text-ink-hi/85 mt-0.5">{key}</dd>
-            </div>
-          )}
-          {/* Klingt wie: the songs that sound like this one (views/SoundsLikeView.tsx). */}
+      {(tempo || key || shares) && (
+        <div className="mt-2.5 flex flex-wrap items-end gap-x-2 gap-y-2">
+          <dl className="flex items-end gap-5" title={T("Measured from the audio by the sound analysis")}>
+            {tempo && (
+              <div>
+                <dt className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-hi/45">{T("Tempo")}</dt>
+                <dd className="text-[13px] text-ink-hi/85 mt-0.5 tabular-nums">{tempo}</dd>
+              </div>
+            )}
+            {key && (
+              <div>
+                <dt className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-hi/45">{T("Key")}</dt>
+                <dd className="text-[13px] text-ink-hi/85 mt-0.5">{key}</dd>
+              </div>
+            )}
+          </dl>
+          {/* Klingt wie, with Song DNA in it since mockup E (views/SoundsLikeView.tsx): the one way to the page,
+              at the right end of the tempo and key row (the user, 2026-12-11); on its own line when that's narrow. */}
           <button
             onClick={() => useUI.getState().navigate({ name: "soundslike", param: track.id })}
-            className="ml-auto h-7 px-3 rounded-full bg-accent/[0.14] text-accent text-[12px] font-bold hover:bg-accent/[0.24] transition-colors whitespace-nowrap"
+            className="ml-auto h-7 px-2.5 rounded-full bg-accent/[0.16] text-accent text-[12.5px] font-bold hover:bg-accent/[0.26] transition-colors whitespace-nowrap inline-flex items-center gap-1"
           >
-            {T("Sounds like")} →
+            <AudioLines className="w-3.5 h-3.5" />
+            {T("Sounds like")}
+            <ChevronRight className="w-3.5 h-3.5" />
           </button>
-        </dl>
+        </div>
       )}
       <DnaStrand track={track} />
       {info?.description && (
@@ -975,7 +1011,7 @@ export function RightRail() {
   }, []);
   const width = railClamp(dragWidth ?? saved);
 
-  // A song dragged over the details turns the panel to the queue, so it can be dropped there.
+  // A song, album or playlist dragged over the details turns the panel to the queue, so it can be dropped there.
   const springTimer = useRef<number | null>(null);
   const stopSpring = (): void => {
     if (springTimer.current !== null) window.clearTimeout(springTimer.current);
@@ -985,7 +1021,7 @@ export function RightRail() {
   const springToQueue = (e: React.DragEvent): void => {
     // Over the details' "Next up" the song lands right there.
     if ((e.target as HTMLElement).closest?.("[data-next-up]")) return stopSpring();
-    if (mode === "queue" || !dragHasTrack(e) || springTimer.current !== null) return;
+    if (mode === "queue" || (!dragHasTrack(e) && !dragHasCollection(e)) || springTimer.current !== null) return;
     springTimer.current = window.setTimeout(() => {
       springTimer.current = null;
       useUI.setState({ rightPanel: "queue" });

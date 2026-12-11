@@ -1,21 +1,23 @@
 /**
- * Explore, as on the desktop: the whole library as three big lists, albums,
- * artists and genres, each in any of its orders, as rows or as tiles. Tab,
+ * Explore, as on the desktop: the whole library as four big lists, albums,
+ * artists, playlists (Liked Songs among them; the smart ones are the
+ * computer's) and genres, each in any of its orders, as rows or as tiles. Tab,
  * layout and every tab's order are remembered. Each tab has groups of its own,
  * apart from Your Library's (lib/libraryGroups.ts): a long press puts something
- * in one; a group stands folded where its first member would, opens where it
- * stands, and plays all of it, in its own order or shuffled.
+ * in one; a group stands folded, under its own name while the list runs A–Z
+ * and else where its first member would, opens where it stands, and plays all
+ * of it, in its own order or shuffled.
  */
 import { useNavigation } from "@react-navigation/native";
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, FolderMinus, FolderPlus, LayoutGrid, List, Pencil, Play, Plus, Shuffle, Ungroup } from "lucide-react-native";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { Pressable, SectionList, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, FolderMinus, FolderPlus, LayoutGrid, List, ListStart, Pencil, Play, Plus, Shuffle, Ungroup } from "lucide-react-native";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from "react";
+import { Pressable, ScrollView, SectionList, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { GroupOrderSheet } from "../components/GroupOrderSheet";
 import { NameDialog } from "../components/PlaylistSheets";
 import { MenuSheet, type SheetRow } from "../components/Sheet";
 import { glideList } from "../components/SwipeRow";
-import { Card, Chip, Cover, CoverGrid } from "../components/ui";
+import { Card, Chip, Cover, CoverGrid, LikedArt } from "../components/ui";
 import {
   addedLabel,
   albumListKey,
@@ -27,14 +29,20 @@ import {
   artistRowsOf,
   artistTracks,
   dayLabel,
+  DEFAULT_EXPLORE_SORTS,
   fmtLength,
   genreGroupKey,
   genreOrders,
   genreRowsOf,
+  groupFiling,
   groupOf,
+  LIKED_LIST,
   newGroupId,
   newGroupName,
   nextSort,
+  playlistListKey,
+  playlistOrders,
+  playlistRowsOf,
   plural,
   RELEASE_LABEL,
   sortRows,
@@ -45,17 +53,23 @@ import {
   withNewGroup,
   withoutGroup,
   type AlbumRow,
+  type Arranged,
   type ArtistRow,
   familyOf,
+  type ExploreOrder,
   type ExploreTab,
+  type Filing,
   type GenreFamily,
   type GenreRow,
   type Group,
+  type PlaylistEntry,
+  type PlaylistRow,
   type Track,
 } from "../shared";
 import { useExplore } from "../stores/explore";
-import { useArtistPhoto, useLibrary } from "../stores/library";
+import { likedSongIds, useArtistPhoto, useLibrary } from "../stores/library";
 import { usePlayer } from "../stores/player";
+import { playlistTracks, usePlaylists, type PlaylistTrack } from "../stores/playlists";
 import { toast } from "../stores/popups";
 import { feel } from "../stores/settings";
 import { colors, PAGE_END } from "../theme";
@@ -64,6 +78,7 @@ import { T } from "../shared";
 type Item =
   | { kind: "album"; key: string; row: AlbumRow }
   | { kind: "artist"; key: string; row: ArtistRow }
+  | { kind: "playlist"; key: string; row: PlaylistRow }
   | { kind: "genre"; key: string; row: GenreRow };
 
 /** A place in a line: something on its own, or a group standing folded. */
@@ -81,6 +96,8 @@ interface Line {
 const COLUMNS = 3;
 const GAP = 12;
 const SIDE = 16;
+/** A list this long is drawn bit by bit: going to a line it hasn't got to takes this many goes at most. */
+const MOST_GOES = 12;
 
 /** The letter a name files under: its first letter without accents, "#" for digits and signs (as the computer's A–Z rail). */
 function letterOf(name: string): string {
@@ -88,18 +105,53 @@ function letterOf(name: string): string {
   return first >= "A" && first <= "Z" ? first : "#";
 }
 
+/** In the order the user asked for (2026-12-11), the same as on the computer. */
 const TABS: { key: ExploreTab; label: string }[] = [
   { key: "albums", label: T("Albums") },
   { key: "artists", label: T("Artists") },
+  { key: "playlists", label: T("Playlists") },
   { key: "genres", label: T("Genres") },
 ];
 
-const titleOf = (item: Item): string =>
-  item.kind === "album" ? item.row.album.title : item.kind === "artist" ? item.row.artist.name : item.row.genre.name;
+/** A tab without groups (as saved before a tab had any): one array, so the list isn't laid out anew. */
+const NO_GROUPS: Group[] = [];
+
+function titleOf(item: Item): string {
+  switch (item.kind) {
+    case "album":
+      return item.row.album.title;
+    case "artist":
+      return item.row.artist.name;
+    case "playlist":
+      return item.row.list.name;
+    case "genre":
+      return item.row.genre.name;
+  }
+}
 
 /** How a group knows a row (lib/libraryGroups.ts). */
-const groupKeyOf = (item: Item): string =>
-  item.kind === "album" ? albumListKey(item.row.album.key) : item.kind === "artist" ? artistGroupKey(item.row.artist.name) : genreGroupKey(item.row.genre.key);
+function groupKeyOf(item: Item): string {
+  switch (item.kind) {
+    case "album":
+      return albumListKey(item.row.album.key);
+    case "artist":
+      return artistGroupKey(item.row.artist.name);
+    case "playlist":
+      return item.row.list.key;
+    case "genre":
+      return genreGroupKey(item.row.genre.key);
+  }
+}
+
+/** A playlist's songs this library has: one it hasn't stays in the list, greyed out, and can't play. */
+const playableOf = (tracks: PlaylistTrack[]): Track[] => tracks.filter((t) => !t.missing);
+
+/** A tab's orders put to work on the list's items: where its groups stand (lib/exploreRows.ts groupFiling). */
+function filingOf<R>(orders: ExploreOrder<R>[], sort: { by: string; desc: boolean }): Filing<Item> {
+  const { compare } = groupFiling(orders, sort);
+  const row = (item: Item): R => item.row as R;
+  return { compare: (a, b) => compare({ entry: row(a.entry), group: a.group }, { entry: row(b.entry), group: b.group }) };
+}
 
 /** The value the list is ordered by, where that isn't the name itself. */
 function valueOf(item: Item, by: string): string | null {
@@ -120,6 +172,13 @@ function valueOf(item: Item, by: string): string | null {
     if (by === "added") return addedLabel(addedAt);
     return by === "plays" ? plays : null;
   }
+  if (item.kind === "playlist") {
+    const { list, duration } = item.row;
+    if (by === "songs") return plural(list.tracks.length, T("song"), T("songs"));
+    if (by === "length") return fmtLength(duration);
+    if (by === "created") return addedLabel(list.createdAt);
+    return by === "plays" ? plays : null;
+  }
   const { genre } = item.row;
   if (by === "artists") return plural(genre.artistCount, T("artist"), T("artists"));
   if (by === "albums") return plural(genre.albumCount, T("album"), T("albums"));
@@ -138,7 +197,7 @@ function lineOf(item: Item, by: string): string {
     const { artist } = item.row;
     return value ?? `${plural(artist.albumCount, T("album"), T("albums"))} · ${plural(artist.trackCount, T("song"), T("songs"))}`;
   }
-  return value ?? plural(item.row.genre.tracks.length, T("song"), T("songs"));
+  return value ?? shortOf(item, by);
 }
 
 /** A tile's line: one thing fits. */
@@ -147,22 +206,32 @@ function shortOf(item: Item, by: string): string {
   if (value) return value;
   if (item.kind === "album") return item.row.album.artist;
   if (item.kind === "artist") return plural(item.row.artist.trackCount, T("song"), T("songs"));
-  return plural(item.row.genre.tracks.length, T("song"), T("songs"));
+  return plural((item.kind === "playlist" ? item.row.list : item.row.genre).tracks.length, T("song"), T("songs"));
+}
+
+/** "3 albums": how much stands under a letter or a year on the timeline, or in a group. */
+function unitLine(tab: ExploreTab, count: number): string {
+  switch (tab) {
+    case "albums":
+      return plural(count, T("album"), T("albums"));
+    case "artists":
+      return plural(count, T("artist"), T("artists"));
+    case "playlists":
+      return plural(count, T("playlist"), T("playlists"));
+    case "genres":
+      return plural(count, T("genre"), T("genres"));
+  }
 }
 
 /** "Group · 3 albums" */
-/** "3 albums": how much stands under a letter or a year on the timeline. */
-function unitLine(tab: ExploreTab, count: number): string {
-  return tab === "albums" ? plural(count, T("album"), T("albums")) : tab === "artists" ? plural(count, T("artist"), T("artists")) : plural(count, T("genre"), T("genres"));
-}
+const groupLine = (tab: ExploreTab, count: number): string => T("Group · {count}", { count: unitLine(tab, count) });
 
-function groupLine(tab: ExploreTab, count: number): string {
-  const what = tab === "albums" ? plural(count, T("album"), T("albums")) : tab === "artists" ? plural(count, T("artist"), T("artists")) : plural(count, T("genre"), T("genres"));
-  return T("Group · {count}", { count: what });
+function coverOf(item: Item): string {
+  if (item.kind === "album") return item.row.album.thumb;
+  if (item.kind === "artist") return item.row.artist.thumb;
+  if (item.kind === "playlist" && item.row.list.cover) return item.row.list.cover;
+  return (item.kind === "playlist" ? item.row.list : item.row.genre).tracks.find((t) => t.thumb)?.thumb ?? "";
 }
-
-const coverOf = (item: Item): string =>
-  item.kind === "album" ? item.row.album.thumb : item.kind === "artist" ? item.row.artist.thumb : item.row.genre.tracks.find((t) => t.thumb)?.thumb ?? "";
 
 function ArtistArt({ name, thumb, size }: { name: string; thumb: string; size: number }) {
   const photo = useArtistPhoto(name);
@@ -172,6 +241,7 @@ function ArtistArt({ name, thumb, size }: { name: string; thumb: string; size: n
 function Art({ item, size }: { item: Item; size: number }) {
   if (item.kind === "album") return <Cover uri={item.row.album.thumb} size={size} />;
   if (item.kind === "artist") return <ArtistArt name={item.row.artist.name} thumb={item.row.artist.thumb} size={size} />;
+  if (item.kind === "playlist") return item.row.list.kind === "liked" ? <LikedArt size={size} /> : <CoverGrid tracks={item.row.list.tracks} size={size} cover={item.row.list.cover} />;
   return <CoverGrid tracks={item.row.genre.tracks} size={size} />;
 }
 
@@ -245,6 +315,32 @@ function GroupArt({ members, size, round }: { members: Item[]; size: number; rou
   );
 }
 
+/** How far the tabs' row was pushed: each tab's list comes with the row anew, which then stands where it was. */
+let chipsAt: number | null = null;
+
+/** The four tabs, wider together than the phone: pushed sideways, with the one that's on in sight. */
+function TabChips({ tab, totals, onChoose }: { tab: ExploreTab; totals: Record<ExploreTab, number>; onChoose: (tab: ExploreTab) => void }) {
+  const row = useRef<ComponentRef<typeof ScrollView>>(null);
+  return (
+    <ScrollView
+      ref={row}
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={styles.chips}
+      scrollEventThrottle={16}
+      onScroll={(e) => {
+        chipsAt = e.nativeEvent.contentOffset.x;
+      }}
+      onContentSizeChange={(wide) => row.current?.scrollTo({ x: chipsAt ?? (tab === TABS[TABS.length - 1].key ? wide : 0), animated: false })}
+    >
+      {TABS.map((t) => (
+        <Chip key={t.key} label={`${t.label} ${totals[t.key]}`} active={tab === t.key} onPress={() => onChoose(t.key)} />
+      ))}
+    </ScrollView>
+  );
+}
+
 export function ExploreList() {
   const nav = useNavigation<any>();
   const insets = useSafeAreaInsets();
@@ -252,13 +348,16 @@ export function ExploreList() {
   const tab = useExplore((s) => s.tab);
   const layout = useExplore((s) => s.layout);
   const sorts = useExplore((s) => s.sorts);
-  const groups = useExplore((s) => s.groups[s.tab]);
+  const groups = useExplore((s) => s.groups[tab] ?? NO_GROUPS);
   const { setTab, setLayout, setSort } = useExplore.getState();
   const tracks = useLibrary((s) => s.data.tracks);
   const counts = useLibrary((s) => s.data.counts);
   const albums = useLibrary((s) => s.albums);
   const artists = useLibrary((s) => s.artists);
   const genres = useLibrary((s) => s.genres);
+  const favorites = useLibrary((s) => s.data.favorites);
+  const byId = useLibrary((s) => s.byId);
+  const playlists = usePlaylists((s) => s.playlists);
   const [menu, setMenu] = useState(false);
   const [open, setOpen] = useState<Set<string>>(new Set());
   /** the long-pressed one: something on its own or in a group, or a group */
@@ -266,13 +365,26 @@ export function ExploreList() {
   const [grouping, setGrouping] = useState<Item | null>(null);
   const [naming, setNaming] = useState<{ item: Item } | { group: Group } | null>(null);
   const [ordering, setOrdering] = useState<string | null>(null);
-  const sort = sorts[tab];
+  const list = useRef<SectionList<Line>>(null);
+  /** a group just made or renamed: it stands under its name, which can be far from here, and the list goes there */
+  const [seek, setSeek] = useState<string | null>(null);
+  const goes = useRef(0);
+  const sort = sorts[tab] ?? DEFAULT_EXPLORE_SORTS[tab];
 
   const items = useMemo<Item[]>(() => {
     if (tab === "albums") return sortRows(albumRowsOf(albums, counts), albumOrders, sort).map((row) => ({ kind: "album", key: row.album.key, row }));
     if (tab === "artists") return sortRows(artistRowsOf(artists, tracks, counts), artistOrders, sort).map((row) => ({ kind: "artist", key: row.artist.name, row }));
+    if (tab === "playlists") {
+      // Known by the same keys as on the computer, so a group made there holds the same lists here.
+      const liked = likedSongIds(favorites, byId).map((id) => byId.get(id)).filter((t): t is Track => !!t);
+      const lists: PlaylistEntry[] = [
+        { key: LIKED_LIST, id: LIKED_LIST, kind: "liked", name: T("Liked Songs"), tracks: liked, createdAt: 0 },
+        ...playlists.map((p): PlaylistEntry => ({ key: playlistListKey(p.id), id: p.id, kind: "playlist", name: p.name, tracks: playlistTracks(p), createdAt: p.createdAt, cover: p.cover })),
+      ];
+      return sortRows(playlistRowsOf(lists, counts), playlistOrders, sort).map((row) => ({ kind: "playlist", key: row.list.key, row }));
+    }
     return sortRows(genreRowsOf(genres, counts), genreOrders, sort).map((row) => ({ kind: "genre", key: row.genre.key, row }));
-  }, [tab, sort, albums, artists, genres, tracks, counts]);
+  }, [tab, sort, albums, artists, genres, playlists, favorites, byId, tracks, counts]);
 
   const byKey = useMemo(() => new Map(items.map((item) => [groupKeyOf(item), item])), [items]);
   /**
@@ -308,18 +420,22 @@ export function ExploreList() {
     };
     const place = new Map(items.map((item, i) => [groupKeyOf(item), i]));
     const at = (item: Item): number => place.get(groupKeyOf(item)) ?? Number.MAX_SAFE_INTEGER;
-    const markOf = (item: Item): string => {
-      if (timeline === "years") return item.kind === "album" && item.row.album.year ? String(item.row.album.year) : T("No year");
-      if (item.kind === "album") return letterOf(sort.by === "artist" ? item.row.album.artist : item.row.album.title);
-      return letterOf(titleOf(item));
+    /** What something stands under on the timeline: a group under its own name's letter, or its first one's year. */
+    const markOf = (e: Arranged<Item>): string => {
+      if (timeline === "letters") {
+        if (!("entry" in e)) return letterOf(e.group.name);
+        return letterOf(e.entry.kind === "album" && sort.by === "artist" ? e.entry.row.album.artist : titleOf(e.entry));
+      }
+      const first = "entry" in e ? e.entry : e.members.reduce((a, b) => (at(b) < at(a) ? b : a), e.members[0]);
+      return first?.kind === "album" && first.row.album.year ? String(first.row.album.year) : T("No year");
     };
+    const filing =
+      tab === "albums" ? filingOf(albumOrders, sort) : tab === "artists" ? filingOf(artistOrders, sort) : tab === "playlists" ? filingOf(playlistOrders, sort) : filingOf(genreOrders, sort);
     let part: string | null = null;
     const counts = new Map<string, number>();
-    for (const e of arrangeGroups(groups, items, groupKeyOf)) {
+    for (const e of arrangeGroups(groups, items, groupKeyOf, filing)) {
       if (timeline) {
-        // A group stands where its first one in the order would: under that one's letter or year.
-        const first = "entry" in e ? e.entry : e.members.reduce((a, b) => (at(b) < at(a) ? b : a), e.members[0]);
-        const mark = first ? markOf(first) : "#";
+        const mark = markOf(e);
         if (mark !== part) {
           flush();
           part = mark;
@@ -345,12 +461,27 @@ export function ExploreList() {
     for (const l of out) if (l.mark) l.mark.count = counts.get(l.mark.label) ?? 0;
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groups, items, open, layout, tab, timeline, sort.by]);
+  }, [groups, items, open, layout, tab, timeline, sort]);
+
+  /** The section's head counts as its first line. */
+  const goTo = (line: number): void => list.current?.scrollToLocation({ sectionIndex: 0, itemIndex: line + 1, viewPosition: 0.25, animated: true });
+  useEffect(() => {
+    if (!seek) return undefined;
+    const at = lines.findIndex((l) => l.cells.some((c) => c.kind === "group" && c.group.id === seek));
+    goes.current = 0;
+    // Once the list is laid out with it.
+    const soon = setTimeout(() => {
+      setSeek(null);
+      if (at >= 0) goTo(at);
+    }, 80);
+    return () => clearTimeout(soon);
+  }, [seek, lines]);
 
   const openItem = useCallback(
     (item: Item) => {
       if (item.kind === "album") nav.navigate("Album", { albumKey: item.row.album.key });
       else if (item.kind === "artist") nav.navigate("Artist", { name: item.row.artist.name });
+      else if (item.kind === "playlist") nav.navigate("Collection", item.row.list.kind === "liked" ? { kind: "liked" } : { kind: "playlist", id: item.row.list.id });
       else nav.navigate("Collection", { kind: "genre", key: item.row.genre.key });
     },
     [nav]
@@ -358,7 +489,7 @@ export function ExploreList() {
 
   if (!tracks.length) return <Text style={styles.none}>{T("Nothing to explore yet.")}</Text>;
 
-  const groupsNow = (): Group[] => useExplore.getState().groups[tab];
+  const groupsNow = (): Group[] => useExplore.getState().groups[tab] ?? NO_GROUPS;
   const save = (next: Group[]): void => {
     glideList();
     useExplore.getState().setGroups(tab, next);
@@ -376,7 +507,9 @@ export function ExploreList() {
   /** A group's members, whatever the library has of them right now, in its order. */
   const wholeGroup = (group: Group): Item[] => group.items.map((k) => byKey.get(k)).filter((m): m is Item => !!m);
   const songsOf = (members: Item[]): Track[] =>
-    members.flatMap((m) => (m.kind === "album" ? m.row.album.tracks : m.kind === "artist" ? artistTracks(tracks, m.row.artist.name) : m.row.genre.tracks));
+    members.flatMap((m) =>
+      m.kind === "album" ? m.row.album.tracks : m.kind === "artist" ? artistTracks(tracks, m.row.artist.name) : m.kind === "playlist" ? playableOf(m.row.list.tracks) : m.row.genre.tracks
+    );
   const play = (group: Group, shuffled: boolean): void => {
     const songs = songsOf(wholeGroup(group));
     if (!songs.length) return;
@@ -408,6 +541,8 @@ export function ExploreList() {
     }
     const mine = groupOf(groups, groupKeyOf(what.item));
     const rows: SheetRow[] = [{ label: T("Add to group"), Icon: FolderPlus, run: () => setGrouping(what.item) }];
+    const songs = what.item.kind === "album" || what.item.kind === "playlist" ? songsOf([what.item]) : [];
+    if (songs.length) rows.unshift({ label: T("Add to queue"), Icon: ListStart, run: () => usePlayer.getState().addAllToQueue(songs, titleOf(what.item)) });
     if (mine) rows.push({ label: T("Take out of “{name}”", { name: mine.name }), Icon: FolderMinus, run: () => save(withItemOut(groupsNow(), groupKeyOf(what.item))) });
     return rows;
   };
@@ -429,9 +564,10 @@ export function ExploreList() {
     ];
   };
 
-  const orders: { key: string; label: string; numeric?: boolean }[] = tab === "albums" ? albumOrders : tab === "artists" ? artistOrders : genreOrders;
+  const orders: { key: string; label: string; numeric?: boolean }[] = { albums: albumOrders, artists: artistOrders, playlists: playlistOrders, genres: genreOrders }[tab];
   const sortLabel = orders.find((o) => o.key === sort.by)?.label ?? orders[0].label;
-  const totals: Record<ExploreTab, number> = { albums: albums.length, artists: artists.length, genres: genres.length };
+  // Liked Songs is one of the playlists, as on the computer.
+  const totals: Record<ExploreTab, number> = { albums: albums.length, artists: artists.length, playlists: playlists.length + 1, genres: genres.length };
   const tile = (width - SIDE * 2 - GAP * (COLUMNS - 1)) / COLUMNS;
   const round = tab === "artists";
   const orderingGroup = ordering ? groups.find((g) => g.id === ordering) : undefined;
@@ -556,7 +692,13 @@ export function ExploreList() {
   return (
     <>
       <SectionList
+        ref={list}
         key={`${tab}:${layout}`}
+        onScrollToIndexFailed={({ index, averageItemLength }) => {
+          // Not drawn that far yet: as far as it goes, and on from there. (`index` counts the section's head.)
+          list.current?.getScrollResponder()?.scrollTo({ y: averageItemLength * index, animated: false });
+          if (++goes.current < MOST_GOES) setTimeout(() => goTo(index - 1), 120);
+        }}
         sections={[{ key: tab, data: lines }]}
         stickySectionHeadersEnabled
         keyExtractor={(line) => line.key}
@@ -567,11 +709,7 @@ export function ExploreList() {
         ListHeaderComponent={<Text style={styles.heading}>{T("Explore your library")}</Text>}
         renderSectionHeader={() => (
           <View style={styles.controls}>
-            <View style={styles.chips}>
-              {TABS.map((t) => (
-                <Chip key={t.key} label={`${t.label} ${totals[t.key]}`} active={tab === t.key} onPress={() => setTab(t.key)} />
-              ))}
-            </View>
+            <TabChips tab={tab} totals={totals} onChoose={setTab} />
             <View style={styles.tools}>
               <Pressable onPress={() => setMenu(true)} accessibilityLabel={T("Sorted by {sortLabel}", { sortLabel })} style={styles.sort}>
                 <ArrowUpDown size={16} color={colors.ink} />
@@ -649,12 +787,15 @@ export function ExploreList() {
         onCancel={() => setNaming(null)}
         onDone={(name) => {
           const now = groupsNow();
-          if (naming && "group" in naming) save(withGroupNamed(now, naming.group.id, name));
-          else if (naming && "item" in naming) {
+          if (naming && "group" in naming) {
+            save(withGroupNamed(now, naming.group.id, name));
+            setSeek(naming.group.id);
+          } else if (naming && "item" in naming) {
             const id = newGroupId();
             const named = name || newGroupName(now, (n) => T("Group {count}", { count: n }));
             save(withNewGroup(now, id, named, [groupKeyOf(naming.item)]));
             setOpen((prev) => new Set(prev).add(id));
+            setSeek(id);
             toast(T("Made the group “{name}”", { name: named }));
           }
           setNaming(null);

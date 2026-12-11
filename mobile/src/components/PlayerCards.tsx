@@ -7,11 +7,11 @@
 import { useNavigation } from "@react-navigation/native";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
-import { AudioWaveform } from "lucide-react-native";
+import { AudioWaveform, Shuffle } from "lucide-react-native";
 import { useEffect, useState } from "react";
 import { Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { useArtistAbout, useSongAbout } from "../about";
-import { camelotLabel, camelotOf, keyLabel, leadArtist, OPEN_DATA_AGENT, type Track } from "../shared";
+import { camelotLabel, camelotOf, drawnFrom, keyLabel, leadArtist, OPEN_DATA_AGENT, type Track } from "../shared";
 import { useArtistPhoto } from "../stores/library";
 import { usePlayer } from "../stores/player";
 import { sharedSoundOf, useSoundShare } from "../stores/soundShare";
@@ -29,6 +29,11 @@ export function NextUpCard() {
   const nav = useNavigation<any>();
   const queue = usePlayer((s) => s.queue);
   const index = usePlayer((s) => s.index);
+  // The list is through: what comes now comes by itself (src/lib/queueAhead.ts). Songs drawn at random are a
+  // little faded, so what was chosen stands out (the user, 2026-12-11).
+  const drawnAt = usePlayer((s) => drawnFrom(s, s.drawn));
+  const byItself = drawnAt === index + 1;
+  const run = usePlayer((s) => !!s.run);
   const next = queue.slice(index + 1, index + 1 + NEXT_UP_SHOWN);
   if (!next.length) return null;
   return (
@@ -39,8 +44,16 @@ export function NextUpCard() {
           <Text style={styles.link}>{T("Open queue")}</Text>
         </Pressable>
       </View>
+      {byItself && (
+        <View style={styles.byItself}>
+          <Shuffle size={13} color={colors.dim} strokeWidth={2.4} />
+          <Text numberOfLines={1} style={styles.byItselfText}>
+            {run ? T("Your whole library, shuffled") : T("At random from your library")}
+          </Text>
+        </View>
+      )}
       {next.map((t, i) => (
-        <Pressable key={`${index + 1 + i}:${t.id}`} onPress={() => usePlayer.getState().skipTo(index + 1 + i)} style={styles.nextRow}>
+        <Pressable key={`${index + 1 + i}:${t.id}`} onPress={() => usePlayer.getState().skipTo(index + 1 + i)} style={[styles.nextRow, index + 1 + i >= drawnAt && styles.drawnRow]}>
           <Cover uri={t.thumb} size={44} />
           <View style={styles.nextText}>
             <Text numberOfLines={1} style={styles.nextTitle}>
@@ -192,12 +205,15 @@ export function AboutArtistCard({ track, active, onOpen }: { track: Track; activ
 }
 
 const styles = StyleSheet.create({
+  byItself: { flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 6 },
+  byItselfText: { flexShrink: 1, color: colors.dim, fontSize: 12.5, fontWeight: "600" },
   card: { borderRadius: 12, padding: 16, backgroundColor: "rgba(255,255,255,0.08)" },
   artistCard: { padding: 0, overflow: "hidden" },
   head: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, minHeight: 28 },
   title: { color: colors.ink, fontSize: 15, fontWeight: "700" },
   link: { color: "rgba(255,255,255,0.72)", fontSize: 13, fontWeight: "600" },
   nextRow: { flexDirection: "row", alignItems: "center", gap: 12, height: 58 },
+  drawnRow: { opacity: 0.6 },
   nextText: { flex: 1, minWidth: 0 },
   nextTitle: { color: colors.ink, fontSize: 14.5 },
   nextArtist: { color: colors.soft, fontSize: 13, marginTop: 2 },

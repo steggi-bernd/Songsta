@@ -15,6 +15,7 @@ import { toast } from "../stores/popups";
 import { askSync } from "../sync";
 import { colors } from "../theme";
 import { Avatar } from "./Avatar";
+import { DraftPicture, pictureFrom, ProfilePictureField, type PictureDraft } from "./ProfilePictureField";
 import { ProtectionSection } from "./ProtectionParts";
 import { SheetFrame } from "./Sheet";
 
@@ -27,19 +28,39 @@ function EditSheet({ visible, onClose }: { visible: boolean; onClose: () => void
   const protectionY = useRef(0);
   const [name, setName] = useState(own.name);
   const [color, setColor] = useState(own.color);
+  // A picture being cut, "remove", or null for the one there is (the user's pick A, 2026-12-04).
+  const [draft, setDraft] = useState<(PictureDraft & { width: number; height: number }) | "remove" | null>(null);
+  const [holding, setHolding] = useState(false);
   useEffect(() => {
     if (!visible) return;
     setName(ownProfile().name);
     setColor(ownProfile().color);
+    setDraft(null);
+    setHolding(false);
   }, [visible]);
+  const save = async (): Promise<void> => {
+    let picture: string | null | undefined;
+    if (draft === "remove") picture = null;
+    else if (draft) {
+      picture = await pictureFrom(draft);
+      if (!picture) return toast(T("That picture can't be read"));
+    }
+    void saveOwnProfile({ name, color, picture });
+    onClose();
+  };
   return (
     <SheetFrame visible={visible} onClose={onClose} keyboard>
-      <ScrollView ref={scroll} bounces={false} overScrollMode="never" keyboardShouldPersistTaps="handled" contentContainerStyle={styles.pad}>
+      <ScrollView ref={scroll} scrollEnabled={!holding} bounces={false} overScrollMode="never" keyboardShouldPersistTaps="handled" contentContainerStyle={styles.pad}>
         <Text style={styles.sheetTitle}>{T("Your profile")}</Text>
         <View style={styles.editRow}>
-          <Avatar profile={{ name: name || own.name, color }} size={58} />
+          {draft && draft !== "remove" ? (
+            <DraftPicture draft={draft} size={58} ring={color} width={draft.width} height={draft.height} />
+          ) : (
+            <Avatar profile={{ name: name || own.name, color, picture: draft === "remove" ? undefined : own.picture }} size={58} />
+          )}
           <TextInput value={name} onChangeText={setName} maxLength={40} placeholder={T("Name")} placeholderTextColor={colors.dim} style={styles.input} />
         </View>
+        {visible ? <ProfilePictureField current={own.picture} onDraft={setDraft} onHold={setHolding} /> : null}
         <Text style={styles.label}>{T("Colour")}</Text>
         <View style={styles.swatches}>
           {PROFILE_COLORS.map((c) => (
@@ -48,12 +69,9 @@ function EditSheet({ visible, onClose }: { visible: boolean; onClose: () => void
             </Pressable>
           ))}
         </View>
-        <Text style={styles.note}>{T("Your other devices show the same name and colour.")}</Text>
+        <Text style={styles.note}>{T("Your other devices show the same name, picture and colour.")}</Text>
         <Pressable
-          onPress={() => {
-            void saveOwnProfile({ name, color });
-            onClose();
-          }}
+          onPress={() => void save()}
           disabled={!name.trim()}
           style={[styles.primary, !name.trim() && { opacity: 0.5 }]}
         >
@@ -71,7 +89,7 @@ function EditSheet({ visible, onClose }: { visible: boolean; onClose: () => void
   );
 }
 
-function JoinSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
+export function JoinSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
   const [code, setCode] = useState("");
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
@@ -208,10 +226,29 @@ function ProfileSheet({ visible, onClose, onEdit, onJoin }: { visible: boolean; 
 }
 
 /** The round picture at the top right; `dot`: something's new in Settings (a newer version). */
-export function ProfileButton({ dot = false }: { dot?: boolean }) {
+export function ProfileButton({ dot = false, newer, alone = "settings" }: { dot?: boolean; newer?: string | null; alone?: "settings" | "nothing" }) {
+  const nav = useNavigation<any>();
   const own = useProfiles((s) => s.own) ?? ownProfile();
   const visited = useProfiles((s) => (s.guest ? s.others[s.guest]?.profile : undefined));
+  const others = useProfiles((s) => othersAtHome(s.home).length);
+  const guest = useProfiles((s) => s.guest);
   const [sheet, setSheet] = useState<"menu" | "edit" | "join" | null>(null);
+  // Only once somebody else is at home, or while visiting (the user's wish, 2026-12-04). Until then Settings
+  // stands here as it did before profiles (Home), or nothing (Your Library), and connecting starts in Settings.
+  if (!others && !guest && !sheet) {
+    if (alone === "nothing") return null;
+    return (
+      <Pressable
+        onPress={() => nav.navigate("Settings")}
+        accessibilityRole="button"
+        accessibilityLabel={newer ? T("Settings — Songsta {version} is out", { version: newer }) : T("Settings")}
+        style={styles.gear}
+      >
+        <Settings size={23} color={colors.ink} />
+        {dot ? <View style={styles.gearDot} /> : null}
+      </Pressable>
+    );
+  }
   return (
     <>
       <Pressable
@@ -260,4 +297,7 @@ const styles = StyleSheet.create({
   button: { flexDirection: "row", alignItems: "center", gap: 8, height: 38, borderRadius: 19, paddingLeft: 4, paddingRight: 4 },
   buttonText: { color: colors.ink, fontSize: 13.5, fontWeight: "800" },
   newDot: { position: "absolute", top: 4, right: 2, width: 9, height: 9, borderRadius: 5, backgroundColor: colors.accent, borderWidth: 2, borderColor: colors.base },
+  /** Settings where the profile button goes once somebody else is at home: as it was before profiles */
+  gear: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  gearDot: { position: "absolute", right: 9, bottom: 9, width: 9, height: 9, borderRadius: 5, backgroundColor: colors.accent, borderWidth: 2, borderColor: colors.base },
 });

@@ -7,7 +7,9 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import { create } from "zustand";
-import { ImageIcon, Plus, RotateCcw, Search, Split, X } from "lucide-react";
+import { ImageIcon, Plus, RotateCcw, Search, Split, Tags, X } from "lucide-react";
+import { genresOfTrack, useAlbumGenres } from "../lib/albumGenres";
+import { openGenreEditor, useGenreEditor } from "../stores/genreEditor";
 import { baseTitle, resolveAlbumKey } from "../lib/albumEdits";
 import { useLibraryIndex, type LibAlbum } from "../lib/catalogIndex";
 import { foldTag } from "../lib/duplicates";
@@ -45,6 +47,14 @@ export function AlbumEditor({ album, onClose }: { album: LibAlbum; onClose: () =
   const recovered = useAlbumEdits((s) => !!s.covers?.[album.key]);
   const [title, setTitle] = useState(album.title);
   useEffect(() => setTitle(album.title), [album.title]);
+  // The album's genres: those its songs share, else the ones most of them carry (the genre editor sets them for every song).
+  const profiles = useAlbumGenres((s) => s.profiles);
+  const genres = useMemo(() => {
+    const tally = new Map<string, number>();
+    for (const t of album.tracks) for (const g of genresOfTrack(t)) tally.set(g, (tally.get(g) ?? 0) + 1);
+    return [...tally].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([g]) => g);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [album.tracks, profiles]);
   const saveTitle = (): void => {
     const clean = title.trim();
     if (!clean) setTitle(album.title);
@@ -69,7 +79,8 @@ export function AlbumEditor({ album, onClose }: { album: LibAlbum; onClose: () =
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === "Escape") onClose();
+      // The genre editor over this one takes its own Esc (components/SongGenreEditor.tsx).
+      if (e.key === "Escape" && !e.defaultPrevented && !useGenreEditor.getState().request) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -168,6 +179,16 @@ export function AlbumEditor({ album, onClose }: { album: LibAlbum; onClose: () =
                 className="flex-1 h-9 px-4 rounded-full bg-ink-hi/[0.07] text-[13.5px] text-ink-hi placeholder:text-ink-hi/45 outline-none focus:bg-ink-hi/[0.1]"
               />
               <Btn variant="glass" size="md" icon={ImageIcon} onClick={() => void choosePicture()}>{T("Choose a picture…")}</Btn>
+            </div>
+          </section>
+
+          <section>
+            <h3 className="text-[14px] font-bold text-ink-hi">{T("Genres")}</h3>
+            <div className="flex flex-wrap items-center gap-2 mt-3">
+              <span className="flex-1 min-w-0 text-[13.5px] text-ink-hi/90 truncate">{genres.length ? genres.join(" · ") : T("Genre uncertain")}</span>
+              <Btn variant="glass" size="md" icon={Tags} onClick={() => openGenreEditor(album.tracks, album.title)}>
+                {T("Edit genres…")}
+              </Btn>
             </div>
           </section>
 

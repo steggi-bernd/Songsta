@@ -27,7 +27,9 @@
  */
 import { LIBRARY_DOC_KINDS, LIBRARY_DOCS, sameLibraryDoc, type LibraryDocName } from "./librarySync";
 import { LISTEN_BATCH, LISTEN_PAGE, readListenPage, type ListenDevice, type SharedListen, type WireListen } from "./listenSync";
+import { mergeReplayDocs, readReplayDoc, type ReplayDoc, type ReplaySnapshot } from "./replayStats";
 import { mergePlaylistDocs, sameDoc, sameLikes, toPlaylistDoc, type PlaylistDoc, type WireTrack } from "./playlistSync";
+import type { LibraryRun } from "./queueAhead";
 import { mergeOrder, type QueueOp } from "./queueEntries";
 import type { QueueBranch } from "./queueSections";
 import { readServiceInfo, type SyncServiceInfo } from "./syncService";
@@ -77,12 +79,28 @@ export interface QueueDoc {
   entries?: string[];
   /** the list those entries belong to: a new list, new ids */
   session?: string;
+  /** from where in this list on the songs came by themselves (lib/queueAhead.ts): Autoplay's, or the run's */
+  drawnFrom?: number;
+  /** a run through that device's whole library, shuffled and without an end: the device continuing goes on with it */
+  run?: LibraryRun;
+}
+
+/** A speaker of Home Assistant's, played from the sync service (sync-server/ha.mjs): its room, its name there, what Home Assistant says it does. */
+export interface RoomPresence {
+  area: string;
+  player: string;
+  entity: string;
+  /** Home Assistant's word for it: playing, paused, idle, off, unavailable… */
+  state: string;
+  /** what started what plays there: "app", "voice" */
+  by?: string;
 }
 
 /** What a device says about itself to the others. */
 export interface DevicePresence {
   name: string;
-  kind: "phone" | "computer";
+  /** "room": one of Home Assistant's speakers, played from the sync service */
+  kind: "phone" | "computer" | "room";
   playing: boolean;
   positionMs: number;
   durationMs: number;
@@ -97,6 +115,8 @@ export interface DevicePresence {
   separate?: boolean;
   /** what this device's app can take (DEVICE_ABILITIES); an older app says nothing, and gets the old ways */
   abilities?: string[];
+  /** a room: where it is and what Home Assistant says of it */
+  room?: RoomPresence;
 }
 
 /**
@@ -147,8 +167,11 @@ export type DeviceCommand =
   | { action: "shuffle"; on: boolean }
   | { action: "repeat"; mode: "off" | "all" | "one" }
   | { action: "volume"; level: number }
-  /** a new list, from this song of it; `keepOrder` when it's in its final order already */
-  | ({ action: "playList"; start: number; context?: string; shuffle?: boolean; keepOrder?: boolean } & WithSongs)
+  /**
+   * a new list, from this song of it; `keepOrder` when it's in its final order already; `run`: the start of a run
+   * through the whole library, and where it stands after these songs: that device goes on with it
+   */
+  | ({ action: "playList"; start: number; context?: string; shuffle?: boolean; keepOrder?: boolean; run?: LibraryRun } & WithSongs)
   /** what comes after the playing song, edited elsewhere; `line` of them were asked for by hand; `keepAfter`: up to which song */
   | ({ action: "setUpcoming"; line?: number; keepAfter?: KeepAfter } & WithSongs)
   /** the first of these next and the rest after it, what was coming behind them; `entries`: the ids they're to have there */
@@ -224,6 +247,9 @@ export interface LibraryDocHost {
 
 /** One device's side of the shared listening history (lib/listenSync.ts). */
 export interface ListenHost {
+  /** Measured listening totals are separate from scrobble/song lengths. */
+  replay?(): Promise<ReplaySnapshot | null>;
+  takeReplay?(doc: ReplayDoc, ownId: string): void | Promise<void>;
   /** who this device is in the history */
   device(): ListenDevice;
   /** This device's plays the service doesn't have yet, oldest first, at most `max`. */
@@ -415,6 +441,8 @@ export function createSyncEngine(host: SyncHost) {
   let running = false;
   /** bumped at every stop, so a poll still under way knows it is over */
   let session = 0;
+  /** Unlike a polling pause, stopping sync invalidates every pending request and queued action. */
+  let connection = 0;
   let status: SyncStatus = "off";
   let seq = -1;
   const known = { playlists: -1, position: -1, likes: -1, muted: -1, devices: -1 };
@@ -458,8 +486,10 @@ export function createSyncEngine(host: SyncHost) {
    */
   let telling: Promise<unknown> = Promise.resolve();
   let ahead = 0;
-  function inTurn<T>(task: () => Promise<T>): Promise<T> {
+  function inTurn<T>(task: () => Promise<T>, cancelled: T): Promise<T> {
+    const line = connection;
     const start = (): Promise<T> => {
+      if (line !== connection) return Promise.resolve(cancelled);
       try {
         return task();
       } catch (err) {
@@ -470,7 +500,7 @@ export function createSyncEngine(host: SyncHost) {
     const run = ahead === 0 ? start() : telling.then(start, start);
     ahead += 1;
     const done = (): void => {
-      ahead -= 1;
+      if (line === connection) ahead -= 1;
     };
     telling = run.then(done, done);
     return run;
@@ -482,10 +512,12 @@ export function createSyncEngine(host: SyncHost) {
    * though the word had arrived). On an older one it goes once, as before.
    */
   async function postCommand(deviceId: string, command: DeviceCommand): Promise<{ ok: boolean; id: string }> {
+    const line = connection;
     const id = `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
     await knowFeatures();
     const again = features.has("commands-kept");
     for (let attempt = 1; ; attempt++) {
+      if (line !== connection) return { ok: false, id };
       try {
         const res = await call("POST", `/v1/devices/${encodeURIComponent(deviceId)}/commands`, { command, id }, REQUEST_TIMEOUT_MS);
         if (res.status === 200) return { ok: true, id };
@@ -499,8 +531,10 @@ export function createSyncEngine(host: SyncHost) {
 
   /** What the other device made of a word, where the service can say: null when it can't, or doesn't know in time. */
   async function resultOf(deviceId: string, id: string, withinMs: number): Promise<string | null> {
+    const line = connection;
     const until = Date.now() + withinMs;
     while (Date.now() < until) {
+      if (line !== connection) return null;
       try {
         const got = await call("GET", `/v1/devices/${encodeURIComponent(deviceId)}/commands/${encodeURIComponent(id)}`, undefined, REQUEST_TIMEOUT_MS);
         if (got.status === 200 && got.body?.state === "done") return typeof got.body.result === "string" ? got.body.result : "done";
@@ -555,6 +589,8 @@ export function createSyncEngine(host: SyncHost) {
   let listensGenerationKnown: string | null = null;
   let listensMissing = false;
   let listensBusy = false;
+  let replayKnown = -1;
+  let replayMissing = false;
   let listensAgain = false;
   let listensTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -573,8 +609,14 @@ export function createSyncEngine(host: SyncHost) {
   const unlinked = (): boolean => status !== "connected" && host.linked?.() === false;
 
   /** Every request but the look for the service: held back while none was ever found. */
-  const call: SyncRequest = (method, path, body, timeoutMs) =>
-    unlinked() ? Promise.reject(new Error("No sync service found here yet")) : host.request(method, path, body, timeoutMs);
+  const call: SyncRequest = async (method, path, body, timeoutMs) => {
+    const line = connection;
+    if (connection > 0 && !enabled) throw new Error("Sync is stopped");
+    if (unlinked()) throw new Error("No sync service found here yet");
+    const reply = await host.request(method, path, body, timeoutMs);
+    if (line !== connection) throw new Error("Sync connection ended");
+    return reply;
+  };
 
   async function syncPlaylists(): Promise<void> {
     if (playlistsBusy) {
@@ -620,6 +662,7 @@ export function createSyncEngine(host: SyncHost) {
 
   /** One of the library's documents, the way the playlists go: fetched, merged with what's here, sent back if that differs. */
   async function syncLibraryDoc(name: LibraryDocName): Promise<void> {
+    const line = connection;
     const side = host.library?.[name];
     if (!side || libraryMissing.has(name)) return;
     if (libraryBusy.has(name)) {
@@ -645,6 +688,7 @@ export function createSyncEngine(host: SyncHost) {
           if (!here) return;
           merged = kind.merge(here, remote);
           if (!sameLibraryDoc(merged, here)) await side.apply(merged);
+          if (line !== connection) return;
         } catch {
           // Something here couldn't take it: tried again next round, the other documents go on.
           return;
@@ -682,7 +726,9 @@ export function createSyncEngine(host: SyncHost) {
 
   /** The library's documents this round: at the first, all of them unless nothing changed on either side since the last merge. */
   async function syncLibrary(revs: Record<string, number | undefined>, first: boolean): Promise<void> {
+    const line = connection;
     for (const name of LIBRARY_DOCS) {
+      if (line !== connection) return;
       const side = host.library?.[name];
       const rev = revs[name];
       // A service from before these documents doesn't list them.
@@ -709,6 +755,7 @@ export function createSyncEngine(host: SyncHost) {
    * the history the others read; then the others' plays come in, a page at a time.
    */
   async function syncListens(): Promise<void> {
+    const line = connection;
     const side = host.listens;
     if (!side || listensMissing) return;
     if (listensBusy) {
@@ -723,11 +770,13 @@ export function createSyncEngine(host: SyncHost) {
     try {
       for (let round = 0; round < 200; round++) {
         const batch = await side.pending(LISTEN_BATCH);
+        if (line !== connection) return;
         if (!batch.length) break;
         const put = await call("POST", "/v1/listens", { device: { id: host.deviceId, ...side.device() }, listens: batch }, REQUEST_TIMEOUT_MS);
         if (put.status === 404) return gone();
         if (put.status !== 200) throw refused(put);
         await side.sent(batch[batch.length - 1]);
+        if (line !== connection) return;
         if (batch.length < LISTEN_BATCH) break;
       }
       for (let round = 0; round < 500; round++) {
@@ -744,6 +793,7 @@ export function createSyncEngine(host: SyncHost) {
         const read = side.generation?.();
         if (page.generation && read && side.readAfresh && read.read !== page.generation && read.afresh !== page.generation) {
           await side.readAfresh(page.generation);
+          if (line !== connection) return;
           // This device's plays go again right after this round, not with the next news.
           listensAgain = true;
           continue;
@@ -751,26 +801,56 @@ export function createSyncEngine(host: SyncHost) {
         // A service holding less than was read from it is another one, or started over: read it from the start.
         if (page.count < from) {
           await side.take([], page.devices, 0, true);
+          if (line !== connection) return;
           listensAgain = true;
           continue;
         }
         // The service hands out the stretch right after "since": that far it's read, even where a line was unusable.
         const upTo = from + (got.body.listens as unknown[]).length;
         await side.take(page.listens.filter((l) => l.device !== host.deviceId), page.devices, upTo);
+        if (line !== connection) return;
         listensKnown = page.count;
         listensGenerationKnown = page.generation ?? null;
         if (!page.more || upTo === from) {
           // That version read to its end: what isn't in it any more goes.
           if (page.generation && side.generation?.().afresh === page.generation) await side.readThrough?.(page.generation);
+          if (line !== connection) return;
           break;
         }
       }
+      await syncReplay(side);
     } finally {
       listensBusy = false;
       if (listensAgain && running) {
         listensAgain = false;
         listensSoon(0);
       }
+    }
+  }
+
+  async function syncReplay(side: ListenHost): Promise<void> {
+    const mine = session;
+    const current = (): boolean => running && mine === session && host.listens === side;
+    if (!side.replay || !side.takeReplay || replayMissing || !current()) return;
+    for (let attempt = 0; attempt < MERGE_ATTEMPTS; attempt++) {
+      const got = await call("GET", "/v1/docs/replay", undefined, REQUEST_TIMEOUT_MS);
+      if (got.status === 404) { replayMissing = true; return; }
+      if (got.status !== 200) throw refused(got);
+      const remote = readReplayDoc(got.body.doc);
+      const own = await side.replay();
+      if (!own || !current()) return;
+      const merged = mergeReplayDocs(remote, readReplayDoc({ devices: { [host.deviceId]: own } }));
+      let rev = got.body.rev;
+      if (!sameLibraryDoc(remote, merged)) {
+        const put = await call("PUT", "/v1/docs/replay", { rev, doc: merged }, REQUEST_TIMEOUT_MS);
+        if (put.status === 409) continue;
+        if (put.status !== 200) throw refused(put);
+        rev = put.body.rev;
+      }
+      if (!current()) return;
+      await side.takeReplay(merged, host.deviceId);
+      replayKnown = rev;
+      return;
     }
   }
 
@@ -966,13 +1046,16 @@ export function createSyncEngine(host: SyncHost) {
     // Each one by itself, so one going wrong doesn't take the ones after it along (Codex's review: a
     // hand-over that failed lost the pause behind it as well).
     for (let i = 0; i < commands.length; i++) {
+      if (!running || mine !== session) return;
       const id = typeof ids[i] === "string" ? (ids[i] as string) : null;
       if (id && features.has("commands-started") && !handled.has(id) && !startedBefore.has(id)) {
         const mark = await call("POST", `/v1/devices/${me}/commands/start`, { ids: [id] }, REQUEST_TIMEOUT_MS);
         if (mark.status !== 200) throw refused(mark);
+        if (!running || mine !== session) return;
       }
       const before = id ? handled.get(id) ?? (startedBefore.has(id) && !repeatable(commands[i] as DeviceCommand) ? "unknown" : undefined) : undefined;
       const result = before ?? (await takeCommand(commands[i] as DeviceCommand & WithSongs).catch(() => "failed"));
+      if (!running || mine !== session) return;
       if (!id) continue;
       rememberHandled(id, result);
       done.push(id);
@@ -998,7 +1081,9 @@ export function createSyncEngine(host: SyncHost) {
 
   /** A step tried again a moment later while the service stumbles (no answer, or a 5xx): its command can't be asked for again. */
   async function stumbleTwice<T>(step: () => Promise<T>): Promise<T> {
+    const line = connection;
     for (let attempt = 1; ; attempt++) {
+      if (line !== connection) throw new Error("Sync connection ended");
       try {
         return await step();
       } catch (err) {
@@ -1176,14 +1261,18 @@ export function createSyncEngine(host: SyncHost) {
         if (newestElsewhere && typeof revs.position === "number" && revs.position < newestElsewhere.rev) newestElsewhere = null;
         if (hasDevices) {
           if (reply.body.inbox > 0) await takeCommands(mine);
+          if (!running || mine !== session) return;
           // Also without news: a device that went away says nothing about it.
           if (!synced || revs.devices !== known.devices || Date.now() - lastDevicesAt > DEVICES_LOOK_MS) {
             known.devices = revs.devices;
             await pullDevices();
           }
+          if (!running || mine !== session) return;
           if (!synced || Date.now() - lastPresenceAt > PRESENCE_EVERY_MS) await sendPresence();
         }
+        if (!running || mine !== session) return;
         if (!synced || revs.position !== known.position || (queueAwaited && revs.queue !== queueAwaited.queueRev)) await checkPlayback();
+        if (!running || mine !== session) return;
         if (!synced || revs.playlists !== known.playlists) {
           // A file the service can't read (423, Codex's review) doesn't hold up the rest, and nothing is sent over it.
           try {
@@ -1193,14 +1282,18 @@ export function createSyncEngine(host: SyncHost) {
             if (code === undefined || code === 401 || code === 403 || code >= 500) throw err;
           }
         }
+        if (!running || mine !== session) return;
         // A service from before this document doesn't list it.
         if (revs.likes !== undefined) {
           if (host.applyLikes) {
             if (!synced || revs.likes !== known.likes) await pullLikes();
           } else if (!synced || (host.adoptLikes && revs.likes !== known.likes)) await pushLikes();
         }
+        if (!running || mine !== session) return;
         if (revs.muted !== undefined && (!synced || revs.muted !== known.muted)) await pullMuted();
+        if (!running || mine !== session) return;
         await syncLibrary(revs, !synced);
+        if (!running || mine !== session) return;
         // The shared listening history; a service from before it doesn't count listens.
         if (host.listens) {
           if (revs.listens === undefined) {
@@ -1208,7 +1301,7 @@ export function createSyncEngine(host: SyncHost) {
               listensMissing = true;
               host.listens.missing?.();
             }
-          } else if (!synced || revs.listens !== listensKnown || (listensGeneration !== null && listensGeneration !== listensGenerationKnown)) {
+          } else if (!synced || revs.listens !== listensKnown || (revs.replay !== undefined && revs.replay !== replayKnown) || (listensGeneration !== null && listensGeneration !== listensGenerationKnown)) {
             // An extra, and the round's last step: whatever goes wrong with it is tried again with the next
             // news, and never holds up the rest. Only a login the service refused counts for everything.
             try {
@@ -1219,6 +1312,7 @@ export function createSyncEngine(host: SyncHost) {
             }
           }
         }
+        if (!running || mine !== session) return;
         // Linked: the service answered. Once per start, what it says about itself.
         if (!synced) void checkService(mine);
         synced = true;
@@ -1262,6 +1356,8 @@ export function createSyncEngine(host: SyncHost) {
       listensKnown = -1;
       listensGenerationKnown = null;
       listensMissing = false;
+      replayKnown = -1;
+      replayMissing = false;
       setStatus("connecting");
       void run(session);
     },
@@ -1274,6 +1370,15 @@ export function createSyncEngine(host: SyncHost) {
     },
 
     stop(): void {
+      connection += 1;
+      telling = Promise.resolve();
+      ahead = 0;
+      sentQueueId = null;
+      sentAt = 0;
+      queueAwaited = null;
+      lastPlaybackAt = lastPresenceAt = lastDevicesAt = 0;
+      hasDevices = false;
+      abilitiesOf.clear();
       enabled = false;
       running = false;
       session += 1;
@@ -1379,7 +1484,7 @@ export function createSyncEngine(host: SyncHost) {
 
     /** A word for another device; false when it couldn't be left for it. */
     sendCommand(deviceId: string, command: DeviceCommand): Promise<boolean> {
-      return inTurn(async () => (await postCommand(deviceId, command)).ok);
+      return inTurn(async () => (await postCommand(deviceId, command)).ok, false);
     },
 
     /**
@@ -1388,7 +1493,7 @@ export function createSyncEngine(host: SyncHost) {
      * be left. Waited for after its turn, so a word after it doesn't wait as well.
      */
     async sendEdit(deviceId: string, command: DeviceCommand): Promise<string | null> {
-      const sent = await inTurn(() => postCommand(deviceId, command));
+      const sent = await inTurn(() => postCommand(deviceId, command), { ok: false, id: "" });
       if (!sent.ok) return "unsent";
       if (!features.has("command-results") || !canTake(deviceId, "kept")) return null;
       return resultOf(deviceId, sent.id, EDIT_ANSWER_MS);
@@ -1397,11 +1502,13 @@ export function createSyncEngine(host: SyncHost) {
     /** A command with a list of songs of any length: they go ahead as the queue document. */
     sendList(deviceId: string, tracks: WireTrack[], context: string | undefined, command: DeviceCommand): Promise<boolean> {
       return inTurn(async () => {
+        const line = connection;
         // Two lists sent in the same millisecond never share an id (Codex's review: the second one ran twice).
         const listId = `list${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
         // A list of its own where the service keeps them; for an app that may not know them (an older one,
         // or one not heard from yet) also the queue document, where it always looked.
         await knowFeatures();
+        if (line !== connection) return false;
         const own = features.has("lists");
         const doc = { id: listId, context, tracks };
         try {
@@ -1418,27 +1525,31 @@ export function createSyncEngine(host: SyncHost) {
           return false;
         }
         return (await postCommand(deviceId, { ...command, listId, ...(own ? { listStore: true } : {}) } as DeviceCommand)).ok;
-      });
+      }, false);
     },
 
     /** Hands the music to another device: where this one stands goes out first, and it goes on from there. */
     handOver(deviceId: string): Promise<boolean> {
       return inTurn(async () => {
+        const line = connection;
         // Where this one stands has to be there first. Without it, the other device went on from what it
         // knew from before and this one stopped for nothing (Codex's review, 2026-11-20): the music stays.
         const there = await pushPlayback(true).catch(() => false);
-        if (!there) return false;
+        if (!there || line !== connection) return false;
         // And kept with the hand-over, where the service and that app can: the other device goes on from
         // exactly that, whatever another device writes to the shared documents meanwhile.
         const snapshot = await keepHandOver(deviceId).catch(() => null);
+        if (line !== connection) return false;
         const sent = await postCommand(deviceId, { action: "takeOver", from: host.deviceId, ...(snapshot ? { snapshot } : {}) });
         if (!sent.ok) return false;
         // What the other device made of it, where the service and that app can say: one that has none of
         // the songs declines, and the music stays here (Codex, 2026-11-21: the source heard "fine").
         if (!features.has("command-results") || !canTake(deviceId, "kept")) return true;
         const result = await resultOf(deviceId, sent.id, HAND_OVER_ANSWER_MS);
-        return result !== "declined" && result !== "unknown";
-      });
+        // No receipt retains the older send-only contract. A terminal receipt
+        // must explicitly confirm success; failed/missing/unknown cannot stop the source.
+        return result === null || result === "done";
+      }, false);
     },
 
     /**
@@ -1468,14 +1579,11 @@ export function createSyncEngine(host: SyncHost) {
 
     /** A retry now instead of at the end of the wait, say after a new address was entered. */
     retryNow(): void {
-      // Maybe another service now: its counts are its own, and who's around and what plays is asked again.
-      devicesAnswers.afresh();
-      playbackAnswers.afresh();
-      newestElsewhere = null;
-      known.devices = -1;
-      known.position = -1;
-      lastDevicesAt = 0;
-      wakeSleep?.();
+      if (!enabled) return;
+      // The address may now belong to another service, with equal revision numbers.
+      // Drop the old connection, including its replies, missing-document cache and queued actions.
+      this.stop();
+      this.start();
     },
 
     /** "Search again" in the settings: the service is looked for now, and that shows. */

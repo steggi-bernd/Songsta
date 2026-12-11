@@ -1,6 +1,7 @@
 // Run npm run build:electron first. Without filenames, benchmark the same
 // three-minute synthesized stereo piece as WAV, FLAC and MP3.
 import { createRequire } from "node:module";
+import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -40,4 +41,4 @@ try {
     console.log(JSON.stringify({ file: path.basename(file), ms, workerCpuMs, processPeakRssKiB: process.resourceUsage().maxRSS,
       ...bytes, databaseBytes: statSync(dbFile).size }));
   }
-} finally { rmSync(dir, { recursive: true, force: true }); }
+} finally { assert.equal(path.dirname(path.resolve(dir)), path.resolve(os.tmpdir())); rmSync(dir, { recursive: true, force: true }); }

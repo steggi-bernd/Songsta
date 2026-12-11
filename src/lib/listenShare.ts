@@ -45,6 +45,7 @@ export const LISTENS_UPDATED = "songsta:listens-updated";
  * far is sent there again, even when the service's history starts over; new ones go as before.
  */
 export async function keepOwnPlaysHere(serverKey: string): Promise<void> {
+  await window.bytune?.replayKeepHere(serverKey);
   const got = await window.bytune?.listensPending(0, 1).catch(() => null);
   const total = got?.total ?? 0;
   useListenCursors.setState((s) => {
@@ -53,7 +54,7 @@ export async function keepOwnPlaysHere(serverKey: string): Promise<void> {
   });
 }
 
-export function computerListenHost(serverKey: () => string | null, name: () => string): ListenHost {
+export function computerListenHost(serverKey: () => string | null, name: () => string, owner: () => string | undefined = () => undefined): ListenHost {
   const key = (): string => serverKey() ?? "";
   const cursor = (): Cursor => {
     const c = useListenCursors.getState().byServer[key()];
@@ -70,6 +71,10 @@ export function computerListenHost(serverKey: () => string | null, name: () => s
   let afresh: string | null = null;
   return {
     device: () => ({ name: name() || "Computer", kind: "computer" }),
+    replay: async () => await window.bytune?.replayRead(key(), name() || "Computer", owner()) ?? null,
+    async takeReplay(doc, ownId) {
+      if (await window.bytune?.replayTake(key(), doc, ownId)) window.dispatchEvent(new Event(LISTENS_UPDATED));
+    },
     async pending(max) {
       let from = cursor().sent;
       let got = await window.bytune?.listensPending(from, max).catch(() => null);

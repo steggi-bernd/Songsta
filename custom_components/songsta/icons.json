@@ -1,0 +1,17 @@
+{
+  "entity": {
+    "sensor": {
+      "now_playing": {
+        "default": "mdi:music-note"
+      }
+    }
+  },
+  "services": {
+    "play": {
+      "service": "mdi:play-circle"
+    },
+    "play_mix": {
+      "service": "mdi:playlist-music"
+    }
+  }
+}

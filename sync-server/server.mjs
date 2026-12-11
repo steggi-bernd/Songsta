@@ -35,6 +35,7 @@
  *   POST /v1/home/invite          { code, until }: a code another person enters to join this home (not on a computer's own service)
  *   POST /v1/home/join            { code } → { id }: joined the home of whoever gave the code
  *   POST /v1/home/leave           { ok }: out of the home again
+ *   /v1/ha/...                    Home Assistant: its speakers as rooms, played from here (sync-server/ha.mjs)
  *
  * Profiles (2026-11-28): each user's documents are one person's, a profile; "profile" says its name and
  * colour. People who share a home see each other: who's there and what plays, and each other's playlists
@@ -52,6 +53,8 @@ import { appendFile, copyFile, mkdir, open, readFile, readdir, rename, rm } from
 import { createServer } from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { createHaBridge } from "./ha.mjs";
+import { createIntegrations } from "./integrations.mjs";
 
 /** An id for a word its sender didn't name. */
 const commandId = () => randomBytes(8).toString("hex");
@@ -82,9 +85,15 @@ const DOCS = {
   // Tempo, key and energy each device measured, and keys set by hand (src/lib/soundShare.ts).
   sounds: { merged: true, keepVersions: 2 },
   keys: { merged: true, keepVersions: 10 },
+  // Song DNA: the songs each song shares passages with, as a computer found them; the phones show it (src/lib/dnaShare.ts).
+  dna: { merged: true, keepVersions: 2 },
+  // Measured Replay totals per device. Scrobble lengths remain in the journal for compatibility.
+  replay: { merged: true },
   // Who this is: the profile's name and colour (src/lib/profiles.ts). The one made last wins, by its own
   // updatedAt: an older one arriving late replaces nothing (Codex's review, 2026-11-30).
   profile: { newestWins: true },
+  // The mixes a computer made (src/lib/mixShare.ts), so Home Assistant can play "the Morning mix" by name (sync-server/ha.mjs).
+  mixes: {},
 };
 /** What another person at home may look at: never written by anyone but its owner. */
 const HOME_READABLE = new Set(["profile", "playlists", "likes"]);
@@ -113,7 +122,7 @@ function readProtect(raw) {
   const grants = {};
   for (const g of Object.values(r.grants && typeof r.grants === "object" ? r.grants : {})) {
     if (!g || !GRANT_ID.test(String(g.id)) || !USER_ID.test(String(g.user)) || !SONGSTA_DEVICE.test(String(g.device))) continue;
-    grants[g.id] = { id: g.id, user: g.user, device: g.device, name: typeof g.name === "string" ? g.name.slice(0, 80) : g.device, at: typeof g.at === "number" ? g.at : 0 };
+    grants[g.id] = { id: g.id, user: g.user, device: g.device, name: typeof g.name === "string" ? g.name.slice(0, 80) : g.device, at: typeof g.at === "number" ? g.at : 0, ...(typeof g.auth === "string" && /^[a-f0-9]{64}$/.test(g.auth) ? { auth: g.auth } : {}) };
   }
   const hash = typeof r.hash === "string" && /^[a-f0-9]{64}$/.test(r.hash) && typeof r.salt === "string" && /^[a-f0-9]{32}$/.test(r.salt) ? { hash: r.hash, salt: r.salt, setAt: typeof r.setAt === "number" ? r.setAt : 0 } : {};
   return { ...hash, readLock: r.readLock === true && !!hash.hash, othersEdit: r.othersEdit === true, grants };
@@ -282,8 +291,11 @@ async function writeAtomic(file, value, raw = false) {
  * `authenticate(req)`, when given, says whose documents a request is about instead of Jellyfin: a
  * 32-hex user id, or nothing for a request it doesn't let in.
  */
-export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: ownCheck, home: homeOf }) {
+export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: ownCheck, home: homeOf, ha: withHa = false, adapters = [] }) {
   const jellyfin = String(jellyfinUrl).replace(/\/+$/, "");
+  /** Home Assistant's bridge (sync-server/ha.mjs): on the service next to Jellyfin, never on a computer's own. */
+  let ha = null;
+  let integrations = null;
   /** sha256 of the login → who it is; the login itself is never kept. */
   const identities = new Map();
   /** user id → their documents, in memory after the first read */
@@ -311,14 +323,17 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
     if (me.status === 401) throw new HttpError(401, "Jellyfin rejected this login");
     let who = null;
     if (me.ok) {
-      const id = normalizeId((await me.json())?.Id);
-      if (USER_ID.test(id)) who = { userId: id };
+      const body = await me.json();
+      const id = normalizeId(body?.Id);
+      // An administrator may link Home Assistant (sync-server/ha.mjs).
+      if (USER_ID.test(id)) who = { userId: id, admin: body?.Policy?.IsAdministrator === true };
     } else {
       // No user behind the login: an API key may still see the server's users.
       const list = await askJellyfin("/Users", authorization);
       if (list.ok) {
         const all = await list.json();
-        who = { allowed: new Set((Array.isArray(all) ? all : []).map((u) => normalizeId(u?.Id)).filter((id) => USER_ID.test(id))) };
+        // An API key is made by an administrator in Jellyfin's dashboard.
+        who = { allowed: new Set((Array.isArray(all) ? all : []).map((u) => normalizeId(u?.Id)).filter((id) => USER_ID.test(id))), admin: true };
       }
     }
     if (!who) throw new HttpError(401, "Jellyfin rejected this login");
@@ -327,22 +342,27 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
     return who;
   }
 
-  async function authenticate(req) {
+  /** Who asks: their user id, and whether they're a Jellyfin administrator. */
+  async function whoIs(req) {
     if (ownCheck) {
       const userId = await ownCheck(req);
       if (typeof userId !== "string" || !USER_ID.test(userId)) throw new HttpError(401, "Not paired with this service");
-      return userId;
+      return { userId, admin: false };
     }
     const authorization = req.headers.authorization;
     if (typeof authorization !== "string" || authorization.length > 2048 || !/Token="[^"]+"/.test(authorization)) {
       throw new HttpError(401, "No login");
     }
     const who = await identify(authorization);
-    if (who.userId) return who.userId;
+    if (who.userId) return { userId: who.userId, admin: who.admin === true };
     const claimed = normalizeId(req.headers["x-songsta-user"]);
     if (!claimed) throw new HttpError(400, "An API key must name a user");
     if (!who.allowed.has(claimed)) throw new HttpError(403, "No such user on this server");
-    return claimed;
+    return { userId: claimed, admin: who.admin === true };
+  }
+
+  async function authenticate(req) {
+    return (await whoIs(req)).userId;
   }
 
   function userState(userId) {
@@ -501,8 +521,9 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
   }
 
   /** The person's protection written, one write at a time with their documents. */
-  function writeProtect(user, next) {
+  function writeProtect(user, change) {
     const run = user.writing.then(async () => {
+      const next = typeof change === "function" ? change(user.protect) : change;
       const { broken: _broken, ...kept } = next;
       await writeAtomic(path.join(user.dir, PROTECT_FILE), kept);
       user.protect = kept;
@@ -519,6 +540,30 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
         if (now - entry.updatedAt > DEVICE_KEPT_MS) delete user.devices[other];
       }
       user.devices[id] = { updatedAt: now, doc };
+      user.devicesRev += 1;
+      user.seq += 1;
+      await writeAtomic(path.join(user.dir, DEVICES_FILE), { rev: user.devicesRev, seq: user.seq, devices: user.devices });
+      for (const wake of [...user.waiters]) wake();
+    });
+    user.writing = run.catch(() => undefined);
+    return run;
+  }
+
+  /** Several devices at once (Home Assistant's rooms, sync-server/ha.mjs): one write, one word to the others; null takes one out. */
+  function writeDevices(user, docs) {
+    const run = user.writing.then(async () => {
+      const now = Date.now();
+      for (const [other, entry] of Object.entries(user.devices)) {
+        if (now - entry.updatedAt > DEVICE_KEPT_MS) delete user.devices[other];
+      }
+      let changed = false;
+      for (const [id, doc] of Object.entries(docs)) {
+        if (doc) user.devices[id] = { updatedAt: now, doc };
+        else if (!user.devices[id]) continue;
+        else delete user.devices[id];
+        changed = true;
+      }
+      if (!changed) return;
       user.devicesRev += 1;
       user.seq += 1;
       await writeAtomic(path.join(user.dir, DEVICES_FILE), { rev: user.devicesRev, seq: user.seq, devices: user.devices });
@@ -748,6 +793,7 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
   }
 
   async function getList(user, listId) {
+    if (typeof listId !== "string" || !LIST_ID.test(listId)) return null;
     try {
       const stored = JSON.parse(await readFile(path.join(user.dir, LISTS_DIR, `${listId}.json`), "utf8"));
       return Date.now() - stored.at <= LIST_KEPT_MS ? stored.doc : null;
@@ -879,26 +925,26 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
       .map(([id, entry]) => {
         const doc = entry.doc && typeof entry.doc === "object" ? entry.doc : {};
         const track = doc.track && typeof doc.track === "object" ? { id: text(doc.track.id, 200), title: text(doc.track.title, 300), artist: text(doc.track.artist, 300) } : null;
-        return { id, updatedAt: entry.updatedAt, name: text(doc.name, 80), kind: doc.kind === "phone" || doc.kind === "computer" ? doc.kind : undefined, playing: doc.playing === true, track };
+        return { id, updatedAt: entry.updatedAt, name: text(doc.name, 80), kind: doc.kind === "phone" || doc.kind === "computer" || doc.kind === "room" ? doc.kind : undefined, playing: doc.playing === true, track };
       });
   }
 
   /** The access a person's device was given to somebody's lists, if any. */
-  const grantFor = (member, userId, device) => (device ? Object.values(member.protect.grants).find((g) => g.user === userId && g.device === device) : undefined);
+  const grantFor = (member, userId, device, auth) => (device ? Object.values(member.protect.grants).find((g) => g.user === userId && g.device === device && (g.auth ? g.auth === auth : !auth)) : undefined);
   /** Whether this device of this person may look at somebody's lists and history. */
-  const mayRead = (member, memberId, userId, device) => memberId === userId || !member.protect.readLock || !!grantFor(member, userId, device);
+  const mayRead = (member, memberId, userId, device, auth) => memberId === userId || !member.protect.readLock || !!grantFor(member, userId, device, auth);
   /** Whether it may change their playlists: given their password, or they let everybody at home (and lists aren't shut). */
-  const mayEdit = (member, memberId, userId, device) =>
-    memberId === userId || !!grantFor(member, userId, device) || (member.protect.othersEdit && !member.protect.readLock);
+  const mayEdit = (member, memberId, userId, device, auth) =>
+    memberId === userId || !!grantFor(member, userId, device, auth) || (member.protect.othersEdit && !member.protect.readLock);
 
-  async function homeView(userId, device) {
+  async function homeView(userId, device, auth) {
     const home = await homeFor(userId);
     const profiles = [];
     for (const id of home ? home.members : [userId]) {
       const member = await userState(id);
       const self = id === userId;
       // Shut to this device: who they are, nothing of what they keep or play.
-      const shut = !mayRead(member, id, userId, device);
+      const shut = !mayRead(member, id, userId, device, auth);
       profiles.push({
         id,
         self,
@@ -906,7 +952,7 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
         devices: shut ? presenceOf(member).map((d) => ({ ...d, playing: false, track: null })) : presenceOf(member),
         playlists: !shut && Array.isArray(member.docs.playlists?.doc?.playlists) ? member.docs.playlists.doc.playlists.length : 0,
         likes: !shut && Array.isArray(member.docs.likes?.doc?.tracks) ? member.docs.likes.doc.tracks.length : 0,
-        ...(self ? {} : { protected: !!member.protect.hash, locked: shut, editable: mayEdit(member, id, userId, device), granted: !!grantFor(member, userId, device) }),
+        ...(self ? {} : { protected: !!member.protect.hash, locked: shut, editable: mayEdit(member, id, userId, device, auth), granted: !!grantFor(member, userId, device, auth) }),
       });
     }
     return { id: home?.id ?? null, self: userId, invites: !homeOf, profiles };
@@ -992,9 +1038,12 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
     // Behind a proxy or tunnel it shares Jellyfin's name, under this path.
     const pathname = url.pathname.replace(/^\/songsta-sync(?=\/)/, "");
     if (req.method === "GET" && pathname === "/health") {
-      const features = ["listens", "listens-remove", "listens-generation", "commands-kept", "commands-started", "command-results", "lists", "profiles", "protect"];
+      const features = ["listens", "listens-remove", "listens-generation", "commands-kept", "commands-started", "command-results", "lists", "profiles", "protect", ...(ha ? ["ha"] : []), ...(integrations ? ["integrations"] : [])];
       return send(res, 200, { ok: true, service: "songsta-sync", api: 1, version: VERSION, docs: Object.keys(DOCS), features: homeOf ? features : [...features, "home-invites"] });
     }
+    // Home Assistant (sync-server/ha.mjs): its integration has a key of its own, and speakers fetch songs with tickets.
+    if (integrations && (pathname === "/v1/integrations" || pathname.startsWith("/v1/integrations/"))) return integrations.handle(req, res, url, pathname);
+    if (ha && (pathname === "/v1/ha" || pathname.startsWith("/v1/ha/"))) return ha.handle(req, res, url, pathname);
 
     const docMatch = /^\/v1\/docs\/([a-z]+)$/.exec(pathname);
     const deviceMatch = new RegExp(`^/v1/devices(?:/(${DEVICE_ID})(/commands(?:/([A-Za-z0-9._:-]{1,80}))?)?)?$`).exec(pathname);
@@ -1006,6 +1055,11 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
 
     const userId = await authenticate(req);
     const user = await userState(userId);
+    // Bind grants to the authenticated login, not a freely chosen device header. Ignore client/version
+    // metadata in MediaBrowser headers so an app update keeps the same login's grants.
+    const authorization = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    const secret = /\bToken\s*=\s*"([^"]+)"/i.exec(authorization)?.[1] ?? /^Bearer\s+(.+)$/i.exec(authorization)?.[1] ?? authorization;
+    const auth = secret ? createHash("sha256").update(secret).digest("hex") : "";
     // Which of the person's devices asks: what another person allowed is that device's (profile protection).
     const said = req.headers["x-songsta-device"];
     const device = typeof said === "string" && SONGSTA_DEVICE.test(said) ? said : null;
@@ -1014,8 +1068,7 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
       const [, grantId] = protectMatch;
       if (grantId) {
         if (req.method !== "DELETE") throw new HttpError(405, "Method not allowed");
-        const { [grantId]: _gone, ...grants } = user.protect.grants;
-        await writeProtect(user, { ...user.protect, grants });
+        await writeProtect(user, (current) => { const { [grantId]: _gone, ...grants } = current.grants; return { ...current, grants }; });
         return send(res, 200, await protectView(user));
       }
       if (req.method === "GET") return send(res, 200, await protectView(user));
@@ -1041,7 +1094,17 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
         next.readLock = body.readLock;
       }
       if (typeof body.othersEdit === "boolean") next.othersEdit = body.othersEdit;
-      await writeProtect(user, next);
+      await writeProtect(user, (current) => {
+        const merged = { ...current };
+        if ("password" in body) {
+          if (body.password === null) { delete merged.hash; delete merged.salt; delete merged.setAt; merged.readLock = false; }
+          else { merged.hash = next.hash; merged.salt = next.salt; merged.setAt = next.setAt; }
+        }
+        if (typeof body.readLock === "boolean") merged.readLock = body.readLock;
+        if (typeof body.othersEdit === "boolean") merged.othersEdit = body.othersEdit;
+        if (merged.readLock && !merged.hash) throw new HttpError(409, "The read lock needs a password");
+        return merged;
+      });
       return send(res, 200, await protectView(user));
     }
 
@@ -1058,7 +1121,7 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
       }
       if (!other) {
         if (req.method !== "GET") throw new HttpError(405, "Method not allowed");
-        return send(res, 200, await homeView(userId, device));
+        return send(res, 200, await homeView(userId, device, auth));
       }
       const member = await memberOf(userId, other);
       if (unlock) {
@@ -1066,33 +1129,42 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
         if (!device) throw new HttpError(400, "Which device asks?");
         if (req.method === "DELETE") {
           // Given back on this device ("Sperren"): its access goes.
-          const grants = Object.fromEntries(Object.entries(member.protect.grants).filter(([, g]) => !(g.user === userId && g.device === device)));
-          await writeProtect(member, { ...member.protect, grants });
-          return send(res, 200, { read: mayRead(member, other, userId, device), edit: mayEdit(member, other, userId, device) });
+          await writeProtect(member, (current) => ({ ...current, grants: Object.fromEntries(Object.entries(current.grants).filter(([, g]) => !(g.user === userId && g.device === device && (g.auth ? g.auth === auth : !auth)))) }));
+          return send(res, 200, { read: mayRead(member, other, userId, device, auth), edit: mayEdit(member, other, userId, device, auth) });
         }
         if (req.method !== "POST") throw new HttpError(405, "Method not allowed");
         if (!member.protect.hash) throw new HttpError(409, "They have no password to give");
-        const key = `${other}|${userId}|${device}`;
+        const key = `${other}|${userId}|${auth || device}`;
         const fails = unlockFails.get(key);
         const pausing = fails && fails.until > Date.now() ? fails : null;
         if (pausing && pausing.count >= UNLOCK_TRIES) return send(res, 429, { error: "Too many wrong passwords: try again in a few minutes", tries: 0, retryInMs: pausing.until - Date.now() });
         const body = await readBody(req);
-        const given = await hashPassword(typeof body?.password === "string" ? body.password : "", member.protect.salt);
-        if (!timingSafeEqual(Buffer.from(given, "hex"), Buffer.from(member.protect.hash, "hex"))) {
-          const count = (pausing?.count ?? 0) + 1;
+        const passwordHash = member.protect.hash, salt = member.protect.salt;
+        const given = await hashPassword(typeof body?.password === "string" ? body.password : "", salt);
+        if (member.protect.hash !== passwordHash || member.protect.salt !== salt) throw new HttpError(409, "Profile protection changed; try again");
+        if (!timingSafeEqual(Buffer.from(given, "hex"), Buffer.from(passwordHash, "hex"))) {
+          const currentFails = unlockFails.get(key);
+          const count = (currentFails && currentFails.until > Date.now() ? currentFails.count : 0) + 1;
           unlockFails.set(key, { count, until: Date.now() + UNLOCK_PAUSE_MS });
           return send(res, 403, { error: "Wrong password", tries: Math.max(0, UNLOCK_TRIES - count) });
         }
         unlockFails.delete(key);
-        const had = grantFor(member, userId, device);
-        const id = had?.id ?? randomBytes(8).toString("hex");
         const name = typeof body?.name === "string" && body.name.trim() ? body.name.trim().slice(0, 80) : device;
-        await writeProtect(member, { ...member.protect, grants: { ...member.protect.grants, [id]: { id, user: userId, device, name, at: Date.now() } } });
+        await writeProtect(member, (current) => {
+          const had = Object.values(current.grants).find((g) => g.user === userId && g.device === device && (g.auth ? g.auth === auth : !auth));
+          const id = had?.id ?? randomBytes(8).toString("hex");
+          // This device of the same person signed in anew since its older grants (a new login, or a grant
+          // from before grants knew their login): those can't open anything any more, so they go rather
+          // than linger in the owner's "Devices with access" (the user's wish, 2026-12-04). Other devices'
+          // grants, and other people's, stay as they are.
+          const kept = Object.fromEntries(Object.entries(current.grants).filter(([, g]) => g.id === id || g.user !== userId || g.device !== device));
+          return { ...current, grants: { ...kept, [id]: { id, user: userId, device, name, at: Date.now(), ...(auth ? { auth } : {}) } } };
+        });
         return send(res, 200, { read: true, edit: true });
       }
       if (listens) {
         if (req.method !== "GET") throw new HttpError(405, "Method not allowed");
-        if (!mayRead(member, other, userId, device)) return send(res, 403, { error: "Their history is theirs alone", locked: true });
+        if (!mayRead(member, other, userId, device, auth)) return send(res, 403, { error: "Their history is theirs alone", locked: true });
         const recent = Math.min(MAX_RECENT, Math.max(0, Math.floor(Number(url.searchParams.get("recent")) || 20)));
         const top = Math.min(MAX_TOP, Math.max(0, Math.floor(Number(url.searchParams.get("top")) || 50)));
         return send(res, 200, playedBy(member, recent, top));
@@ -1100,7 +1172,7 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
       if (req.method === "PUT") {
         // Another person's playlists changed: by whoever they gave their password, or everybody when they allowed it.
         if (!HOME_WRITABLE.has(docName)) throw new HttpError(405, "Not something to change");
-        if (!mayEdit(member, other, userId, device)) return send(res, 403, { error: "Only with their password", locked: true });
+        if (!mayEdit(member, other, userId, device, auth)) return send(res, 403, { error: "Only with their password", locked: true });
         if (member.broken.has(docName)) throw new HttpError(423, `The service can't read that ${docName} file`);
         const body = await readBody(req);
         if (!body || typeof body !== "object" || !body.doc || typeof body.doc !== "object" || Array.isArray(body.doc)) throw new HttpError(400, "A document is an object");
@@ -1114,7 +1186,7 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
       if (req.method !== "GET") throw new HttpError(405, "Method not allowed");
       if (!HOME_READABLE.has(docName)) throw new HttpError(404, "Not something to look at");
       // Shut: who they are stays to see, nothing they keep.
-      if (docName !== "profile" && !mayRead(member, other, userId, device)) return send(res, 403, { error: "Their lists are theirs alone", locked: true });
+      if (docName !== "profile" && !mayRead(member, other, userId, device, auth)) return send(res, 403, { error: "Their lists are theirs alone", locked: true });
       if (member.broken.has(docName)) throw new HttpError(423, `The service can't read that ${docName} file`);
       const stored = member.docs[docName];
       return send(res, 200, stored ? { rev: stored.rev, updatedAt: stored.updatedAt, doc: stored.doc } : { rev: 0, updatedAt: 0, doc: null });
@@ -1140,6 +1212,16 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
         const device = url.searchParams.get("device") ?? "";
         if (!new RegExp(`^${DEVICE_ID}$`).test(device)) throw new HttpError(400, "Whose plays?");
         const removed = await removeListens(user, device);
+        // A tombstone also suppresses old journal estimates and stale in-flight snapshots.
+        for (;;) {
+          const current = user.docs.replay;
+          const devices = { ...(current?.doc?.devices ?? {}) };
+          const old = devices[device];
+          const at = Math.max(Date.now(), (Number(old?.at) || 0) + 1);
+          devices[device] = { at, epoch: at, removed: true, name: old?.name ?? "", buckets: [] };
+          const result = await write(user, "replay", current?.rev ?? 0, { devices });
+          if (!result.conflict) break;
+        }
         return send(res, 200, { ok: true, removed, count: user.listens.items.length, generation: user.listens.generation });
       }
       if (req.method !== "POST") throw new HttpError(405, "Method not allowed");
@@ -1214,9 +1296,13 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
           throw new HttpError(400, "A command is a small object");
         }
         const key = await postCommand(user, id, body.command, body.id);
-        return send(res, 200, { ok: true, id: key });
+        send(res, 200, { ok: true, id: key });
+        if (ha?.isRoom(id)) void ha.commandsArrived(userId, id);
+        if (integrations?.isRoom(id)) void integrations.commandsArrived(userId, id);
+        return;
       }
       if (req.method !== "PUT") throw new HttpError(405, "Method not allowed");
+      if (ha?.isRoom(id) || integrations?.isRoom(id)) throw new HttpError(403, "A room reports its state through its adapter");
       const body = await readBody(req);
       if (!body?.doc || typeof body.doc !== "object" || Array.isArray(body.doc) || JSON.stringify(body.doc).length > MAX_DEVICE_BYTES) {
         throw new HttpError(400, "A device says a small object about itself");
@@ -1250,6 +1336,14 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
     return send(res, 200, { rev: result.next.rev, seq: result.next.seq, updatedAt: result.next.updatedAt });
   }
 
+  if (!ownCheck) {
+    const options = { dataDir, jellyfinUrl: jellyfin,
+      core: { HttpError, send, readBody, writeAtomic, whoIs, userState, write, writeDevices, postCommand, waitingCommands, startCommands, doneCommands, getList, appendListens },
+    };
+    if (withHa) ha = createHaBridge(options);
+    if (adapters.length) integrations = createIntegrations({ ...options, adapters });
+  }
+
   const handler = (req, res) => {
     handle(req, res).catch((err) => {
       if (!(err instanceof HttpError)) console.error("[sync] request failed:", err);
@@ -1265,11 +1359,16 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
     if (!USER_ID.test(id) || !doc || typeof doc !== "object") return;
     await write(await userState(id), "profile", undefined, doc);
   };
+  /** Its timers stopped (tests, a server closing). */
+  handler.close = () => { ha?.close(); integrations?.close(); };
   return handler;
 }
 
 export function createSyncServer(options) {
-  return createServer(createSyncHandler(options));
+  const handler = createSyncHandler(options);
+  const server = createServer(handler);
+  server.on("close", handler.close);
+  return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -1277,6 +1376,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const server = createSyncServer({
     dataDir: process.env.DATA_DIR || "./data",
     jellyfinUrl: process.env.JELLYFIN_URL || "http://jellyfin:8096",
+    // Home Assistant's bridge does nothing until somebody links it; SONGSTA_HA=off leaves it out altogether.
+    ha: process.env.SONGSTA_HA !== "off",
+    // Host-configured slots, not implementations of the corresponding transports.
+    adapters: (process.env.SONGSTA_ADAPTERS ?? "generic").split(",").map(v => v.trim()).filter(Boolean),
   });
   server.listen(port, () => console.log(`[sync] listening on ${port}`));
   for (const signal of ["SIGTERM", "SIGINT"]) {

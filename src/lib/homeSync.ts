@@ -21,6 +21,7 @@ import { useSettings } from "../stores/settings";
 import { useUI } from "../stores/ui";
 import type { Track } from "../types";
 import { sameIdFits, songFinder, toPlaylistDoc, toWireTrack, withSyncedDeletions, type PlaylistDoc, type WireTrack } from "./playlistSync";
+import { drawnSince, readRun } from "./queueAhead";
 import { lineEndOf } from "./queueCore";
 import { applyEdits, createEntryBook, editsBetween, editsFromList, randomId, readOps, type EditPlayer, type QueueOp } from "./queueEntries";
 import { jumpTarget, lineInList, listAround, placeOf } from "./queueSections";
@@ -30,6 +31,7 @@ import { syncFavorites } from "./serverSync";
 import { libraryDocHosts, librarySyncReady, onLibrarySyncReady, watchLibraryDocs } from "./libraryDocs";
 import { computerListenHost, keepOwnPlaysHere, useListenCursors } from "./listenShare";
 import { sharesListens } from "./listenSync";
+import { onPlayEvent } from "./playEvents";
 import { createSyncEngine, DEVICE_ONLINE_MS, keptFrom, type DeviceCommand, type DevicePresence, type KeepAfter, type PlaybackNote, type QueueDoc, type RemoteDevice, type SyncEngine, type SyncStatus } from "./syncEngine";
 import { problemKey, serviceProblem, type SyncServiceInfo, type SyncServiceProblem } from "./syncService";
 import { T } from "./i18n";
@@ -143,6 +145,8 @@ export const otherDevices = {
   takeHere: (_play?: boolean): void => undefined,
   /** A word for that device. */
   send: async (_id: string, _command: DeviceCommand): Promise<boolean> => false,
+  /** These songs from this one on that device, and this computer shows it: "Choose music" for a room (views/HomeAssistantView.tsx). */
+  playOn: async (_id: string, _tracks: Track[], _start: number, _context?: string): Promise<boolean> => false,
   /** This computer plays its own music from here on; the device being followed goes on with its own. */
   startSecondStream: (): void => undefined,
   /** Back to one stream: the music here stops, and this computer shows what plays elsewhere. */
@@ -386,7 +390,8 @@ export function watchHomeSync(): () => void {
       note: { device, at: activityAt, playing, positionMs: position * 1000, track: toWireTrack(track), queueId: id, place: index, shuffle, repeat },
       queue: () => {
         const from = Math.max(0, index - QUEUE_NOTE_BEHIND);
-        const { lineEnd, branches, unshuffled } = usePlayer.getState();
+        const { lineEnd, branches, unshuffled, drawn, run } = usePlayer.getState();
+        const drawnAt = drawnSince(queue, drawn);
         book.follow(keysOf(queue), index);
         const end = Math.min(queue.length, index + QUEUE_NOTE_AHEAD);
         shownUpTo = end < queue.length && end > index + 1 ? { track: toWireTrack(queue[end - 1]), ahead: end - 1 - index } : null;
@@ -400,6 +405,8 @@ export function watchHomeSync(): () => void {
           unshuffled: unshuffled ? listAround(unshuffled, track.id, QUEUE_NOTE_BEHIND, QUEUE_NOTE_AHEAD).map(toWireTrack) : undefined,
           entries: book.ids().slice(from, index + QUEUE_NOTE_AHEAD),
           session: book.session(),
+          ...(drawnAt < queue.length ? { drawnFrom: Math.max(0, drawnAt - from) } : {}),
+          ...(run ? { run } : {}),
         };
       },
     };
@@ -468,6 +475,9 @@ export function watchHomeSync(): () => void {
       unshuffled: whole && note.shuffle && queue?.unshuffled ? queue.unshuffled.map(playableSong).filter((t): t is Track => !!t) : null,
       lineEnd: whole ? songs.slice(0, queue?.lineEnd ?? 0).filter(Boolean).length : 0,
       branches: whole ? (queue?.branches ?? []) : [],
+      // What came by itself there, and the run through the library: the music coming here goes on with it.
+      drawn: whole && queue?.drawnFrom !== undefined ? songs.slice(queue.drawnFrom).flatMap((t) => (t ? [t.id] : [])) : [],
+      run: whole ? readRun(queue?.run) : null,
       position: going >= 0 ? state.position : note.positionMs / 1000,
       duration: going >= 0 ? state.duration : current.duration,
       playing: followed?.playing ?? false,
@@ -547,11 +557,11 @@ export function watchHomeSync(): () => void {
 
   /** What's asked of the player here while a device is followed: for that device, and shown here at once. */
   const steering: Steering = {
-    play(tracks, start, keepOrder) {
+    play(tracks, start, keepOrder, run) {
       if (!followed) return;
       const song = tracks[start];
       applying = true;
-      usePlayer.setState({ queue: [song], index: 0, playing: true, position: 0, duration: song.duration, lineEnd: 0, branches: [], error: null, seekNonce: usePlayer.getState().seekNonce + 1 });
+      usePlayer.setState({ queue: [song], index: 0, playing: true, position: 0, duration: song.duration, lineEnd: 0, branches: [], drawn: [], run: null, error: null, seekNonce: usePlayer.getState().seekNonce + 1 });
       applying = false;
       steeringTo = { id: song.id, until: Date.now() + STEER_PATIENCE_MS };
       // The list itself comes back with that device's next word, in the order it plays, with its entries.
@@ -561,7 +571,7 @@ export function watchHomeSync(): () => void {
       followClock(0, true);
       // The stretch of the list around the song asked for, so that song is in it, wherever it stands.
       const from = Math.max(0, start - LIST_BEHIND);
-      void engine?.sendList(followed.id, tracks.slice(from, from + LONGEST_LIST).map(toWireTrack), undefined, { action: "playList", start: start - from, keepOrder, shuffle: usePlayer.getState().shuffle });
+      void engine?.sendList(followed.id, tracks.slice(from, from + LONGEST_LIST).map(toWireTrack), undefined, { action: "playList", start: start - from, keepOrder, shuffle: usePlayer.getState().shuffle, ...(run ? { run } : {}) });
     },
     upcoming(tracks, all = false, line = false) {
       const { lineEnd, index, queue } = usePlayer.getState();
@@ -724,7 +734,7 @@ export function watchHomeSync(): () => void {
       if (at >= 0 && p.queueId === queueId) usePlayer.setState({ index: at });
       else {
         // The queue itself comes with the look below; its entries with it.
-        usePlayer.setState({ queue: [song], index: 0, unshuffled: null, lineEnd: 0, branches: [] });
+        usePlayer.setState({ queue: [song], index: 0, unshuffled: null, lineEnd: 0, branches: [], drawn: [], run: null });
         followedSession = null;
         queueId = "";
         void engine?.checkPlayback();
@@ -881,7 +891,8 @@ export function watchHomeSync(): () => void {
         // an edit meant for that one doesn't land on it (Codex, section 17).
         if (command.keepOrder) {
           book.foresee({ start: true });
-          usePlayer.setState({ queue: songs, index: start, unshuffled: null, lineEnd: 0, branches: [], playing: true, position: 0, error: null });
+          const run = readRun(command.run);
+          usePlayer.setState({ ...(run && usePlayer.getState().repeat === "one" ? { repeat: "off" } : {}), queue: songs, index: start, unshuffled: null, lineEnd: 0, branches: [], drawn: run ? songs.map((t) => t.id) : [], run, playing: true, position: 0, error: null });
         }
         else player.playQueue(songs, start);
         break;
@@ -1001,7 +1012,7 @@ export function watchHomeSync(): () => void {
       return;
     }
     const libraryHosts = libraryDocHosts();
-    const listenHost = computerListenHost(() => serverKey, () => device.name);
+    const listenHost = computerListenHost(() => serverKey, () => device.name, () => device.id);
     engine = createSyncEngine({
       deviceId: info.deviceId,
       request: (method, path, body, timeoutMs) => bridge!.homeSyncRequest(method, path, body, timeoutMs),
@@ -1083,7 +1094,20 @@ export function watchHomeSync(): () => void {
       if (sent) {
         followNext = id;
         useHomeSync.setState({ secondStream: false });
-        usePlayer.getState().setPlaying(false);
+        // Showing it already (its "yield" came first, as a room's does): a pause here would go there, to the music just handed over.
+        if (!followed) usePlayer.getState().setPlaying(false);
+      }
+      return sent;
+    };
+    otherDevices.playOn = async (id, tracks, start, context) => {
+      if (!engine || !tracks[start]) return false;
+      // The stretch of the list around the song asked for, as when steering a device this computer follows.
+      const from = Math.max(0, start - LIST_BEHIND);
+      const sent = await engine.sendList(id, tracks.slice(from, from + LONGEST_LIST).map(toWireTrack), context, { action: "playList", start: start - from, shuffle: usePlayer.getState().shuffle, ...(context ? { context } : {}) });
+      if (sent) {
+        followNext = id;
+        useHomeSync.setState({ secondStream: false });
+        if (!followed) usePlayer.getState().setPlaying(false);
       }
       return sent;
     };
@@ -1194,7 +1218,13 @@ export function watchHomeSync(): () => void {
       refreshQuietly();
     }
   });
+  let replaySaidAt = 0;
   const offHydrations = [
+    onPlayEvent((event) => {
+      if (event.deltaMs <= 0 || Date.now() - replaySaidAt < 60_000) return;
+      replaySaidAt = Date.now();
+      engine?.listensChanged();
+    }),
     useLibrary.persist.onFinishHydration(refreshQuietly),
     usePlayer.persist.onFinishHydration(() => {
       playerRead = true;

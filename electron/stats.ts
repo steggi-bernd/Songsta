@@ -28,9 +28,12 @@ import { app } from "electron";
 import * as fs from "fs";
 import * as path from "path";
 import * as persist from "./persist";
-import { dropPendingListens, flushListensSync, noteListen } from "./listens";
+import { dropPendingListens, flushListens, flushListensSync, noteListen, remoteListensForReplay } from "./listens";
 import type { Track } from "../src/types";
 import { comebacksOf, newFacesOf, type Comeback, type NewFace } from "../src/lib/replayStories";
+import { summarizeBuckets } from "../src/lib/replaySummary";
+import { addReplaySpan, bucketsWithSnapshots, combineBuckets, emptyReplay, listeningSpans, mergeReplayDocs, readReplayBuckets, readReplayDoc, retainReplay, retainedReplay, type ReplayDoc, type ReplaySnapshot } from "../src/lib/replayStats";
+import { rememberRestoredReplay, replayAfterRestore } from "./replay-restore";
 
 export interface TrackEntry {
   title: string;
@@ -55,12 +58,17 @@ export interface MonthBucket {
   albums: Record<string, NameEntry>;
   hours: number[];
   days: Record<string, number>;
+  /** Historical phone plays whose actual duration was never recorded. */
+  estimatedMs?: number;
+  /** Independent of the bounded track list, so pruning never lowers total plays. */
+  plays?: number;
 }
 
 export type ReplayPeriod = "month" | "lastMonth" | "year" | "all";
 
 export interface ReplaySummary {
   totalMs: number;
+  estimatedMs?: number;
   plays: number;
   /** the most listened, by time */
   tracks: (TrackEntry & { id: string })[];
@@ -125,6 +133,126 @@ const open = new Map<string, MonthBucket>();
 /** True when memory holds changes not yet written to the store. */
 let dirty = false;
 let loaded = false;
+interface ReplayState {
+  server: string;
+  remote: ReplayDoc;
+  own?: ReplaySnapshot;
+  private: Record<string, MonthBucket[]>;
+  clock?: number;
+  archives?: Record<string, MonthBucket[]>;
+  epochs?: Record<string, number>;
+  owner?: string;
+  imported?: MonthBucket[];
+  origins?: Record<string, ReplayDoc>;
+  seen?: Record<string, ReplayDoc>;
+}
+let replayState: ReplayState | null = null;
+function replayStateOf(): ReplayState {
+  if (!replayState) {
+    const raw = persist.readData("replay-state") as Partial<ReplayState> | null;
+    replayState = { server: typeof raw?.server === "string" ? raw.server : "", remote: readReplayDoc(raw?.remote), private: raw?.private ?? {}, own: raw?.own, clock: raw?.clock, archives: raw?.archives ?? {}, epochs: raw?.epochs ?? {}, owner: raw?.owner, imported: raw?.imported === undefined ? undefined : readReplayBuckets(raw.imported, true), origins: raw?.origins ?? {}, seen: raw?.seen ?? {} };
+  }
+  return replayState;
+}
+
+function rememberPublishedOrigin(state: ReplayState): void {
+  if (!state.server || !state.owner || !state.own) return;
+  state.origins = { ...state.origins, [state.server]: mergeReplayDocs(readReplayDoc(state.origins?.[state.server]), readReplayDoc({ devices: { [state.owner]: { ...state.own, epoch: state.epochs?.[state.server] ?? 0 } } })) };
+}
+
+function ownReplayBuckets(): MonthBucket[] {
+  loadAll();
+  const remote: MonthBucket[] = [];
+  for (const l of remoteListensForReplay()) addReplaySpan(remote, { ...l, thumb: "" }, l.ms, 1, l.at);
+  return combineBuckets([...open.values()], remote, -1);
+}
+
+function replayBuckets(): MonthBucket[] {
+  const state = replayStateOf();
+  const remote = replayAfterRestore(state.remote, state.archives, readReplayDoc(state.origins?.[state.server]), readReplayDoc(state.seen?.[state.server]));
+  if (!Object.keys(remote.devices).length) return [...open.values()];
+  return bucketsWithSnapshots(ownReplayBuckets(), remoteListensForReplay(), remote);
+}
+
+/** Replay publications are committed one at a time. A failed write never advances the cached epoch,
+ * and a response from an old service cannot publish into a later service's state. */
+let replayWriting: Promise<void> = Promise.resolve();
+let replayGeneration = 0;
+function changeReplay<T>(change: (state: ReplayState) => T | Promise<T>): Promise<T> {
+  const generation = replayGeneration;
+  const run = replayWriting.then(async () => {
+    if (generation !== replayGeneration) throw new Error("Replay was reset");
+    const state: ReplayState = JSON.parse(JSON.stringify(replayStateOf()));
+    const before = JSON.stringify(state);
+    const value = await change(state);
+    if (generation !== replayGeneration) throw new Error("Replay was reset");
+    if (JSON.stringify(state) !== before) await persist.writeData("replay-state", state);
+    if (generation !== replayGeneration) throw new Error("Replay was reset");
+    replayState = state;
+    return value;
+  });
+  replayWriting = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+async function committedOwnHistory(): Promise<MonthBucket[]> {
+  const own = ownReplayBuckets();
+  const history = JSON.parse(JSON.stringify(envelopePayload()));
+  // A shared snapshot must never outlive its local source: after a crash,
+  // an older history would otherwise replace already-published listening time.
+  // Capture before awaiting so ticks arriving during the write go to the next snapshot.
+  await flushListens();
+  await persist.writeData(HISTORY_STORE, history);
+  return own;
+}
+
+/** Only this device's measured totals travel. Imported plays are excluded before sharing. */
+export function readReplay(server: string, name: string, owner?: string): Promise<ReplaySnapshot> {
+  if (!ready) initStats();
+  return changeReplay(async (state) => {
+    const own = await committedOwnHistory();
+    if (state.server !== server) { rememberPublishedOrigin(state); state.server = server; state.remote = emptyReplay(); state.archives = {}; state.own = undefined; state.owner = undefined; }
+    if (owner) state.owner = owner;
+    if (!state.epochs?.[server]) { state.epochs = { ...state.epochs, [server]: Math.max(Date.now(), (state.clock ?? 0) + 1) }; state.own = undefined; }
+    const cursor = persist.readData("listen-sync") as { state?: { byServer?: Record<string, { floor?: number }> } } | null;
+    if (!state.private[server] && state.imported === undefined && (cursor?.state?.byServer?.[server]?.floor ?? 0) > 0) {
+      state.private[server] = own;
+      state.epochs = { ...state.epochs, [server]: Math.max(Date.now(), (state.clock ?? 0) + 1) };
+    }
+    const buckets = combineBuckets(own, state.private[server] ?? state.imported ?? [], -1);
+    const clean = readReplayDoc({ devices: { own: { at: 1, name, buckets } } }).devices.own;
+    const old = state.own;
+    if (!old || old.name !== name || JSON.stringify(old.buckets) !== JSON.stringify(clean.buckets)) state.own = { ...clean, at: Math.max(Date.now(), (old?.at ?? 0) + 1, (state.clock ?? 0) + 1) };
+    return { ...state.own!, epoch: state.epochs?.[server] ?? 0 };
+  });
+}
+
+export function takeReplay(server: string, doc: unknown, ownId: string): Promise<boolean> {
+  return changeReplay((state) => {
+    if (state.server !== server) return false;
+    state.owner = ownId;
+    const incoming = readReplayDoc(doc);
+    state.clock = Math.max(state.clock ?? 0, ...Object.values(incoming.devices).map((s) => s.at));
+    delete incoming.devices[ownId];
+    const beforeSeen = readReplayDoc(state.seen?.[server]); delete beforeSeen.devices[ownId];
+    const seen = rememberRestoredReplay(beforeSeen, incoming, readReplayDoc(state.origins?.[server]));
+    const { remote, archives } = retainReplay(incoming, state.remote, state.archives);
+    const changed = JSON.stringify(remote) !== JSON.stringify(state.remote) || JSON.stringify(archives) !== JSON.stringify(state.archives) || JSON.stringify(seen) !== JSON.stringify(beforeSeen);
+    state.remote = remote; state.archives = archives;
+    state.seen = { ...state.seen, [server]: seen };
+    return changed;
+  });
+}
+
+/** Plays explicitly removed from sharing remain private, including their measured totals. */
+export function keepReplayHere(server: string): Promise<void> {
+  return changeReplay(async (state) => {
+    rememberPublishedOrigin(state);
+    state.private[server] = await committedOwnHistory();
+    state.epochs = { ...state.epochs, [server]: Math.max(Date.now(), (state.clock ?? 0) + 1) };
+    state.own = undefined;
+  });
+}
 let flushTimer: NodeJS.Timeout | null = null;
 /**
  * Play-count rule state, per mobile's ListeningRecorder: one play per track
@@ -153,7 +281,7 @@ function lastMonthKey(): string {
 }
 
 function newBucket(month: string): MonthBucket {
-  return { month, tracks: {}, artists: {}, albums: {}, hours: new Array(24).fill(0), days: {} };
+  return { month, tracks: {}, artists: {}, albums: {}, hours: new Array(24).fill(0), days: {}, plays: 0 };
 }
 
 function coerceBucket(raw: any): MonthBucket | null {
@@ -175,9 +303,12 @@ function coerceBucket(raw: any): MonthBucket | null {
     }
     return out;
   };
+  const tracks = rec<TrackEntry>(raw.tracks);
   return {
     month: raw.month,
-    tracks: rec<TrackEntry>(raw.tracks),
+    tracks,
+    plays: typeof raw.plays === "number" ? num(raw.plays) : Object.values(tracks).reduce((sum, t) => sum + t.plays, 0),
+    estimatedMs: num(raw.estimatedMs),
     artists: rec<NameEntry>(raw.artists),
     albums: rec<NameEntry>(raw.albums),
     hours: Array.isArray(raw.hours) && raw.hours.length === 24 ? raw.hours.map(num) : new Array(24).fill(0),
@@ -241,9 +372,11 @@ async function flush(): Promise<void> {
  * store self-consistent: a partial write can never leave months half-applied.
  */
 async function writeStore(): Promise<void> {
+  const generation = replayGeneration;
   try {
     await persist.writeData(HISTORY_STORE, envelopePayload());
   } catch (err) {
+    if (generation === replayGeneration) dirty = true;
     console.warn("[bytune] stats flush failed:", err instanceof Error ? err.message : err);
   }
 }
@@ -256,6 +389,8 @@ export function resetStats(): void {
   dirty = false;
   open.clear();
   loaded = false;
+  replayState = null;
+  replayGeneration++;
   ruleMs.clear();
   ruleCounted.clear();
 }
@@ -312,6 +447,7 @@ function migrateLegacyStats(): void {
       dirty = false;
     } catch (err) {
       console.warn("[bytune] stats recovery flush failed:", err instanceof Error ? err.message : err);
+      continue; // Keep the only durable copy until the migrated store has been committed.
     }
     fs.rmSync(dir, { recursive: true, force: true });
     console.log(`[bytune] recovered ${imported} Replay month(s) from legacy stats files`);
@@ -320,6 +456,16 @@ function migrateLegacyStats(): void {
 
 /** Fold one span of listening into the buckets. */
 export function recordListening(track: Track, listenedMs: number, at = new Date()): void {
+  for (const span of listeningSpans(listenedMs, at.getTime())) recordListeningSpan(track, span.ms, new Date(span.at));
+}
+
+/** Metadata such as the artist "constructor" is an ordinary dictionary key. */
+function rowOf<T>(rows: Record<string, T>, key: string, make: () => T): T {
+  if (!Object.hasOwn(rows, key)) Object.defineProperty(rows, key, { value: make(), enumerable: true, writable: true, configurable: true });
+  return rows[key];
+}
+
+function recordListeningSpan(track: Track, listenedMs: number, at: Date): void {
   if (!ready || !track?.id || listenedMs <= 0) return;
   loadAll();
   const month = monthKey(at);
@@ -327,14 +473,14 @@ export function recordListening(track: Track, listenedMs: number, at = new Date(
   open.set(month, b);
   const day = `${month}-${String(at.getDate()).padStart(2, "0")}`;
 
-  const t = (b.tracks[track.id] ??= {
+  const t = rowOf(b.tracks, track.id, () => ({
     title: track.title,
     artist: track.artist,
     thumb: track.thumb,
     ms: 0,
     plays: 0,
     lastAt: 0,
-  });
+  }));
   t.title = track.title;
   t.artist = track.artist;
   if (track.thumb) t.thumb = track.thumb;
@@ -342,13 +488,13 @@ export function recordListening(track: Track, listenedMs: number, at = new Date(
   t.lastAt = at.getTime();
 
   const key = (track.artist || "Unknown artist").toLowerCase();
-  const a = (b.artists[key] ??= { name: track.artist || "Unknown artist", ms: 0, plays: 0 });
+  const a = rowOf(b.artists, key, () => ({ name: track.artist || "Unknown artist", ms: 0, plays: 0 }));
   a.name = track.artist || "Unknown artist";
   a.ms += listenedMs;
 
   if (track.album) {
     const ak = `${track.album.toLowerCase()}|${key}`;
-    const al = (b.albums[ak] ??= { name: track.album, artist: track.artist, ms: 0, plays: 0 });
+    const al = rowOf(b.albums, ak, () => ({ name: track.album!, artist: track.artist, ms: 0, plays: 0 }));
     al.ms += listenedMs;
     // A track's artwork is its album's cover — the cheapest honest source.
     if (!al.thumb && track.thumb) al.thumb = track.thumb;
@@ -370,6 +516,7 @@ export function recordListening(track: Track, listenedMs: number, at = new Date(
       // The listening history's line for it, stamped with when the listen began.
       noteListen(track, at.getTime() - listened);
       t.plays += 1;
+      b.plays = (b.plays ?? 0) + 1;
       a.plays += 1;
       if (track.album) b.albums[`${track.album.toLowerCase()}|${key}`].plays += 1;
     }
@@ -396,17 +543,18 @@ export function recordRemotePlays(listens: { at: number; id: string; title: stri
     touched.add(b);
     const ms = Math.max(0, l.ms);
     const day = `${month}-${String(at.getDate()).padStart(2, "0")}`;
-    const t = (b.tracks[l.id] ??= { title: l.title, artist: l.artist, thumb: l.thumb ?? "", ms: 0, plays: 0, lastAt: 0 });
+    const t = rowOf(b.tracks, l.id, () => ({ title: l.title, artist: l.artist, thumb: l.thumb ?? "", ms: 0, plays: 0, lastAt: 0 }));
     if (!t.thumb && l.thumb) t.thumb = l.thumb;
     t.ms += ms;
     t.plays += 1;
+    b.plays = (b.plays ?? 0) + 1;
     t.lastAt = Math.max(t.lastAt, l.at);
     const key = (l.artist || "Unknown artist").toLowerCase();
-    const a = (b.artists[key] ??= { name: l.artist || "Unknown artist", ms: 0, plays: 0 });
+    const a = rowOf(b.artists, key, () => ({ name: l.artist || "Unknown artist", ms: 0, plays: 0 }));
     a.ms += ms;
     a.plays += 1;
     if (l.album) {
-      const al = (b.albums[`${l.album.toLowerCase()}|${key}`] ??= { name: l.album, artist: l.artist, ms: 0, plays: 0 });
+      const al = rowOf(b.albums, `${l.album.toLowerCase()}|${key}`, () => ({ name: l.album!, artist: l.artist, ms: 0, plays: 0 }));
       al.ms += ms;
       al.plays += 1;
       if (!al.thumb && l.thumb) al.thumb = l.thumb;
@@ -419,64 +567,6 @@ export function recordRemotePlays(listens: { at: number; id: string; title: stri
   scheduleFlush();
 }
 
-function monthsForPeriod(period: ReplayPeriod): string[] {
-  const now = new Date();
-  if (period === "month") return [monthKey(now)];
-  if (period === "lastMonth") return [lastMonthKey()];
-  if (period === "year") {
-    const out: string[] = [];
-    for (let m = 0; m <= now.getMonth(); m++) out.push(`${now.getFullYear()}-${String(m + 1).padStart(2, "0")}`);
-    return out;
-  }
-  return [...open.keys()].sort();
-}
-
-/** The months of the period before: last month for this one, the one before for last month, last year for this year. */
-function monthsBefore(period: ReplayPeriod, now = new Date()): string[] {
-  const back = (n: number): string => monthKey(new Date(now.getFullYear(), now.getMonth() - n, 1));
-  if (period === "month") return [back(1)];
-  if (period === "lastMonth") return [back(2)];
-  if (period === "year") return Array.from({ length: 12 }, (_, m) => `${now.getFullYear() - 1}-${String(m + 1).padStart(2, "0")}`);
-  return [];
-}
-
-/**
- * The period before, when what's kept covers it whole: the history has to start before it, else its first
- * month may be only partly recorded (a gap in what's kept is no time without music).
- */
-function periodBefore(period: ReplayPeriod, kept: string[]): PeriodBefore | undefined {
-  const months = monthsBefore(period);
-  if (!months.length || !kept.length || kept[0] >= months[0]) return undefined;
-  const tracks = new Map<string, number>();
-  const artists = new Map<string, NameEntry>();
-  let totalMs = 0;
-  let activeDays = 0;
-  for (const m of months) {
-    const b = open.get(m);
-    if (!b) continue;
-    for (const [id, t] of Object.entries(b.tracks)) {
-      tracks.set(id, (tracks.get(id) ?? 0) + t.ms);
-      totalMs += t.ms;
-    }
-    for (const [k, a] of Object.entries(b.artists)) {
-      if (k === "unknown artist") continue;
-      const cur = artists.get(k) ?? { ...a, ms: 0, plays: 0 };
-      cur.ms += a.ms;
-      cur.plays += a.plays;
-      artists.set(k, cur);
-    }
-    activeDays += Object.values(b.days).filter((ms) => ms > 0).length;
-  }
-  return {
-    id: period === "year" ? months[0].slice(0, 4) : months[0],
-    complete: period === "lastMonth",
-    totalMs,
-    activeDays,
-    artists: [...artists.values()].sort((x, y) => y.ms - x.ms).slice(0, 10),
-    every: [...tracks].map(([id, ms]) => ({ id, ms })),
-  };
-}
-
 /**
  * Plays and last-played time per track id over the whole kept history — the
  * "most played" input for artist pages, home mixes and smart playlists.
@@ -486,7 +576,7 @@ export function playCounts(): Record<string, { plays: number; lastAt: number }> 
   const out: Record<string, { plays: number; lastAt: number }> = {};
   for (const bucket of open.values()) {
     for (const [id, t] of Object.entries(bucket.tracks)) {
-      const cur = (out[id] ??= { plays: 0, lastAt: 0 });
+      const cur = rowOf(out, id, () => ({ plays: 0, lastAt: 0 }));
       cur.plays += t.plays;
       cur.lastAt = Math.max(cur.lastAt, t.lastAt);
     }
@@ -496,95 +586,7 @@ export function playCounts(): Record<string, { plays: number; lastAt: number }> 
 
 export function summary(period: ReplayPeriod): ReplaySummary {
   if (!ready) initStats();
-  const months = monthsForPeriod(period);
-  const buckets = months.map((m) => open.get(m)).filter((b): b is MonthBucket => !!b);
-
-  const tracks = new Map<string, TrackEntry & { id: string }>();
-  const artists = new Map<string, NameEntry>();
-  const albums = new Map<string, NameEntry>();
-  const hours = new Array(24).fill(0);
-  const days = new Map<string, number>();
-  let totalMs = 0;
-  let plays = 0;
-
-  for (const b of buckets) {
-    for (const [id, t] of Object.entries(b.tracks)) {
-      const cur = tracks.get(id) ?? { ...t, id, ms: 0, plays: 0 };
-      cur.ms += t.ms;
-      cur.plays += t.plays;
-      if (t.lastAt > cur.lastAt) {
-        cur.title = t.title;
-        cur.artist = t.artist;
-        cur.thumb = t.thumb || cur.thumb;
-        cur.lastAt = t.lastAt;
-      }
-      tracks.set(id, cur);
-      plays += t.plays;
-      totalMs += t.ms;
-    }
-    for (const [k, a] of Object.entries(b.artists)) {
-      // Untagged local files land here as a real artist — real listening, but
-      // never an artist worth naming in a Top artists list.
-      if (k === "unknown artist") continue;
-      const cur = artists.get(k) ?? { ...a, ms: 0, plays: 0 };
-      cur.ms += a.ms;
-      cur.plays += a.plays;
-      artists.set(k, cur);
-    }
-    for (const [k, al] of Object.entries(b.albums)) {
-      const cur = albums.get(k) ?? { ...al, ms: 0, plays: 0 };
-      cur.ms += al.ms;
-      cur.plays += al.plays;
-      albums.set(k, cur);
-    }
-    for (let h = 0; h < 24; h++) hours[h] += b.hours[h] ?? 0;
-    for (const [d, ms] of Object.entries(b.days)) days.set(d, (days.get(d) ?? 0) + ms);
-  }
-
-  // Heard before the period? Any kept month before its first one that has the song.
-  const earlier = [...open.keys()].filter((m) => months.length > 0 && m < months[0]).map((m) => open.get(m)!);
-  const heardBefore = (id: string): boolean => earlier.some((b) => !!b.tracks[id]);
-  const fresh = period === "all" ? [] : [...tracks.values()].filter((t) => !heardBefore(t.id));
-  const all = [...tracks.values()];
-  // Stories that need what came before the period: kept history must reach back past the pause.
-  const kept = [...open.keys()].sort();
-  const keptSince = kept.length ? monthStart(kept[0]) : undefined;
-  const periodStart = months.length ? monthStart(months[0]) : Date.now();
-  const lastBefore = (id: string): number | undefined => {
-    let last: number | undefined;
-    for (const b of earlier) {
-      const t = b.tracks[id];
-      if (t && (last === undefined || t.lastAt > last)) last = t.lastAt;
-    }
-    return last;
-  };
-  const artistsBefore = new Set(earlier.flatMap((b) => Object.keys(b.artists)));
-  const comebacks = period === "all" ? [] : comebacksOf(all, lastBefore, periodStart, keptSince, undefined, Infinity);
-  const newFaces =
-    period === "all"
-      ? []
-      : newFacesOf([...artists.entries()].map(([key, a]) => ({ key, name: a.name, thumb: a.thumb, ms: a.ms })), (key) => artistsBefore.has(key), periodStart, keptSince, undefined, Infinity);
-  return {
-    totalMs,
-    plays,
-    tracks: [...all].sort((x, y) => y.ms - x.ms).slice(0, 50),
-    topPlayed: [...all].sort((x, y) => y.plays - x.plays || y.ms - x.ms).slice(0, 20),
-    every: all.map((t) => ({ id: t.id, ms: t.ms, plays: t.plays })),
-    counts: { tracks: tracks.size, artists: artists.size, albums: albums.size },
-    fresh: fresh.sort((x, y) => y.ms - x.ms).slice(0, 8),
-    freshCount: fresh.length,
-    artists: [...artists.values()].sort((x, y) => y.ms - x.ms).slice(0, 50),
-    albums: [...albums.values()].sort((x, y) => y.ms - x.ms).slice(0, 50),
-    hours,
-    days: [...days.entries()].sort((x, y) => x[0].localeCompare(y[0])).map(([date, ms]) => ({ date, ms })),
-    period,
-    months,
-    comebacks: comebacks.slice(0, 6),
-    newFaces: newFaces.slice(0, 5),
-    comebackCount: comebacks.length,
-    newFaceCount: newFaces.length,
-    before: periodBefore(period, kept),
-  };
+  return summarizeBuckets(replayBuckets(), period);
 }
 
 /** Synchronous persist for shutdown paths: `before-quit` cannot await. */
@@ -595,6 +597,7 @@ export function flushSync(): void {
   try {
     persist.writeDataSync(HISTORY_STORE, envelopePayload());
   } catch (err) {
+    dirty = true;
     console.warn("[bytune] stats flush failed:", err instanceof Error ? err.message : err);
   }
 }
@@ -619,6 +622,35 @@ export function exportAll(): MonthBucket[] {
   if (!ready) initStats();
   return [...open.values()].sort((a, b) => (a.month < b.month ? -1 : 1));
 }
+
+/** Portable provenance, with no login or pairing credentials. Restored time remains local. */
+export function replayForBackup(): { owner?: string; [key: string]: unknown } {
+  if (!ready) initStats();
+  const state = replayStateOf(), origins = { ...state.origins };
+  if (state.server && state.owner && state.own) origins[state.server] = mergeReplayDocs(readReplayDoc(origins[state.server]), readReplayDoc({ devices: { [state.owner]: { ...state.own, epoch: state.epochs?.[state.server] ?? 0 } } }));
+  return JSON.parse(JSON.stringify({ owner: state.owner, server: state.server, remote: state.remote, archives: state.archives, clock: state.clock, own: ownReplayBuckets(), origins, seen: state.seen }));
+}
+
+/** Prepare both files without changing memory or disk. Old exports did not carry provenance. */
+export function replayFilesFromBackup(buckets: MonthBucket[], raw: unknown): { history: unknown; replay: ReplayState; months: number } {
+  const clean = new Map<string, MonthBucket>();
+  for (const candidate of buckets.slice(-KEEP_MONTHS)) { const b = coerceBucket(candidate); if (b) { pruneBucket(b); clean.set(b.month, b); } }
+  const saved = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  const server = typeof saved.server === "string" ? saved.server : "";
+  const own = readReplayBuckets(Array.isArray(saved.own) ? saved.own : [...clean.values()], true);
+  const origins: Record<string, ReplayDoc> = {};
+  if (saved.origins && typeof saved.origins === "object" && !Array.isArray(saved.origins)) for (const [key, value] of Object.entries(saved.origins)) if (!["__proto__", "constructor", "prototype"].includes(key)) origins[key] = readReplayDoc(value);
+  const seen: Record<string, ReplayDoc> = {};
+  if (saved.seen && typeof saved.seen === "object" && !Array.isArray(saved.seen)) for (const [key, value] of Object.entries(saved.seen)) if (!["__proto__", "constructor", "prototype"].includes(key)) seen[key] = readReplayDoc(value);
+  const archives: Record<string, MonthBucket[]> = {};
+  if (saved.archives && typeof saved.archives === "object" && !Array.isArray(saved.archives)) for (const [key, value] of Object.entries(saved.archives)) if (!["__proto__", "constructor", "prototype"].includes(key)) archives[key] = readReplayBuckets(value, true);
+  const remote = readReplayDoc(saved.remote), clock = Math.max(Number.isFinite(saved.clock) ? Number(saved.clock) : 0, ...Object.values(remote.devices).map(s => s.at));
+  const epoch = Math.max(Date.now(), clock + 1);
+  const replay: ReplayState = { server, remote, archives, origins, seen, imported: own, clock, private: {}, epochs: server ? { [server]: epoch } : {} };
+  return { history: { state: { buckets: [...clean.values()] }, version: 1 }, replay, months: clean.size };
+}
+
+export function reloadStatsAfterRestore(): void { resetStats(); loadAll(); }
 
 /** Replace all monthly buckets (backup import — caller validates). */
 export function importAll(buckets: MonthBucket[]): void {

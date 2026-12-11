@@ -56,7 +56,7 @@ export function storyFacts(listens: readonly PhoneListen[], from: number, to: nu
     if (first >= from && first < to) {
       const row = fresh.get(l.id) ?? { name: l.title, sub: l.artist, thumb: l.thumb ?? "", ms: 0, plays: 0, id: l.id };
       row.ms += l.ms;
-      row.plays += 1;
+      row.plays += l.plays ?? 1;
       if (!row.thumb && l.thumb) row.thumb = l.thumb;
       fresh.set(l.id, row);
     }
@@ -89,7 +89,7 @@ export function storyFacts(listens: readonly PhoneListen[], from: number, to: nu
     if (l.at >= to) continue;
     const song = songs.get(l.id) ?? { id: l.id, title: l.title, artist: l.artist, thumb: l.thumb ?? "", ms: 0, plays: 0 };
     song.ms += l.ms;
-    song.plays += 1;
+    song.plays += l.plays ?? 1;
     if (!song.thumb && l.thumb) song.thumb = l.thumb;
     songs.set(l.id, song);
     if (key) {
@@ -178,10 +178,10 @@ export function phoneReplayInput(listens: readonly PhoneListen[], from: number, 
   for (const l of listens) {
     if (l.at < from || l.at >= to) continue;
     totalMs += l.ms;
-    plays += 1;
+    plays += l.plays ?? 1;
     const t = tracks.get(l.id) ?? { id: l.id, ms: 0, plays: 0, year: lookup(l.id)?.year };
     t.ms += l.ms;
-    t.plays += 1;
+    t.plays += l.plays ?? 1;
     tracks.set(l.id, t);
     const key = (l.artist ?? "").trim().toLowerCase();
     if (key) {

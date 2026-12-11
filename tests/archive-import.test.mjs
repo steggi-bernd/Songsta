@@ -119,3 +119,41 @@ test("names Windows can't hold are made safe; archives without music or not ZIPs
   fs.writeFileSync(path.join(dir, "album.rar"), "rar");
   await assert.rejects(importArchive(path.join(dir, "album.rar"), dir), /\.zip/);
 });
+
+/* ------------------------------------------------------------ Spotify exports in a ZIP */
+
+const { readExportArchive } = createRequire(import.meta.url)("../.test-build/archive-import.cjs");
+
+test("Exportify's Export All: every CSV comes out as text, the Mac's leftovers stay behind", async () => {
+  const dir = sandbox();
+  const file = zip(path.join(dir, "spotify_playlists.zip"), [
+    ["road_trip.csv", "Track Name,Artist Name(s)\nSong A,Artist One"],
+    ["liked_songs.csv", "Track Name,Artist Name(s)\nSong B,The Band"],
+    ["__MACOSX/._road_trip.csv", "junk"],
+    ["readme.txt", "hello"],
+  ]);
+  const { files, music } = await readExportArchive(file);
+  assert.equal(music, false);
+  assert.deepEqual(files.map((f) => f.name).sort(), ["liked_songs.csv", "road_trip.csv"]);
+  assert.match(files.find((f) => f.name === "road_trip.csv").text, /Song A/);
+  assert.deepEqual(tree(dir), ["spotify_playlists.zip"], "nothing is unpacked to disk");
+});
+
+test("Spotify's data download gives its playlists and Liked Songs, not the listening history", async () => {
+  const dir = sandbox();
+  const file = zip(path.join(dir, "my_spotify_data.zip"), [
+    ["Spotify Account Data/Playlist1.json", '{"playlists":[]}'],
+    ["Spotify Account Data/YourLibrary.json", '{"tracks":[]}'],
+    ["Spotify Account Data/StreamingHistory_music_0.json", "[]"],
+    ["Spotify Account Data/Userdata.json", "{}"],
+  ]);
+  const { files } = await readExportArchive(file);
+  assert.deepEqual(files.map((f) => f.name).sort(), ["Playlist1.json", "YourLibrary.json"]);
+});
+
+test("a store's album is no Spotify export, and only ZIPs are read", async () => {
+  const dir = sandbox();
+  const album = zip(path.join(dir, "album.zip"), [["01 Song.flac", "flac"], ["tracklist.csv", "Track Name,Artist Name(s)\nX,Y"]]);
+  assert.deepEqual(await readExportArchive(album), { files: [], music: true });
+  await assert.rejects(readExportArchive(path.join(dir, "Playlist1.json")), /\.zip/);
+});

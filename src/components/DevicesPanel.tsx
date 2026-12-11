@@ -229,7 +229,9 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
     return T("On {name} · {input}", { name: receiver ? nameOf(receiver) : T("the receiver"), input: inputName(link.input) });
   };
   const pairOnly = devices.filter((d) => d.kind === "echo" || d.kind === "firetv");
-  const around = others.filter(isAround);
+  // Home Assistant's speakers have a section of their own; the other devices are the ones running Songsta.
+  const rooms = others.filter((d) => isAround(d) && d.presence.kind === "room");
+  const around = others.filter((d) => isAround(d) && d.presence.kind !== "room");
   const here = !active && !followed;
   const inGroup = (id: string): boolean => members.some((m) => m.id === id);
   const zoneOn = (id: string): ZoneView | undefined => zones.find((z) => z.members.some((m) => m.id === id) || z.device.id === id);
@@ -395,6 +397,41 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
                   icon={Icon}
                   name={d.presence.name}
                   line={song ? `${d.presence.separate ? T("Second stream · ") : ""}${d.presence.playing ? "" : T("Paused · ")}${song.title}` : T("Ready")}
+                  active={isFollowed}
+                  wide={isFollowed}
+                  onClick={() => (isFollowed ? undefined : sendToDevice(d.id, d.presence.name))}
+                  actions={
+                    song ? (
+                      <SmallButton
+                        title={d.presence.playing ? T("Pause there") : T("Play there")}
+                        onClick={() => void otherDevices.send(d.id, { action: d.presence.playing ? "pause" : "play" })}
+                      >
+                        {d.presence.playing ? <Pause className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 fill-current" />}
+                      </SmallButton>
+                    ) : undefined
+                  }
+                >
+                  {isFollowed && remoteVolume !== null && <VolumeRow value={remoteVolume} onChange={(v) => usePlayer.getState().setVolume(v)} />}
+                </Tile>
+              );
+            })}
+          </Section>
+        )}
+
+        {rooms.length > 0 && (
+          <Section title={T("From Home Assistant")}>
+            {rooms.map((d) => {
+              const room = d.presence.room;
+              const song = d.presence.track;
+              const isFollowed = followed?.id === d.id;
+              const player = room?.player || d.presence.name;
+              const off = room?.state === "off" || room?.state === "unavailable";
+              return (
+                <Tile
+                  key={d.id}
+                  icon={/\b(?:tv|cast|chromecast|fernseher)\b/i.test(player) ? Tv : Speaker}
+                  name={room?.area || player}
+                  line={`${room?.area ? `${player} · ` : ""}${song ? `${d.presence.playing ? "" : T("Paused · ")}${song.title}` : off ? T("Off") : T("Ready")}`}
                   active={isFollowed}
                   wide={isFollowed}
                   onClick={() => (isFollowed ? undefined : sendToDevice(d.id, d.presence.name))}

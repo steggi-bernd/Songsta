@@ -66,16 +66,10 @@ test("the AppArmor profile is made for the installed binary and removed only on 
 
 const bash = spawnSync("bash", ["--version"], { encoding: "utf8" });
 test("the filled-in .deb scripts parse in bash", { skip: bash.status !== 0 && "no bash here" }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bytune-deb-"));
-  try {
-    for (const [file, text] of scripts) {
-      const out = path.join(dir, path.basename(file, ".tpl") + ".sh");
-      fs.writeFileSync(out, fill(text));
-      const r = spawnSync("bash", ["-n", out], { encoding: "utf8" });
-      assert.equal(r.status, 0, `${file}: ${r.stderr}`);
-    }
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+  for (const [file, text] of scripts) {
+    // stdin also works with WSL bash, which cannot open a native Windows temp path.
+    const r = spawnSync("bash", ["-n"], { encoding: "utf8", input: fill(text) });
+    assert.equal(r.status, 0, `${file}: ${r.stderr}`);
   }
 });
 

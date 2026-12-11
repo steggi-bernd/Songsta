@@ -29,6 +29,8 @@ export interface AlbumEdits {
   aliases: Record<string, string>;
   /** a song put on an album by hand → what it carries, under every id of the song */
   songs: Record<string, SongEdit>;
+  /** a song's genres chosen by hand, under every id of the song: the genre graph's ids, or a name of the user's own (2026-12-05) */
+  genres?: Record<string, string[]>;
   /** album key → the name it's shown under */
   titles: Record<string, string>;
   /** album key → its picture, a file kept on this computer (localart://) */

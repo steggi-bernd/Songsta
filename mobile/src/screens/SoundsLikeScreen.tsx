@@ -1,20 +1,48 @@
 /**
- * Klingt wie on the phone (the user's pick from the mockups, 2026-11-16, "wheel and list"): the song on
- * top with its tempo, key and energy; under it half of the Camelot wheel DJs use, the key aimed at in
- * the middle — a swipe turns it to another key, a tap picks one; chips for the key or a mood (late at
- * night, focus, running, sunny); then the songs that fit, each with why, and "Mix from these" or "As a
- * playlist". The phone measures nothing itself: tempo and key come from the computer's media analysis
- * through the sync service (stores/soundShare.ts), and matching is the desktop's (src/lib/soundMatch.ts).
+ * Klingt wie on the phone. The head as the user picked it from the mockups (2026-11-16, "wheel and list"):
+ * the song on top with its tempo, key and energy; under it half of the Camelot wheel DJs use, the key aimed
+ * at in the middle — a swipe turns it to another key, a tap picks one. Then Song DNA E, the user's pick of
+ * 2026-12-04, in the phone's own look: where the song is like others (a cover over each passage it shares);
+ * four ways to match (same tempo, same key, both, same energy), each saying how many it finds; "Mix from
+ * these" or "As a playlist"; "<song> sounds like", the songs it shares passages with; and "Song DNA", the
+ * songs that fit by tempo and key, each with why. The phone measures and compares nothing itself: tempo and
+ * key come from the computer's media analysis (stores/soundShare.ts), the shared passages from its Song DNA
+ * (stores/dnaShare.ts), both through the sync service; matching is the desktop's (src/lib/soundMatch.ts).
  */
 import { useNavigation, useRoute } from "@react-navigation/native";
-import { AudioWaveform, ChevronLeft, ListPlus, Play } from "lucide-react-native";
-import { useMemo, useRef, useState } from "react";
+import { AudioWaveform, ChevronDown, ChevronLeft, ChevronRight, ListPlus, Play } from "lucide-react-native";
+import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { PanResponder, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import Svg, { Path, Text as SvgText } from "react-native-svg";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { PullDownToClose } from "../components/PullDownToClose";
 import { Cover } from "../components/ui";
-import { camelotLabel, camelotOf, DEFAULT_MATCH, keyLabel, keyOfCamelot, matchSong, mixRules, ringSlice, songsInKey, type Camelot, type MatchResult, type SoundFacts, type Track } from "../shared";
+import {
+  albumOfTrack,
+  camelotLabel,
+  camelotOf,
+  DEFAULT_MATCH,
+  DNA_COLORS,
+  fmtTime,
+  keyLabel,
+  keyOfCamelot,
+  matchSong,
+  namedVersions,
+  namesOf,
+  otherVersionKind,
+  otherVersionLabel,
+  ringSlice,
+  sameSong,
+  songsInKey,
+  type Camelot,
+  type MatchMode,
+  type MatchResult,
+  type OtherVersionKind,
+  type SharedRelative,
+  type SoundFacts,
+  type Track,
+} from "../shared";
+import { sharedRelativesFor, useDnaShare } from "../stores/dnaShare";
 import { useLibrary } from "../stores/library";
 import { usePlayer } from "../stores/player";
 import { usePlaylists } from "../stores/playlists";
@@ -24,13 +52,17 @@ import { sharedSoundOf, useSoundShare } from "../stores/soundShare";
 import { colors, PAGE_END } from "../theme";
 import { T } from "../shared";
 
-type Mode = "key" | "late" | "focus" | "run" | "sunlit";
 interface Found {
   track: Track;
   facts: SoundFacts;
-  result: MatchResult | null;
-  score: number;
+  result: MatchResult;
 }
+type Relative = SharedRelative<Track>;
+
+const MODES: MatchMode[] = ["tempo", "key", "both", "energy"];
+/** How many of the songs that fit the list shows, and a mix or a playlist takes. */
+const SHOWN = 40;
+const FAINT = "rgba(255,255,255,0.45)";
 
 const ringColor = (n: number, ring: "A" | "B"): string => `hsl(${(n * 30 + 150) % 360}, 70%, ${ring === "B" ? 62 : 52}%)`;
 const energyWord = (e: number): string => (e < 0.35 ? T("calm") : e < 0.65 ? T("lively") : T("driving"));
@@ -80,6 +112,116 @@ function reasons(seed: Camelot | null, other: SoundFacts, result: MatchResult | 
   return out;
 }
 
+/** What two songs that share passages are to each other, in the desktop's words (src/views/SongDnaView.tsx). */
+function kinshipText(r: Relative): string {
+  switch (r.kinship) {
+    case "version":
+      return T("Probably another take");
+    case "transposed": {
+      const n = Math.abs(r.shift);
+      if (r.shift > 0) return n === 1 ? T("Same melody, 1 semitone higher") : T("Same melody, {count} semitones higher", { count: n });
+      return n === 1 ? T("Same melody, 1 semitone lower") : T("Same melody, {count} semitones lower", { count: n });
+    }
+    case "album":
+      return T("A motif that returns on the same album");
+    case "long":
+      return T("One long shared passage");
+    default:
+      return T("A similar run of notes");
+  }
+}
+
+const passagesText = (r: Relative): string => `${r.passages.length === 1 ? T("1 passage") : T("{count} passages", { count: r.passages.length })} · ${Math.round(r.shared)} s`;
+
+/** How much two songs share, five bars in the song's colour. */
+function Meter({ level, color }: { level: number; color: string }) {
+  return (
+    <View style={styles.meter}>
+      {[0, 1, 2, 3, 4].map((i) => (
+        <View key={i} style={[styles.meterBar, { height: 6 + i * 3, backgroundColor: i < level ? color : "rgba(255,255,255,0.14)" }]} />
+      ))}
+    </View>
+  );
+}
+
+/** A song this one shares passages with, as a panel like the song card: its cover ringed in its colour. */
+function RelativePanel({ r, color, onPress }: { r: Relative; color: string; onPress: () => void }) {
+  return (
+    <Pressable onPress={onPress} accessibilityLabel={T("Play {title}", { title: r.track.title })} style={styles.card}>
+      <View style={[styles.cardRing, { borderColor: color }]}>
+        <Cover uri={r.track.thumb} size={46} radius={6} />
+      </View>
+      <View style={styles.cardText}>
+        <Text numberOfLines={1} style={styles.matchTitle}>
+          {r.track.title}
+        </Text>
+        <Text numberOfLines={1} style={styles.cardSub}>
+          {[r.track.artist, r.track.album].filter(Boolean).join(" · ")}
+        </Text>
+        <View style={styles.why}>
+          <Text numberOfLines={2} style={[styles.whyChip, styles.whyKin, { color, backgroundColor: `${color}24` }]}>
+            {kinshipText(r)}
+          </Text>
+        </View>
+      </View>
+      <View style={styles.cardSide}>
+        <Text style={styles.cardPlaces}>{passagesText(r)}</Text>
+        <Meter level={r.level} color={color} />
+      </View>
+    </Pressable>
+  );
+}
+
+/**
+ * Where the song is like others, plain like the rest of the app (the user, 2026-12-04: no wash behind it): the song as a line, each passage it shares in its
+ * song's colour, that song's cover over it (a tap plays it), the minutes under it.
+ */
+function PassageBand({ seed, relatives, colorOf, width, onPlay }: { seed: Track; relatives: Relative[]; colorOf: (r: Relative) => string; width: number; onPlay: (r: Relative) => void }) {
+  const ends = relatives.flatMap((r) => r.passages.map((p) => p.a + p.length));
+  const seconds = seed.duration > 0 ? seed.duration : Math.max(1, ...ends);
+  const strip = width - 32;
+  const x = (s: number): number => Math.max(0, Math.min(strip, (s / seconds) * strip));
+  const every = seconds > 960 ? 300 : seconds > 480 ? 120 : 60;
+  const ticks: number[] = [];
+  for (let t = 0; t < seconds - every * 0.4; t += every) ticks.push(t);
+  return (
+    <View style={styles.band}>
+      <Text numberOfLines={1} style={styles.bandTitle}>
+        {T("Where “{title}” is like other songs", { title: seed.title })}
+      </Text>
+      <View style={styles.strand}>
+        <View style={styles.strandLine} />
+        {relatives.flatMap((r) =>
+          r.passages.map((p, i) => (
+            <View key={`s${r.track.id}:${i}`} style={[styles.strandSpan, { left: x(p.a), width: Math.max(3, x(p.a + p.length) - x(p.a)), backgroundColor: colorOf(r) }]} />
+          ))
+        )}
+        {relatives.flatMap((r) =>
+          r.passages.map((p, i) => (
+            <Pressable
+              key={`c${r.track.id}:${i}`}
+              onPress={() => onPlay(r)}
+              accessibilityLabel={`${T("Play {title}", { title: r.track.title })} · ${fmtTime(p.a)}`}
+              hitSlop={6}
+              style={[styles.strandCover, { left: Math.max(0, Math.min(strip - 24, x(p.a + p.length / 2) - 12)), borderColor: colorOf(r) }]}
+            >
+              <Cover uri={r.track.thumb} size={20} radius={5} />
+            </Pressable>
+          ))
+        )}
+      </View>
+      <View style={styles.ticks}>
+        {ticks.map((t, i) => (
+          <Text key={t} style={[styles.tick, i === 0 ? styles.tickFirst : { left: x(t) - 20 }]}>
+            {fmtTime(t)}
+          </Text>
+        ))}
+        <Text style={[styles.tick, styles.tickEnd]}>{fmtTime(seconds)}</Text>
+      </View>
+    </View>
+  );
+}
+
 export function SoundsLikeScreen() {
   const nav = useNavigation<any>();
   const { params } = useRoute<any>();
@@ -87,10 +229,13 @@ export function SoundsLikeScreen() {
   const { width } = useWindowDimensions();
   const tracks = useLibrary((s) => s.tracks);
   const byId = useLibrary((s) => s.byId);
+  const albums = useLibrary((s) => s.albums);
   const current = usePlayer((s) => s.queue[s.index] ?? null);
   const counts = useLibrary((s) => s.data.counts);
-  // Re-read when the computer's measurements come in.
+  // Re-read when the computer's measurements, its keys or its Song DNA come in.
   const sounds = useSoundShare((s) => s.sounds);
+  const keys = useSoundShare((s) => s.keys);
+  const dna = useDnaShare((s) => s.dna);
   // Opened for the song playing, the page keeps it once a song is played to hear another key by.
   const [pinned, setPinned] = useState<string | null>(null);
   const fixed = params?.id ?? pinned;
@@ -99,7 +244,13 @@ export function SoundsLikeScreen() {
   const seedKey = seedFacts && seedFacts.key >= 0 ? camelotOf(seedFacts.key, seedFacts.minor) : null;
   const [aim, setAim] = useState<Camelot | null>(null);
   const target = aim ?? seedKey;
-  const [mode, setMode] = useState<Mode>("key");
+  // A way of matching picked by hand; till then, as on the desktop, one that finds some.
+  const [picked, setPicked] = useState<MatchMode | null>(null);
+  const [faint, setFaint] = useState(false);
+  useEffect(() => {
+    setPicked(null);
+    setFaint(false);
+  }, [seed?.id]);
 
   // Swiped sideways the wheel turns a key a step at a time; let go, the key stays aimed at.
   const [turn, setTurn] = useState(0);
@@ -135,27 +286,81 @@ export function SoundsLikeScreen() {
     []
   );
 
-  const aimed: SoundFacts | null = seedFacts && shown ? { ...seedFacts, ...keyOf(shown) } : (seedFacts ?? null);
-  const found = useMemo<Found[]>(() => {
-    if (!seed || !aimed) return [];
-    const rule = mode === "key" ? null : mixRules(aimed).find((r) => r.id === mode);
-    const out: Found[] = [];
+  // The songs the computer measured, once per library and measurements: turning the wheel only matches.
+  const measured = useMemo(() => {
+    const out: { track: Track; facts: SoundFacts }[] = [];
     for (const t of tracks) {
-      if (t.id === seed.id) continue;
       const f = sharedSoundOf(t);
-      if (!f) continue;
-      if (rule) {
-        if (!rule.fits(f)) continue;
-        const r = matchSong(aimed, f, { ...DEFAULT_MATCH, mode: "energy", energy: "any" });
-        out.push({ track: t, facts: f, result: r, score: r?.score ?? 1 - Math.abs(f.energy - aimed.energy) });
-      } else {
-        const r = matchSong(aimed, f, DEFAULT_MATCH);
-        if (r) out.push({ track: t, facts: f, result: r, score: r.score });
+      if (f) out.push({ track: t, facts: f });
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tracks, sounds, keys]);
+
+  // The songs it shares passages with, as the computer found them. The song found again (on another
+  // release, in another take, as a cover: src/lib/otherVersions.ts) is no "sounds like" (the user,
+  // 2026-12-04): it gets rows of its own under Other takes; the band, the panels and the matches leave it out.
+  const shared = useMemo<Relative[]>(
+    () => (seed ? (sharedRelativesFor(seed, tracks, dna) ?? []) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [seed?.id, tracks, dna]
+  );
+  const byName = useMemo(() => namesOf(tracks), [tracks]);
+  const versions = useMemo(() => {
+    const out: { track: Track; kind: OtherVersionKind }[] = [];
+    if (!seed) return out;
+    const seen = new Set<string>([seed.id]);
+    for (const r of shared) {
+      const kind = otherVersionKind(seed, r.track, r.kinship);
+      if (kind && !seen.has(r.track.id)) {
+        seen.add(r.track.id);
+        out.push({ track: r.track, kind });
       }
     }
-    return out.sort((a, b) => b.score - a.score).slice(0, 40);
+    // By name too, where the computer hasn't compared them (yet).
+    for (const v of namedVersions(seed, byName, (a, b) => a.id === b.id || sameSong(a, b))) {
+      if (!seen.has(v.track.id)) {
+        seen.add(v.track.id);
+        out.push(v);
+      }
+    }
+    return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seed?.id, tracks, mode, aimed?.key, aimed?.minor, aimed?.bpm, aimed?.energy]);
+  }, [seed?.id, shared, byName]);
+  const versionIds = useMemo(() => new Set(versions.map((v) => v.track.id)), [versions]);
+  const albumByKey = useMemo(() => new Map(albums.map((a) => [a.key, a])), [albums]);
+
+  const aimed: SoundFacts | null = seedFacts && shown ? { ...seedFacts, ...keyOf(shown) } : (seedFacts ?? null);
+  // Every way of matching at once: the chips say how many each finds.
+  const byMode = useMemo((): Record<MatchMode, Found[]> => {
+    const out: Record<MatchMode, Found[]> = { tempo: [], key: [], both: [], energy: [] };
+    if (!seed || !aimed) return out;
+    for (const m of measured) {
+      if (m.track.id === seed.id || versionIds.has(m.track.id)) continue;
+      for (const mode of MODES) {
+        const result = matchSong(aimed, m.facts, { ...DEFAULT_MATCH, mode });
+        if (result) out[mode].push({ ...m, result });
+      }
+    }
+    for (const mode of MODES) out[mode].sort((a, b) => b.result.score - a.result.score);
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seed?.id, measured, aimed?.key, aimed?.minor, aimed?.bpm, aimed?.energy, versionIds]);
+  // Both when they give enough, else the stricter of key and tempo that does, else energy (the desktop's rule).
+  const autoMode: MatchMode =
+    byMode.both.length >= 5 ? "both" : Math.max(byMode.key.length, byMode.tempo.length) >= 5 ? (byMode.key.length >= byMode.tempo.length ? "key" : "tempo") : byMode.energy.length ? "energy" : "both";
+  const mode = picked ?? autoMode;
+  const found = byMode[mode];
+  const fits = found.slice(0, SHOWN);
+
+  // The ones that sound like it; the strong ones in their colours.
+  const relatives = useMemo(() => shared.filter((r) => !versionIds.has(r.track.id)), [shared, versionIds]);
+  const strong = useMemo(() => relatives.filter((r) => !r.weak), [relatives]);
+  const weak = useMemo(() => relatives.filter((r) => r.weak), [relatives]);
+  const colorOf = (r: Relative): string => {
+    const i = strong.indexOf(r);
+    return i < 0 ? colors.dim : DNA_COLORS[i % DNA_COLORS.length];
+  };
 
   // What the key the wheel shows sounds like: the song of yours in it you play most, in the song's place.
   const keyRef = useMemo<Track | null>(
@@ -165,6 +370,9 @@ export function SoundsLikeScreen() {
   );
 
   const close = (): void => nav.goBack();
+  // Asked for another song while the page is open (from the player over it), it starts at its top again.
+  const page = useRef<ComponentRef<typeof ScrollView>>(null);
+  useEffect(() => page.current?.scrollTo({ y: 0, animated: false }), [params?.id]);
   const wheelH = 176;
   const scale = width / 390;
   const cx = width / 2;
@@ -197,16 +405,27 @@ export function SoundsLikeScreen() {
     : [];
 
   const playFound = (): void => {
-    if (!found.length || !seed) return;
+    if (!fits.length || !seed) return;
     feel("press");
-    usePlayer.getState().playAll([seed, ...found.map((f) => f.track)], T("Sounds like {title}", { title: seed.title }), false);
+    usePlayer.getState().playAll([seed, ...fits.map((f) => f.track)], T("Sounds like {title}", { title: seed.title }), false);
   };
   const keepFound = (): void => {
-    if (!found.length || !seed) return;
+    if (!fits.length || !seed) return;
     const lists = usePlaylists.getState();
     const id = lists.create(T("Sounds like {title}", { title: seed.title }));
-    for (const f of [seed, ...found.map((x) => x.track)]) lists.addTrack(id, f);
+    for (const f of [seed, ...fits.map((x) => x.track)]) lists.addTrack(id, f);
     toast(T("Saved as “{name}”", { name: T("Sounds like {title}", { title: seed.title }) }));
+  };
+  /** A song it shares passages with, played; the others it shares them with come after it. */
+  const playRelative = (r: Relative): void => {
+    if (!seed) return;
+    feel("press");
+    const list = faint ? [...strong, ...weak] : strong.includes(r) ? strong : [r];
+    usePlayer.getState().playTracks(
+      list.map((x) => x.track),
+      Math.max(0, list.indexOf(r)),
+      T("Sounds like {title}", { title: seed.title })
+    );
   };
 
   const head = (
@@ -238,17 +457,19 @@ export function SoundsLikeScreen() {
     );
   }
 
-  const chips: { key: Mode; label: string }[] = [
-    { key: "key", label: T("In {key}", { key: shown ? camelotLabel(shown) : "" }) },
-    { key: "late", label: T("Late night") },
-    { key: "focus", label: T("Focus") },
-    { key: "run", label: T("Run") },
-    { key: "sunlit", label: T("Sunlit") },
+  const modes: { key: MatchMode; label: string; count: number }[] = [
+    { key: "tempo", label: T("Same tempo"), count: byMode.tempo.length },
+    { key: "key", label: T("Same key"), count: byMode.key.length },
+    { key: "both", label: T("Both"), count: byMode.both.length },
+    { key: "energy", label: T("Same energy"), count: byMode.energy.length },
   ];
+  const bpmText = aimed && aimed.bpm > 0 ? T("{n} bpm", { n: Math.round(aimed.bpm) }) : "";
+  const keyText = shown ? T("{key} and its neighbours", { key: camelotLabel(shown) }) : "";
+  const countSub = mode === "tempo" ? bpmText : mode === "key" ? keyText : mode === "both" ? [bpmText, keyText].filter(Boolean).join(" · ") : aimed ? energyWord(aimed.energy) : "";
 
   return (
     <PullDownToClose onClose={close}>
-      <ScrollView style={styles.root} contentContainerStyle={{ paddingBottom: PAGE_END + insets.bottom }}>
+      <ScrollView ref={page} style={styles.root} contentContainerStyle={{ paddingBottom: PAGE_END + insets.bottom }}>
         {head}
         {/* The song, or (the wheel turned to another key) one song of yours in that key, shown the same
             way in its place, to hear the key by; the card keeps its height either way. */}
@@ -270,7 +491,7 @@ export function SoundsLikeScreen() {
                 playing={current?.id === keyRef.id}
               />
               <View style={styles.songPlay}>
-                <Play size={18} color={colors.onAccent} fill={colors.onAccent} style={{ marginLeft: 2 }} />
+                <Play size={18} color={colors.onAccent} fill={colors.onAccent} />
               </View>
             </Pressable>
           ) : (
@@ -321,21 +542,36 @@ export function SoundsLikeScreen() {
           </View>
         )}
 
+        {strong.length > 0 && <PassageBand seed={seed} relatives={strong} colorOf={colorOf} width={width} onPlay={playRelative} />}
+
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
-          {chips.map((c) => (
-            <Pressable key={c.key} onPress={() => setMode(c.key)} style={[styles.chip, mode === c.key && styles.chipOn]}>
-              <Text style={[styles.chipText, mode === c.key && styles.chipTextOn]}>{c.label}</Text>
-            </Pressable>
-          ))}
+          {modes.map((c) => {
+            const on = mode === c.key;
+            return (
+              <Pressable
+                key={c.key}
+                onPress={() => {
+                  feel("tick");
+                  setPicked(c.key);
+                }}
+                accessibilityRole="button"
+                accessibilityState={{ selected: on }}
+                style={[styles.chip, on && styles.chipOn]}
+              >
+                <Text style={[styles.chipText, on && styles.chipTextOn]}>{c.label}</Text>
+                <Text style={[styles.chipCount, on && styles.chipCountOn]}>{c.count.toLocaleString()}</Text>
+              </Pressable>
+            );
+          })}
         </ScrollView>
 
         <View style={styles.countRow}>
-          <Text style={styles.count}>{found.length === 1 ? T("1 fits") : T("{count} fit", { count: found.length })}</Text>
+          <Text style={styles.count}>{found.length === 1 ? T("1 fits") : T("{count} fit", { count: found.length.toLocaleString() })}</Text>
           <Text numberOfLines={1} style={styles.countSub}>
-            {mode === "key" ? T("{key} and its neighbours", { key: shown ? camelotLabel(shown) : "" }) : chips.find((c) => c.key === mode)?.label}
+            {countSub}
           </Text>
         </View>
-        {found.length > 0 && (
+        {fits.length > 0 && (
           <View style={styles.actions}>
             <Pressable onPress={playFound} style={[styles.action, styles.actionMain]}>
               <Play size={16} color={colors.onAccent} fill={colors.onAccent} />
@@ -348,11 +584,78 @@ export function SoundsLikeScreen() {
           </View>
         )}
 
-        {found.length === 0 && <Text style={styles.none}>{T("Nothing in your library fits this closely. Turn the wheel to a neighbour, or pick a mood.")}</Text>}
-        {found.map((f, i) => (
+        {/* The songs it shares passages with (Song DNA's cards), the faint ones on asking. */}
+        {strong.length > 0 && (
+          <>
+            <Text style={styles.section}>{T("{title} sounds like", { title: seed.title })}</Text>
+            <View style={styles.cards}>
+              {strong.map((r) => (
+                <RelativePanel key={r.track.id} r={r} color={colorOf(r)} onPress={() => playRelative(r)} />
+              ))}
+            </View>
+            {weak.length > 0 && (
+              <Pressable onPress={() => setFaint(!faint)} hitSlop={6} accessibilityRole="button" accessibilityState={{ expanded: faint }} style={styles.faint}>
+                {faint ? <ChevronDown size={14} color={FAINT} /> : <ChevronRight size={14} color={FAINT} />}
+                <Text style={styles.faintText}>
+                  {faint ? T("Hide the faint ones") : weak.length === 1 ? T("1 more with a faint likeness") : T("{count} more with a faint likeness", { count: weak.length })}
+                </Text>
+              </Pressable>
+            )}
+            {faint && weak.length > 0 && (
+              <View style={[styles.cards, styles.faintCards]}>
+                {weak.map((r) => (
+                  <RelativePanel key={r.track.id} r={r} color={colors.dim} onPress={() => playRelative(r)} />
+                ))}
+              </View>
+            )}
+          </>
+        )}
+
+        {/* The song found again: on another album, EP or single, in another take, or as a cover. */}
+        {versions.length > 0 && (
+          <>
+            <Text style={styles.section}>{T("Other takes")}</Text>
+            {versions.map((v, i) => {
+              const album = albumByKey.get(albumOfTrack(v.track) ?? "");
+              return (
+                <Pressable
+                  key={v.track.id}
+                  onPress={() => usePlayer.getState().playTracks(versions.map((x) => x.track), i, T("Other takes"))}
+                  accessibilityLabel={T("Play {title}", { title: v.track.title })}
+                  style={styles.match}
+                >
+                  <Cover uri={v.track.thumb} size={46} radius={6} />
+                  <View style={styles.matchText}>
+                    <Text numberOfLines={1} style={styles.matchTitle}>
+                      {v.track.title}
+                    </Text>
+                    <Text numberOfLines={1} style={styles.cardSub}>
+                      {[v.track.artist, v.track.album].filter(Boolean).join(" · ")}
+                    </Text>
+                    <View style={styles.why}>
+                      <Text numberOfLines={1} style={[styles.whyChip, styles.whyKin, styles.versionChip]}>
+                        {otherVersionLabel(v.kind, v.track, seed, album?.kind)}
+                      </Text>
+                    </View>
+                  </View>
+                  {album ? (
+                    <Pressable onPress={() => nav.navigate("Album", { albumKey: album.key })} hitSlop={8} accessibilityLabel={T("Go to album")} style={styles.versionAlbum}>
+                      {album.year ? <Text style={styles.versionYear}>{String(album.year)}</Text> : null}
+                      <ChevronRight size={16} color={colors.dim} />
+                    </Pressable>
+                  ) : null}
+                </Pressable>
+              );
+            })}
+          </>
+        )}
+
+        <Text style={styles.section}>{T("Song DNA")}</Text>
+        {fits.length === 0 && <Text style={styles.none}>{T("Nothing in your library fits this closely. Turn the wheel to a neighbour, or try another way to match.")}</Text>}
+        {fits.map((f, i) => (
           <Pressable
             key={f.track.id}
-            onPress={() => usePlayer.getState().playTracks(found.map((x) => x.track), i, T("Sounds like {title}", { title: seed.title }))}
+            onPress={() => usePlayer.getState().playTracks(fits.map((x) => x.track), i, T("Sounds like {title}", { title: seed.title }))}
             style={styles.match}
           >
             <Cover uri={f.track.thumb} size={46} radius={6} />
@@ -362,13 +665,13 @@ export function SoundsLikeScreen() {
               </Text>
               <View style={styles.why}>
                 {reasons(shown, f.facts, f.result).map((w) => (
-                  <Text key={w} style={styles.whyChip}>
+                  <Text key={w} style={[styles.whyChip, styles.whyAccent]}>
                     {w}
                   </Text>
                 ))}
               </View>
             </View>
-            <Text style={styles.percent}>{`${Math.round(f.score * 100)} %`}</Text>
+            <Text style={styles.percent}>{`${Math.round(f.result.score * 100)} %`}</Text>
           </Pressable>
         ))}
       </ScrollView>
@@ -401,11 +704,24 @@ const styles = StyleSheet.create({
   wheelKey: { fontSize: 40, fontWeight: "900", letterSpacing: -1, lineHeight: 42 },
   wheelHint: { color: colors.dim, fontSize: 11.5, fontWeight: "700", marginBottom: 2 },
   refsNone: { color: colors.dim, fontSize: 13, paddingTop: 4 },
-  chips: { gap: 6, paddingHorizontal: 16, paddingTop: 14, paddingBottom: 6 },
-  chip: { height: 32, paddingHorizontal: 13, borderRadius: 16, justifyContent: "center", backgroundColor: colors.chip },
-  chipOn: { backgroundColor: "rgba(167,139,250,0.2)" },
+  // The band: room above the line for the covers, all of it inside the strand so a tap on one lands.
+  band: { marginTop: 10, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 8 },
+  bandTitle: { color: colors.dim, fontSize: 12, fontWeight: "800", letterSpacing: 1.2, textTransform: "uppercase" },
+  strand: { height: 80 },
+  strandLine: { position: "absolute", left: 0, right: 0, top: 56, height: 2, borderRadius: 1, backgroundColor: "rgba(255,255,255,0.2)" },
+  strandSpan: { position: "absolute", top: 55, height: 4, borderRadius: 2 },
+  strandCover: { position: "absolute", top: 2, width: 24, height: 24, borderRadius: 7, borderWidth: 2, overflow: "hidden" },
+  ticks: { height: 20, marginTop: 6 },
+  tick: { position: "absolute", top: 0, width: 40, textAlign: "center", color: "rgba(255,255,255,0.4)", fontSize: 11, fontVariant: ["tabular-nums"] },
+  tickFirst: { left: 0, textAlign: "left" },
+  tickEnd: { right: 0, textAlign: "right" },
+  chips: { gap: 6, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 6 },
+  chip: { flexDirection: "row", alignItems: "center", gap: 6, height: 32, paddingHorizontal: 13, borderRadius: 16, backgroundColor: colors.chip },
+  chipOn: { backgroundColor: `${colors.accent}33` },
   chipText: { color: colors.ink, fontSize: 13, fontWeight: "600" },
   chipTextOn: { color: colors.accent },
+  chipCount: { color: colors.ink, opacity: 0.5, fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  chipCountOn: { color: colors.accent, opacity: 0.8 },
   countRow: { flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", gap: 10, paddingHorizontal: 16, paddingTop: 8, paddingBottom: 2 },
   count: { color: colors.ink, fontSize: 15, fontWeight: "800" },
   countSub: { flexShrink: 1, color: colors.dim, fontSize: 12 },
@@ -414,13 +730,33 @@ const styles = StyleSheet.create({
   actionMain: { flex: 1, backgroundColor: colors.accent },
   actionText: { color: colors.ink, fontSize: 14, fontWeight: "700" },
   actionMainText: { color: colors.onAccent, fontSize: 14, fontWeight: "800" },
-  none: { color: colors.dim, fontSize: 14, lineHeight: 20, marginHorizontal: 16, marginTop: 14 },
+  section: { color: colors.ink, fontSize: 20, fontWeight: "700", letterSpacing: -0.3, marginHorizontal: 16, marginTop: 18, marginBottom: 10 },
+  cards: { gap: 8, paddingHorizontal: 16 },
+  faintCards: { marginTop: 8 },
+  card: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 10, paddingLeft: 10, paddingRight: 12, borderRadius: 16, backgroundColor: colors.panel },
+  cardRing: { borderWidth: 2, borderRadius: 8 },
+  cardText: { flex: 1, minWidth: 0 },
+  cardSub: { color: colors.dim, fontSize: 12.5, marginTop: 1 },
+  cardSide: { alignItems: "flex-end", gap: 7 },
+  cardPlaces: { color: colors.dim, fontSize: 12, fontVariant: ["tabular-nums"] },
+  meter: { flexDirection: "row", alignItems: "flex-end", gap: 2 },
+  meterBar: { width: 4, borderRadius: 1 },
+  faint: { flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", paddingHorizontal: 20, paddingTop: 10 },
+  faintText: { color: FAINT, fontSize: 12.5 },
+  none: { color: colors.dim, fontSize: 14, lineHeight: 20, marginHorizontal: 16 },
   match: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16, paddingVertical: 7 },
   matchText: { flex: 1, minWidth: 0 },
   matchTitle: { color: colors.ink, fontSize: 14, fontWeight: "700" },
   why: { flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: 4 },
-  whyChip: { overflow: "hidden", paddingHorizontal: 6, paddingVertical: 2, borderRadius: 999, fontSize: 10, fontWeight: "800", color: "#C4B5FD", backgroundColor: "rgba(167,139,250,0.14)" },
+  whyChip: { overflow: "hidden", paddingHorizontal: 6, paddingVertical: 2, borderRadius: 999, fontSize: 10, fontWeight: "800" },
+  whyAccent: { color: colors.accent, backgroundColor: `${colors.accent}24` },
+  // What two songs are to each other is said in full: on a second line where it's long, with corners to match.
+  whyKin: { flexShrink: 1, borderRadius: 8 },
   percent: { width: 46, textAlign: "right", color: "#34D399", fontSize: 13, fontWeight: "800" },
+  // Another version: a plain chip, its year and the way to its album at the end.
+  versionChip: { color: "rgba(255,255,255,0.8)", backgroundColor: "rgba(255,255,255,0.08)" },
+  versionAlbum: { flexDirection: "row", alignItems: "center", gap: 2, paddingLeft: 6 },
+  versionYear: { color: colors.dim, fontSize: 12, fontVariant: ["tabular-nums"] },
   empty: { flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 32, paddingBottom: 120, gap: 10 },
   emptyTitle: { color: colors.ink, fontSize: 17, fontWeight: "800", textAlign: "center" },
   emptyBody: { color: colors.dim, fontSize: 14, lineHeight: 20, textAlign: "center" },

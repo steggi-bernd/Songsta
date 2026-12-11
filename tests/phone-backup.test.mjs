@@ -98,7 +98,7 @@ test("read back as written; other files and the computer's backup are told apart
   assert.equal(readBackup("[1,2]"), "not-a-backup");
   assert.equal(readBackup(JSON.stringify({ app: "other", version: 1 })), "not-a-backup");
   assert.equal(readBackup(JSON.stringify({ app: "bytune", version: 1, settings: {} })), "computer-backup");
-  assert.equal(readBackup(JSON.stringify({ ...backup, version: 2 })), "too-new");
+  assert.equal(readBackup(JSON.stringify({ ...backup, version: 3 })), "too-new");
   assert.equal(readBackup(" ".repeat(MAX_BACKUP_BYTES + 1)), "too-big");
   // What isn't one of the phone's files, or no picture, is left out.
   const odd = readBackup(JSON.stringify({ ...backup, files: { ...backup.files, "session.json": { token: "t" }, "quality.json": "loud" }, pictures: { a: "javascript:x", b: 5, c: PICTURE }, folders: [{ uri: 1 }, { uri: "u", name: "N", extra: 1 }] }));

@@ -17,6 +17,7 @@ import { useSettings } from "../stores/settings";
 import { soundCounts, useSound, type SkipReason } from "../stores/sound";
 import { useUI } from "../stores/ui";
 import type { Track } from "../types";
+import { Switch } from "./SettingsChrome";
 
 const REASON: Record<SkipReason, string> = {
   unreadable: "Can't be read",
@@ -28,7 +29,7 @@ const REASON: Record<SkipReason, string> = {
  * The songs that can't be measured, and why: shown on asking, each leading to its album; "Try again"
  * tries them all once more (electron/sound-library.ts retrySkipped, lib/serverSound.ts).
  */
-function Unmeasurable({ count }: { count: number }) {
+export function Unmeasurable({ count }: { count: number }) {
   const [open, setOpen] = useState(false);
   const skipped = useSound((s) => s.skipped);
   const reasons = useSound((s) => s.skipReasons);
@@ -209,10 +210,10 @@ export function MediaAnalysis({ quiet, bare }: { quiet?: boolean; bare?: boolean
               </button>
             )}
             {finished && (
-              <label className="inline-flex items-center gap-2 text-[13px] text-ink-hi cursor-pointer">
-                <input type="checkbox" className="accent-[rgb(var(--accent))] h-4 w-4" checked={a.on} onChange={(e) => settings.setSoundAnalysis(e.target.checked)} />
-                {T("Measure new songs by themselves")}
-              </label>
+              <div className="flex w-full items-center justify-between gap-3 text-[13px] text-ink-hi">
+                <span>{T("Measure new songs by themselves")}</span>
+                <Switch checked={a.on} onChange={settings.setSoundAnalysis} label={T("Measure new songs by themselves")} />
+              </div>
             )}
           </div>
         </div>

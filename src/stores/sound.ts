@@ -26,19 +26,30 @@ interface SoundState {
 
 export type SkipReason = "unreadable" | "refused" | "short";
 
+let loadRound = 0;
+const newerSound = (next: SoundFacts, before?: SoundFacts): boolean => !before || (!!before.excerpt !== !!next.excerpt ? !next.excerpt : (next.analysisVersion ?? 0) >= (before.analysisVersion ?? 0));
 export const useSound = create<SoundState>((set, get) => ({
   measured: {},
   facts: {},
   skipped: new Set(),
   skipReasons: {},
   async load() {
+    const round = ++loadRound;
+    const before = get().measured;
     const [facts, skipped] = await Promise.all([window.bytune?.soundFacts().catch(() => null), window.bytune?.soundSkipped().catch(() => null)]);
-    if (facts && typeof facts === "object") set({ measured: facts, facts: withKeyEdits(facts, useKeyEdits.getState().keys) });
-    if (Array.isArray(skipped)) set({ skipped: new Set(skipped.map((s) => s.id)), skipReasons: Object.fromEntries(skipped.map((s) => [s.id, s.reason])) });
+    if (round !== loadRound) return;
+    const measured = facts && typeof facts === "object" && !Array.isArray(facts) ? { ...facts } : { ...get().measured };
+    // A native excerpt can finish while this older snapshot is still travelling over IPC.
+    for (const [id, value] of Object.entries(get().measured)) if (value !== before[id] && newerSound(value, measured[id])) measured[id] = value;
+    const unreadable = Array.isArray(skipped) ? skipped.filter(s => !Object.hasOwn(measured, s.id)) : null;
+    set({ measured, facts: withKeyEdits(measured, useKeyEdits.getState().keys),
+      ...(unreadable ? { skipped: new Set(unreadable.map(s => s.id)), skipReasons: Object.fromEntries(unreadable.map(s => [s.id, s.reason])) } : {}) });
   },
   noteMeasured(id, facts) {
+    if (!newerSound(facts, get().measured[id])) return;
     const measured = { ...get().measured, [id]: facts };
-    set({ measured, facts: withKeyEdits(measured, useKeyEdits.getState().keys) });
+    const { [id]: _reason, ...skipReasons } = get().skipReasons;
+    set({ measured, facts: withKeyEdits(measured, useKeyEdits.getState().keys), skipped: new Set([...get().skipped].filter(key => key !== id)), skipReasons });
   },
 }));
 

@@ -47,8 +47,11 @@ test("a live album runs on even before it is measured", () => {
   assert.ok(!runsOn(song(3, live), song(7, live)));
 });
 
+// Ten artists, each with an album: a mix takes only a few songs of one album (lib/variety.ts, 2026-12-05).
+const varied = (i) => ({ artist: `Band ${i % 10}`, album: `Record ${i % 10}` });
+
 test("mood mixes take the calmest and the most energetic fifth of the measured songs", () => {
-  const tracks = Array.from({ length: 50 }, (_, i) => song(i + 1, { id: `t${i}` }));
+  const tracks = Array.from({ length: 50 }, (_, i) => song(i + 1, { id: `t${i}`, ...varied(i) }));
   const energy = new Map(tracks.map((t, i) => [t.id, (i + 1) / 50]));
   const [calm, upbeat] = moodMixes(tracks, (t) => energy.get(t.id));
   assert.equal(calm.id, "mood:calm");
@@ -59,7 +62,7 @@ test("mood mixes take the calmest and the most energetic fifth of the measured s
 });
 
 test("a calm song may measure 0 energy and still count", () => {
-  const tracks = Array.from({ length: 20 }, (_, i) => song(i + 1, { id: "z" + i }));
+  const tracks = Array.from({ length: 20 }, (_, i) => song(i + 1, { id: "z" + i, ...varied(i) }));
   const [calm] = moodMixes(tracks, (t) => (Number(t.id.slice(1)) < 8 ? 0 : 0.5));
   assert.ok(calm.tracks.length >= 8 && calm.tracks.every((t) => Number(t.id.slice(1)) < 8));
 });

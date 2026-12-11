@@ -14,7 +14,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { lazyJSONStorage } from "../lib/persist";
 import { T } from "../lib/i18n";
-import { colorFor, editPlaylistDoc, keepAtHome, MIN_PASSWORD, nameFromDevice, othersAtHome, readHome, readOtherLikes, readOtherPlayed, readOtherPlaylists, readProfileDoc, readProtectView, rgbTriplet, withoutShut, type HomeView, type OtherPlayed, type PlaylistEdit, type ProfileDoc, type ProtectView } from "../lib/profiles";
+import { colorFor, DEFAULT_PROFILE_COLOR, editPlaylistDoc, keepAtHome, MIN_PASSWORD, nameFromDevice, othersAtHome, readHome, readOtherLikes, readOtherPlayed, readOtherPlaylists, readProfileDoc, readProtectView, rgbTriplet, withoutShut, type HomeView, type OtherPlayed, type PlaylistEdit, type ProfileDoc, type ProtectView } from "../lib/profiles";
 import { otherFileId, songFinder, type PlaylistDoc, type WirePlaylist, type WireTrack } from "../lib/playlistSync";
 import { useHomeSync } from "../lib/homeSync";
 import { useCatalog } from "./catalog";
@@ -54,21 +54,32 @@ export const useProfiles = create<ProfilesState>()(
       name: "own-profile",
       storage: lazyJSONStorage<ProfilesState>(),
       partialize: (s) => ({ own: s.own }) as unknown as ProfilesState,
+      // Kept from before: read as any profile is, so a colour of 2.0.0 comes back calmer (2026-12-04).
+      merge: (kept, current) => ({ ...current, own: readProfileDoc((kept as Partial<ProfilesState> | undefined)?.own) ?? current.own }),
     }
   )
 );
 
 /** This computer's person as shown: the profile, or a first one out of the computer's name. */
 export function ownProfile(): ProfileDoc {
-  return useProfiles.getState().own ?? { name: T("You"), color: colorFor("you") };
+  return useProfiles.getState().own ?? { name: T("You"), color: DEFAULT_PROFILE_COLOR };
 }
 
 const bridge = typeof window !== "undefined" ? window.bytune : undefined;
+let profileSession = 0;
+let visitTurn = 0;
+let protectionTurn = 0;
+const otherReads = new Map<string, symbol>();
+
+/** Replies from a disconnected or disposed session cannot repopulate its private caches. */
+function invalidateProfileSession(): void { profileSession++; visitTurn++; refreshing = null; otherReads.clear(); }
 
 async function ask(method: "GET" | "PUT" | "POST" | "DELETE", path: string, body?: unknown): Promise<{ status: number; body: any } | null> {
   if (!bridge?.homeSyncRequest) return null;
+  const session = profileSession;
   try {
-    return await bridge.homeSyncRequest(method, path, body, 15_000);
+    const response = await bridge.homeSyncRequest(method, path, body, 15_000);
+    return session === profileSession ? response : null;
   } catch {
     return null;
   }
@@ -85,8 +96,10 @@ function adoptIfNewer(raw: unknown): void {
 }
 
 /** A name and colour for this person: kept here, and on the service for their other devices. */
-export async function saveOwnProfile(change: { name: string; color: string }): Promise<void> {
-  const next: ProfileDoc = { name: change.name.trim().slice(0, 40) || ownProfile().name, color: change.color, updatedAt: Date.now() };
+/** The own profile changed here; `picture`: a new one, null to take it away, left out to keep it. */
+export async function saveOwnProfile(change: { name: string; color: string; picture?: string | null }): Promise<void> {
+  const picture = change.picture === undefined ? ownProfile().picture : change.picture ?? undefined;
+  const next: ProfileDoc = { name: change.name.trim().slice(0, 40) || ownProfile().name, color: change.color, ...(picture ? { picture } : {}), updatedAt: Math.max(Date.now(), (ownProfile().updatedAt ?? 0) + 1) };
   useProfiles.setState({ own: next });
   if (useProfiles.getState().supported) {
     const res = await ask("PUT", "/v1/docs/profile", { doc: next });
@@ -115,7 +128,8 @@ let refreshing: Promise<void> | null = null;
 /** Who's at home, asked afresh (the profile menu asks when it opens). */
 export function refreshHome(): Promise<void> {
   if (!useProfiles.getState().supported) return Promise.resolve();
-  refreshing ??= (async () => {
+  if (refreshing) return refreshing;
+  const task = (async () => {
     const res = await ask("GET", "/v1/home");
     const home = res?.status === 200 ? readHome(res.body) : null;
     if (!home) return;
@@ -129,9 +143,10 @@ export function refreshHome(): Promise<void> {
     // (Codex's review, 2026-11-30: the home showed the new name while the own profile kept the old one).
     adoptIfNewer(home.profiles.find((p) => p.self)?.profile);
   })().finally(() => {
-    refreshing = null;
+    if (refreshing === task) refreshing = null;
   });
-  return refreshing;
+  refreshing = task;
+  return task;
 }
 
 /** A visit to somebody no longer at home ends: back to this person's own world, with a word why. */
@@ -158,20 +173,29 @@ function forgetOther(id: string): void {
 /** Another person's lists and what they played, to look at. */
 export async function loadOther(id: string): Promise<OtherProfile | null> {
   if (!/^[a-f0-9]{32}$/.test(id)) return null;
+  const session = profileSession, turn = Symbol();
+  otherReads.set(id, turn);
   const [profile, lists, likes, played] = await Promise.all([
     ask("GET", `/v1/home/profiles/${id}/docs/profile`),
     ask("GET", `/v1/home/profiles/${id}/docs/playlists`),
     ask("GET", `/v1/home/profiles/${id}/docs/likes`),
     ask("GET", `/v1/home/profiles/${id}/listens?recent=20&top=60`),
   ]);
+  if (session !== profileSession || otherReads.get(id) !== turn) return null;
+  otherReads.delete(id);
   if (!lists || lists.status !== 200) {
     // The service says they aren't at home (any more): nothing of theirs stays here.
     if (lists?.status === 404) forgetOther(id);
+    if (lists?.status === 403) useProfiles.setState(s => ({
+      others: Object.fromEntries(Object.entries(s.others).filter(([key]) => key !== id)),
+      home: s.home ? { ...s.home, profiles: s.home.profiles.map(p => p.id === id ? { ...p, locked: true } : p) } : null,
+    }));
     return null;
   }
   // Left the home while their lists were on the way: an answer from before that keeps nothing (Codex's
   // review, 2026-11-30: a late answer opened the visit and the cache again).
   if (!atHomeNow(id)) return null;
+  if (useProfiles.getState().home?.profiles.some(p => p.id === id && p.locked)) return null;
   const known = useProfiles.getState().home?.profiles.find((p) => p.id === id)?.profile;
   const other: OtherProfile = {
     id,
@@ -187,6 +211,7 @@ export async function loadOther(id: string): Promise<OtherProfile | null> {
 
 /** Into another person's world: their page, their colour, a strip that says so. */
 export async function visitProfile(id: string): Promise<boolean> {
+  const turn = ++visitTurn;
   // Their lists shut to this device (a read lock): their page shows who it is and asks for the password.
   const shutTo = useProfiles.getState().home?.profiles.find((p) => p.id === id && !p.self);
   if (shutTo?.locked) {
@@ -200,6 +225,7 @@ export async function visitProfile(id: string): Promise<boolean> {
   // Only somebody at home now, before and after their lists came: lists kept from before open no door that's shut.
   const kept = useProfiles.getState().others[id];
   const other = !atHomeNow(id) ? null : kept ?? (await loadOther(id));
+  if (turn !== visitTurn) return false;
   if (!other || !atHomeNow(id)) {
     useUI.getState().toast(T("Their profile can't be reached right now"), "error");
     return false;
@@ -215,7 +241,10 @@ export async function visitProfile(id: string): Promise<boolean> {
 
 /** This person's own protection, asked afresh (the profile dialog asks when it opens). */
 export async function loadProtection(): Promise<ProtectView | null> {
+  const session = profileSession;
+  const turn = ++protectionTurn;
   const res = await ask("GET", "/v1/protect");
+  if (session !== profileSession || turn !== protectionTurn) return null;
   const view = res?.status === 200 ? readProtectView(res.body) : null;
   useProfiles.setState({ protection: view });
   return view;
@@ -226,6 +255,7 @@ export async function setPassword(password: string | null): Promise<"ok" | "shor
   if (password !== null && password.length < MIN_PASSWORD) return "short";
   const res = await ask("PUT", "/v1/protect", { password });
   if (res?.status !== 200) return res?.status === 400 ? "short" : "failed";
+  protectionTurn++; // A preceding read cannot replace this confirmed change.
   useProfiles.setState({ protection: readProtectView(res.body) });
   return "ok";
 }
@@ -234,6 +264,7 @@ export async function setPassword(password: string | null): Promise<"ok" | "shor
 export async function setProtection(change: { readLock?: boolean; othersEdit?: boolean }): Promise<boolean> {
   const res = await ask("PUT", "/v1/protect", change);
   if (res?.status !== 200) return false;
+  protectionTurn++;
   useProfiles.setState({ protection: readProtectView(res.body) });
   return true;
 }
@@ -242,6 +273,7 @@ export async function setProtection(change: { readLock?: boolean; othersEdit?: b
 export async function takeBackAccess(grantId: string): Promise<boolean> {
   const res = await ask("DELETE", `/v1/protect/grants/${grantId}`);
   if (res?.status !== 200) return false;
+  protectionTurn++;
   useProfiles.setState({ protection: readProtectView(res.body) });
   return true;
 }
@@ -298,6 +330,7 @@ export async function changeTheirPlaylist(id: string, playlistId: string, edit: 
 
 /** Back to this person's own world. */
 export function leaveGuest(): void {
+  visitTurn++;
   if (!useProfiles.getState().guest) return;
   useProfiles.setState({ guest: null });
   useUI.getState().navigate({ name: "home" });
@@ -360,7 +393,7 @@ export function watchProfiles(): () => void {
     const info = await bridge?.homeSyncInfo?.().catch(() => null);
     if (closed || useProfiles.getState().own) return;
     const name = nameFromDevice(info?.deviceName ?? "");
-    useProfiles.setState({ own: { name, color: colorFor(name) } });
+    useProfiles.setState({ own: { name, color: DEFAULT_PROFILE_COLOR } });
   };
   if (useProfiles.persist.hasHydrated()) void firstName();
   else useProfiles.persist.onFinishHydration(() => void firstName());
@@ -372,10 +405,12 @@ export function watchProfiles(): () => void {
     const protects = supported && !!sync.service?.features?.includes("protect");
     if (protects !== useProfiles.getState().protects) useProfiles.setState({ protects, ...(protects ? {} : { protection: null }) });
     if (supported !== useProfiles.getState().supported) {
+      invalidateProfileSession();
       // Without the service nobody's lists are kept: the next look asks afresh, maybe of another home.
       useProfiles.setState({ supported, ...(supported ? {} : { home: null, others: {} }) });
       if (supported) {
-        void settleOwn().then(() => refreshHome());
+        const session = profileSession;
+        void settleOwn().then(() => { if (!closed && session === profileSession) return refreshHome(); });
       } else if (useProfiles.getState().guest) {
         // Their lists can't be reached any more: back home.
         leaveGuest();
@@ -401,6 +436,7 @@ export function watchProfiles(): () => void {
 
   return () => {
     closed = true;
+    invalidateProfileSession();
     offSync();
     offPaint();
     if (timer !== null) window.clearInterval(timer);

@@ -21,6 +21,7 @@ import { openSecret, sealSecret } from "./secrets";
 import { normalizeServer } from "./jellyfin";
 import { isoDate } from "./release-date";
 import { joinGenreFields } from "../src/lib/genres";
+import { noteListening } from "./server-line";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -412,6 +413,7 @@ export async function fetchStream(songId: string, range: string | undefined, sco
     : { id: songId, format: "raw" };
   const headers: Record<string, string> = {};
   if (range) headers.Range = range;
+  if (!scope) noteListening(); // the passage scan gives way for a moment (server-line.ts)
   return fetch(`${s.cfg.server}/rest/stream.view?${query(s.auth.user, s.auth.salt, s.auth.token, params)}`, { headers, signal });
 }
 

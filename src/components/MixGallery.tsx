@@ -4,11 +4,12 @@
  * mix as a wide card in its own colour, two of its covers tilted on it, chips
  * to show only one kind (made for you, moods, genres, decades).
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { familyOf, type GenreFamily } from "../lib/genres";
 import { useLibraryIndex } from "../lib/catalogIndex";
 import { genresOfTrack, useAlbumGenres } from "../lib/albumGenres";
 import { allMixes, inFlow, momentMix, type Mix } from "../lib/mixes";
+import { offerMixes } from "../lib/mixShare";
 import { useMomentScores } from "../lib/moments";
 import { fmtMinutes, plural } from "../lib/format";
 import { T } from "../lib/i18n";
@@ -16,6 +17,7 @@ import { energyOf, soundOf, useSound } from "../stores/sound";
 import { skipsOf } from "../stores/skips";
 import { songKey, useCatalog, useFreshPlayCounts } from "../stores/catalog";
 import { usePlayer } from "../stores/player";
+import { useLibrary } from "../stores/library";
 import { tintHoverHandlers, useUI } from "../stores/ui";
 import { playCollection, useCollectionPlayback } from "./LibraryCards";
 import { PlayOverlay } from "./primitives";
@@ -29,12 +31,18 @@ export function useLibraryMixes(): Mix[] {
   const sound = useSound((s) => s.facts);
   // The genre mixes hold their genre pages' songs: the albums' genres where they're known.
   const voted = useAlbumGenres((s) => s.voted);
-  return useMemo(() => {
+  // Liked songs come a little more often (lib/variety.ts).
+  const liked = useLibrary((s) => s.liked);
+  const mixes = useMemo(() => {
+    const likedKeys = new Set(liked.map((t) => songKey(t.id)));
     const now = inFlow(momentMix(tracks, moment.scores, songKey, moment.at || Date.now()), (t) => soundOf(t, sound), (t) => skipsOf(t.id));
-    const rest = allMixes(tracks, playCounts, { energyOf: (t) => energyOf(t, sound), sound: (t) => soundOf(t, sound), skips: (t) => skipsOf(t.id), genres: genresOfTrack });
+    const rest = allMixes(tracks, playCounts, { energyOf: (t) => energyOf(t, sound), sound: (t) => soundOf(t, sound), skips: (t) => skipsOf(t.id), genres: genresOfTrack, liked: (t) => likedKeys.has(songKey(t.id)) });
     return now ? [now, ...rest] : rest;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tracks, playCounts, moment.scores, moment.at, sound, voted]);
+  }, [tracks, playCounts, moment.scores, moment.at, sound, voted, liked]);
+  // Home Assistant asks for them by name (lib/mixShare.ts).
+  useEffect(() => offerMixes(mixes), [mixes]);
+  return mixes;
 }
 
 type MixKind = "you" | "mood" | "genre" | "decade";

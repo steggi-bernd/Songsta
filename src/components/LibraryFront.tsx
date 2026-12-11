@@ -27,7 +27,7 @@ import { useSettings } from "../stores/settings";
 import { useUI } from "../stores/ui";
 import { useRefreshReport, type ReportLine } from "../lib/refreshAll";
 import { CoverCollage, QuickTile, playCollection, useArtistPhoto } from "./LibraryCards";
-import { LikedCover } from "./LikedCover";
+import { LikedListCover } from "./LikedCover";
 import { useLibraryMixes } from "./MixGallery";
 import { Artwork } from "./primitives";
 
@@ -435,7 +435,7 @@ export function HomeHead() {
           recent.push({
             id: "liked",
             title: T("Liked Songs"),
-            art: <LikedCover className="w-16 h-16" heartClassName="w-6 h-6" />,
+            art: <LikedListCover className="w-16 h-16" heartClassName="w-6 h-6" />,
             open: () => navigate({ name: "library", param: "liked" }),
             play: () => usePlayer.getState().playAll(liked),
           });
@@ -553,7 +553,7 @@ export function HomeHead() {
                 aria-label={current && playing ? T("Pause") : T("Play {title}", { title: back.title })}
                 className="absolute right-3 top-3 w-12 h-12 rounded-full bg-accent text-[#0b0b0d] grid place-items-center shadow-[0_8px_20px_rgba(0,0,0,0.45)] hover:brightness-110 active:scale-95 transition-all"
               >
-                {current && playing ? <Pause className="w-[18px] h-[18px] fill-current" /> : <Play className="w-[18px] h-[18px] fill-current ml-0.5" />}
+                {current && playing ? <Pause className="w-[18px] h-[18px] fill-current" /> : <Play className="w-[18px] h-[18px] fill-current" />}
               </button>
             </div>
           )}

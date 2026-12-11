@@ -237,14 +237,14 @@ function device(id, { at = base, old = OLD_ON_PHONE, oldService = false, log = [
     deviceId: id,
     async request(method, url, body) {
       me.log.push(`${method} ${url.split("?")[0]}`);
-      if (oldService && /\/v1\/docs\/(order|groups|albumedits|albumpictures|sounds|keys)/.test(url)) return { status: 404, body: { error: "No such document" } };
+      if (oldService && /\/v1\/docs\/(order|groups|albumedits|albumpictures|sounds|keys|dna)/.test(url)) return { status: 404, body: { error: "No such document" } };
       const res = await fetch(`${at}${url}`, {
         method,
         headers: { Authorization: `MediaBrowser Token="t"`, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
       const reply = { status: res.status, body: await res.json() };
-      if (oldService && url.startsWith("/v1/changes")) for (const name of ["order", "groups", "albumedits", "albumpictures", "sounds", "keys"]) delete reply.body.revs[name];
+      if (oldService && url.startsWith("/v1/changes")) for (const name of ["order", "groups", "albumedits", "albumpictures", "sounds", "keys", "dna"]) delete reply.body.revs[name];
       return reply;
     },
     readPlaylists: () => toPlaylistDoc({ playlists: [], folders: [] }),
@@ -333,8 +333,8 @@ test("an older app's look at the changes isn't disturbed by the new documents", 
   const body = await res.json();
   for (const name of ["playlists", "queue", "position", "likes", "muted", "devices"]) assert.equal(typeof body.revs[name], "number", name);
   const health = await (await fetch(`${base}/health`)).json();
-  // The library's documents in their order, then a profile's (2026-11-28).
-  assert.deepEqual(health.docs.slice(-7), ["order", "groups", "albumedits", "albumpictures", "sounds", "keys", "profile"]);
+  // The library's documents in their order, then a profile's (2026-11-28), then the mixes a computer made, for Home Assistant (2026-12-06).
+  assert.deepEqual(health.docs.slice(-10), ["order", "groups", "albumedits", "albumpictures", "sounds", "keys", "dna", "replay", "profile", "mixes"]);
   assert.deepEqual(health.features.slice(0, 7), ["listens", "listens-remove", "listens-generation", "commands-kept", "commands-started", "command-results", "lists"], "the shared listening history (1.8) and its generation, and commands kept until done, marked started, with what came of them, and lists of their own");
   assert.ok(health.features.includes("profiles"), "profiles and homes (2026-11-28)");
   assert.equal(typeof body.revs.listens, "number");

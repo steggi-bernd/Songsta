@@ -23,6 +23,39 @@ const cache = new Map<string, TempoGrid>();
 let inFlight: Promise<void> | null = null;
 const queue: string[] = [];
 const MAX_CACHE = 400;
+const MAX_AUDIO_BYTES = 32 * 1024 * 1024;
+
+/** Best-effort renderer analysis must not download an unbounded file or hold the queue forever. */
+export async function fetchAnalysisAudio(url: string): Promise<ArrayBuffer | null> {
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), 20_000);
+  let response: Response | undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    response = await fetch(url, { signal: controller.signal });
+    if (!response.ok || !response.body || Number(response.headers.get("content-length")) > MAX_AUDIO_BYTES) return null;
+    reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_AUDIO_BYTES) return null;
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    return bytes.buffer;
+  } catch { return null; }
+  finally {
+    clearTimeout(deadline);
+    if (reader) { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
+    else await response?.body?.cancel().catch(() => undefined);
+    controller.abort();
+  }
+}
 
 function trimCache(): void {
   while (cache.size > MAX_CACHE) {
@@ -39,9 +72,7 @@ async function fetchAudio(trackId: string): Promise<ArrayBuffer | null> {
     // Analysed through the same proxy route (and copy) the element plays.
     const url = (await resolveLibrarySource({ id: trackId, title: "", artist: "", duration: 0, thumb: "" }))?.url ?? null;
     if (!url) return null;
-    const res = await fetch(url);
-    if (!res.ok || !res.body) return null;
-    return await res.arrayBuffer();
+    return await fetchAnalysisAudio(url);
   } catch {
     return null;
   }
@@ -134,7 +165,7 @@ function estimateTempo(audio: AudioBuffer, seconds = 24): TempoGrid | null {
  * bound-wait for fresh analysis instead of racing the background queue. */
 function ensure(trackId: string): Promise<void> {
   if (cache.has(trackId)) return Promise.resolve();
-  if (!queue.includes(trackId)) queue.push(trackId);
+  if (!waiters.has(trackId)) queue.push(trackId);
   return new Promise<void>((resolve) => {
     const list = waiters.get(trackId) ?? [];
     list.push(resolve);

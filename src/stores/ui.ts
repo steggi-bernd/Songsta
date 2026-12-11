@@ -26,6 +26,8 @@ export type ViewName =
   | "loose"
   | "spotify"
   | "settings"
+  /** Settings → Extensions → Home Assistant (param "connect": linking it with a code) */
+  | "homeassistant"
   /** another person at home: their page while visiting (param: their profile's id) */
   | "profile"
   /** listening together with another person (param: their profile's id) */
@@ -103,8 +105,8 @@ export interface UIState {
   view: View;
   navPast: NavEntry[];
   navFuture: NavEntry[];
-  /** Scroll offset to restore into #view-scroll on the next back/forward
-      render — set by goBack/goForward, consumed by App's layout effect. */
+  /** Scroll offset for #view-scroll at the next render of a page: the top for one opened (navigate), where it
+      was left for one gone back or forward to. Consumed by App's layout effect. */
   pendingScroll: number | null;
   searchQuery: string;
   /** Right panel mode: song details (default), the Queue sheet or the devices. */
@@ -219,8 +221,10 @@ export const useUI = create<UIState>((set, get) => ({
   navigate(view) {
     const { view: current, navPast, lyricsCenter } = get();
     if (sameView(current, view)) {
-      // Same destination — but a lyrics overlay may still be hiding it.
+      // Same destination — but a lyrics overlay may still be hiding it. Klingt wie, asked for again from
+      // further down its long page, shows its song and the line again.
       if (lyricsCenter) set({ lyricsCenter: false });
+      else if (view.name === "soundslike" || view.name === "songdna") set({ pendingScroll: 0 });
       return;
     }
     // Any navigation reveals the clicked content: the lyrics overlay must
@@ -232,6 +236,9 @@ export const useUI = create<UIState>((set, get) => ({
       view,
       navPast: [...navPast.slice(-40), { view: current, scroll: readViewScroll() }],
       navFuture: [],
+      // One scroller holds every page and kept its offset: a long page opened as far down as the one
+      // before it was left (the user, 2026-12-11, on Klingt wie). A new page starts at its top.
+      pendingScroll: 0,
       lyricsCenter: false,
       tintThumb: null,
     });

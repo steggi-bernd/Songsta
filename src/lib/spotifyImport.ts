@@ -326,7 +326,86 @@ export function parsePlaylistExport(text: string, fileName: string): SpotifyPlay
   }
   return [{ name: playlistNameOf(fileName), entries: parseSpotifyExport(text, fileName, { keepOrder: true }).entries }];
 }
+
+/**
+ * What an export holds, told from its content: Liked Songs (YourLibrary.json,
+ * or Exportify's liked_songs.csv — Exportify names each file after its
+ * playlist), playlists (Playlist1.json, any other Exportify CSV), or neither.
+ */
+export function exportKind(text: string, fileName: string): "liked" | "playlists" | null {
+  const clean = text.replace(/^﻿/, "");
+  const base = fileName.replace(/^.*[\\/]/, "");
+  if (/\.json$/i.test(base) || /^\s*[[{]/.test(clean)) {
+    let data: any;
+    try {
+      data = JSON.parse(clean);
+    } catch {
+      return null;
+    }
+    if (Array.isArray(data?.playlists)) return "playlists";
+    const items: any[] = Array.isArray(data) ? data : Array.isArray(data?.tracks) ? data.tracks : [];
+    return items.some((it) => it && typeof it === "object" && (typeof it.track === "string" || typeof it.trackName === "string")) ? "liked" : null;
+  }
+  const header = (parseCsv(clean.slice(0, 4000))[0] ?? []).map((h) => h.trim().toLowerCase());
+  if (!header.some((h) => COLUMN.title.test(h)) || !header.some((h) => COLUMN.artists.test(h))) return null;
+  return /^liked[\s_-]*songs$/i.test(base.replace(/\.[^.]+$/, "")) ? "liked" : "playlists";
+}
 /* eslint-enable @typescript-eslint/no-explicit-any */
+
+/** An export file's name and text — picked, dropped, or read out of a ZIP. */
+export interface ExportFile {
+  name: string;
+  text: string;
+}
+
+/** A playlist of an export, with the file it came from. */
+export interface FilePlaylist extends SpotifyPlaylist {
+  fileName: string;
+}
+
+/**
+ * Files picked or dropped together: every playlist in them, in the files'
+ * order; the first Liked Songs export, set apart when `likedApart` (several
+ * files at once: Exportify's "Export All", Spotify's data download — one file
+ * alone is read as the playlist it was picked as); and the files that held no
+ * playlist songs, with the reason.
+ */
+export function readExportFiles(
+  files: ExportFile[],
+  likedApart = files.length > 1
+): { playlists: FilePlaylist[]; liked: ExportFile | null; errors: { name: string; message: string }[] } {
+  const playlists: FilePlaylist[] = [];
+  let liked: ExportFile | null = null;
+  const errors: { name: string; message: string }[] = [];
+  for (const file of files) {
+    if (likedApart && exportKind(file.text, file.name) === "liked") {
+      liked ??= file;
+      continue;
+    }
+    try {
+      for (const list of parsePlaylistExport(file.text, file.name)) playlists.push({ ...list, fileName: file.name });
+    } catch (err) {
+      errors.push({ name: file.name, message: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return { playlists, liked, errors };
+}
+
+/** The playlist of that name, ignoring case and outer spaces. */
+export function playlistNamed<P extends { name: string }>(name: string, playlists: readonly P[]): P | undefined {
+  const wanted = name.trim().toLowerCase();
+  return playlists.find((p) => p.name.trim().toLowerCase() === wanted);
+}
+
+/** A name no playlist has yet: the name itself, else "Road trip (Spotify)", "Road trip (Spotify 2)" … */
+export function freshPlaylistName(name: string, taken: readonly string[]): string {
+  const used = new Set(taken.map((n) => n.trim().toLowerCase()));
+  for (let n = 0; n < 1000; n++) {
+    const next = n === 0 ? name : n === 1 ? `${name} (Spotify)` : `${name} (Spotify ${n})`;
+    if (!used.has(next.trim().toLowerCase())) return next;
+  }
+  return `${name} (Spotify ${Date.now()})`;
+}
 
 /**
  * A playlist's songs after an import: what it brings, in Spotify's order,
@@ -404,7 +483,21 @@ function looseTitle(title: string): string {
 
 const artistKey = (name: string): string => foldTag(name).replace(/^the /, "");
 
+/** One index per catalogue: the catalogue's songs are a new array whenever they change. */
+const matchers = new WeakMap<Track[], (entries: SpotifyEntry[]) => ImportRow[]>();
+
 export function matchEntries(entries: SpotifyEntry[], library: Track[]): ImportRow[] {
+  return libraryMatcher(library)(entries);
+}
+
+/**
+ * The library indexed for matching, built once however many exports are
+ * matched against the same songs: several playlists brought over together,
+ * and every recovered playlist checked again when the library grows.
+ */
+export function libraryMatcher(library: Track[]): (entries: SpotifyEntry[]) => ImportRow[] {
+  const known = matchers.get(library);
+  if (known) return known;
   const byTitle = new Map<string, Track[]>();
   const byLoose = new Map<string, Track[]>();
   const put = (map: Map<string, Track[]>, key: string, t: Track): void => {
@@ -427,7 +520,7 @@ export function matchEntries(entries: SpotifyEntry[], library: Track[]): ImportR
     return set;
   };
 
-  return entries.map((entry): ImportRow => {
+  const match = (entries: SpotifyEntry[]): ImportRow[] => entries.map((entry): ImportRow => {
     const wanted = new Set(entry.artists.map(artistKey).filter(Boolean));
     const sharesArtist = (t: Track): boolean => [...libraryArtists(t)].some((a) => wanted.has(a));
     const album = foldTag(entry.album);
@@ -451,6 +544,8 @@ export function matchEntries(entries: SpotifyEntry[], library: Track[]): ImportR
     if (sameRelease.length) return { entry, kind: "check", track: best(sameRelease), reason: "artist" };
     return { entry, kind: "missing" };
   });
+  matchers.set(library, match);
+  return match;
 }
 
 /* ------------------------------------------------------------- the shopping list */
@@ -467,13 +562,32 @@ const day = (ms: number | undefined): string => (ms ? new Date(ms).toISOString()
  * The missing songs as a spreadsheet: ";"-separated with a UTF-8 BOM, which
  * is what Excel opens correctly in German (and most European) settings.
  */
-export function shoppingListCsv(entries: SpotifyEntry[]): string {
+export function shoppingListCsv(entries: SpotifyEntry[], wantedBy?: (e: SpotifyEntry) => string[]): string {
   const cell = (v: string): string => (/[";\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
-  const lines = [["Title", "Artist", "Album", "Liked on Spotify", "Spotify link"].join(";")];
+  const head = ["Title", "Artist", "Album", "Liked on Spotify", "Spotify link"];
+  // Several playlists' list says which of them want each song.
+  const lines = [(wantedBy ? [...head, "Playlists"] : head).join(";")];
   for (const e of entries) {
-    lines.push([e.title, e.artists.join(", "), e.album, day(e.addedAt), spotifyLink(e.uri)].map(cell).join(";"));
+    const row = [e.title, e.artists.join(", "), e.album, day(e.addedAt), spotifyLink(e.uri)];
+    if (wantedBy) row.push(wantedBy(e).join(", "));
+    lines.push(row.map(cell).join(";"));
   }
   return `﻿${lines.join("\r\n")}\r\n`;
+}
+
+/** The songs several playlists still miss, each once, in the order met, with the playlists that want it. */
+export function missingAcross(lists: { name: string; rows: ImportRow[] }[]): { entry: SpotifyEntry; lists: string[] }[] {
+  const byKey = new Map<string, { entry: SpotifyEntry; lists: string[] }>();
+  for (const list of lists) {
+    for (const row of list.rows) {
+      if (row.kind !== "missing") continue;
+      const key = entryKey(row.entry);
+      const known = byKey.get(key);
+      if (!known) byKey.set(key, { entry: row.entry, lists: [list.name] });
+      else if (!known.lists.includes(list.name)) known.lists.push(list.name);
+    }
+  }
+  return [...byKey.values()];
 }
 
 /** The missing songs as plain lines for the clipboard: "Artist – Title (Album)". */

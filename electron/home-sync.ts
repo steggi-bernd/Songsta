@@ -22,6 +22,9 @@ const UNGRANT_PATH = /^\/v1\/(protect\/grants\/[a-f0-9]{16}|home\/profiles\/[a-f
 const REMOVE_PATH = /^\/v1\/listens\?device=[A-Za-z0-9._%:-]+$/;
 /** What the service says about itself: its version and documents, asked once it's linked. */
 const HEALTH_PATH = "/health";
+/** Home Assistant (sync-server/ha.mjs): how the link stands, and a speaker given to Songsta or taken back. */
+const HA_STATUS_PATH = "/v1/ha";
+const HA_PLAYER_PATH = /^\/v1\/ha\/players\/media_player\.[a-z0-9_]{1,200}$/;
 
 export interface HomeSyncInfo {
   /** a Jellyfin login with a user to sync for */
@@ -81,9 +84,46 @@ export async function request(method: unknown, path: unknown, body: unknown, tim
   // The one thing ever deleted there: this computer's plays, on asking (Settings → Network & privacy).
   const removal = method === "DELETE" && typeof path === "string" && (REMOVE_PATH.test(path) || UNGRANT_PATH.test(path));
   if (method !== "GET" && method !== "PUT" && method !== "POST" && !removal) throw new Error("Not a request for the sync service");
-  if (typeof path !== "string" || !(removal || ALLOWED_PATH.test(path) || (method === "GET" && path === HEALTH_PATH))) {
+  const ha = typeof path === "string" && ((method === "GET" && path === HA_STATUS_PATH) || (method === "PUT" && HA_PLAYER_PATH.test(path)));
+  if (typeof path !== "string" || !(removal || ha || ALLOWED_PATH.test(path) || (method === "GET" && path === HEALTH_PATH))) {
     throw new Error("Not a request for the sync service");
   }
+  return call(method as string, path, body, timeoutMs);
+}
+
+/** Home Assistant's Songsta integration links with a code (sync-server/ha.mjs): asked for here, with the Jellyfin key
+ * the service streams the rooms' songs with. The key stays between this process, Jellyfin and the service. */
+export async function haPair(): Promise<{ status: number; body: unknown }> {
+  if (homeLinkLogin()) throw new Error("Home Assistant needs the sync service next to your Jellyfin server");
+  const session = haSession();
+  const jellyfinKey = await jellyfin.homeAssistantKey();
+  if (haSession() !== session) throw new Error("The sync connection changed; try again");
+  const res = await call("POST", "/v1/ha/pair", { jellyfinKey }, 20_000);
+  if (haSession() !== session) throw new Error("The sync connection changed; try again");
+  const b = res.body as { code?: unknown; until?: unknown; error?: unknown } | null;
+  return {
+    status: res.status,
+    body: res.status === 200 ? { code: String(b?.code ?? ""), until: Number(b?.until) || 0 } : { error: typeof b?.error === "string" ? b.error.slice(0, 200) : null },
+  };
+}
+
+/** Unlinked from Songsta: the integration's key stops working on the service, and the Jellyfin key goes too. */
+export async function haUnlink(): Promise<{ status: number; body: unknown }> {
+  if (homeLinkLogin()) throw new Error("Home Assistant needs the sync service next to your Jellyfin server");
+  const session = haSession();
+  const res = await call("DELETE", "/v1/ha/link", undefined, 20_000);
+  if (haSession() !== session) throw new Error("The sync connection changed; try again");
+  if (res.status === 200) await jellyfin.dropHomeAssistantKey().catch(() => undefined);
+  return res;
+}
+
+/** Async key operations must remain bound to the login and destination that began them. */
+function haSession(): string {
+  const login = jellyfin.syncLogin();
+  return JSON.stringify([homeLinkLogin(), login?.server, login?.userId, login?.deviceId, login?.authorization, addressFor(login?.server)]);
+}
+
+async function call(method: string, path: string, body: unknown, timeoutMs: unknown): Promise<{ status: number; body: unknown }> {
   const home = homeLinkLogin();
   const login = home ? null : jellyfin.syncLogin();
   const base = home ? home.address : addressFor(login?.server);

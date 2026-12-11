@@ -7,13 +7,14 @@
  * phoneBackup.ts reads and writes the files and asks Android for the place.
  */
 
+import { replayFromBackup } from "./replayBackup";
 export const BACKUP_APP = "songsta-phone";
-export const BACKUP_VERSION = 1;
+export const BACKUP_VERSION = 2;
 /** A file larger than this is no backup of ours. */
 export const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
 
 /** Kept as they are: the stores read them back as at any start. */
-const WHOLE_FILES = ["playlists.json", "album-edits.json", "library-sync.json", "explore.json", "played.json", "liked-order.json", "muted.json", "quality.json", "devices.json"];
+const WHOLE_FILES = ["playlists.json", "album-edits.json", "library-sync.json", "explore.json", "played.json", "liked-order.json", "muted.json", "quality.json", "devices.json", "own-profile.json", "replay.json", "listens.json", "listens-shared.json"];
 /** Of these only a part travels; the rest is this phone's. */
 const PART_FILES = ["settings.json", "downloads.json", "sync-settings.json", "library.json"];
 export const BACKUP_FILES = [...WHOLE_FILES, ...PART_FILES];
@@ -124,7 +125,7 @@ export function readBackup(text: string): PhoneBackup | BackupProblem {
   if (!isObj(raw)) return "not-a-backup";
   // The computer's own backup ("Export data" there): another app's things.
   if (raw.app === "bytune" || raw.app === "songsta") return "computer-backup";
-  if (raw.app !== BACKUP_APP || typeof raw.version !== "number") return "not-a-backup";
+  if (raw.app !== BACKUP_APP || typeof raw.version !== "number" || !Number.isInteger(raw.version) || raw.version < 1) return "not-a-backup";
   if (raw.version > BACKUP_VERSION) return "too-new";
   const files: Obj = {};
   for (const name of BACKUP_FILES) {
@@ -178,9 +179,19 @@ export interface RestoreTarget {
 export function restoreFiles(backup: PhoneBackup, here: RestoreTarget): Obj {
   const { files } = backup;
   const out: Obj = {};
-  for (const name of ["playlists.json", "explore.json", "liked-order.json", "muted.json", "quality.json", "devices.json"]) {
+  for (const name of ["playlists.json", "explore.json", "liked-order.json", "muted.json", "quality.json", "devices.json", "own-profile.json"]) {
     if (files[name] !== undefined) out[name] = files[name];
   }
+  const replay=files["replay.json"],ownJournal=files["listens.json"],sharedJournal=files["listens-shared.json"];
+  if(replay!==undefined)out["replay.json"]=replayFromBackup(replay,here.read("replay.json"));
+  if(ownJournal!==undefined){
+    if(!Array.isArray(ownJournal)||ownJournal.some(l=>!isObj(l)||typeof l.id!=="string"||typeof l.title!=="string"||typeof l.artist!=="string"||!Number.isFinite(l.at)||!Number.isFinite(l.ms)||Number(l.ms)<0))throw Error("Malformed listening journal in backup");
+    const origin=typeof obj(replay).owner==="string"?obj(replay).owner:undefined;
+    const own=ownJournal.map(l=>({...l,...(!l.originDevice&&origin?{originDevice:origin}:{})}));
+    out["listens.json"]=own;
+    const shared=obj(sharedJournal),seen=new Set(own.filter(l=>l.originDevice).map(l=>`${l.originDevice}|${l.at}|${l.id}`));
+    out["listens-shared.json"]={...(typeof shared.server==="string"?{server:shared.server}:{}),sentCount:own.length,sentFloor:own.length,readUpTo:0,listens:(Array.isArray(shared.listens)?shared.listens:[]).filter(l=>isObj(l)&&!seen.has(`${l.device}|${l.at}|${l.id}`))};
+  }else if(sharedJournal!==undefined)out["listens-shared.json"]={...obj(sharedJournal),readUpTo:0};
 
   const edits = files["album-edits.json"];
   if (isObj(edits)) {

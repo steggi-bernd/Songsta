@@ -95,6 +95,55 @@ function writeEntry(zip: yauzl.ZipFile, entry: yauzl.Entry, target: string): Pro
   });
 }
 
+function readEntry(zip: yauzl.ZipFile, entry: yauzl.Entry): Promise<string> {
+  return new Promise((resolve, reject) => {
+    zip.openReadStream(entry, (err, stream) => {
+      if (err || !stream) {
+        reject(err ?? new Error("Couldn't read the archive"));
+        return;
+      }
+      const parts: Buffer[] = [];
+      stream.on("data", (b: Buffer) => parts.push(b));
+      stream.once("error", reject);
+      stream.once("end", () => resolve(Buffer.concat(parts).toString("utf8")));
+    });
+  });
+}
+
+/** Spotify's data download: every playlist, and the Liked Songs. Its listening history and the rest stay in the archive. */
+const SPOTIFY_FILE = /^(playlist\d*|yourlibrary)\.json$/i;
+const MAX_EXPORT_FILES = 2000;
+const MAX_EXPORT_FILE_BYTES = 64 * 1024 ** 2;
+const MAX_EXPORT_BYTES = 256 * 1024 ** 2;
+
+/**
+ * A Spotify export inside a ZIP — Exportify's "Export All" (one CSV per
+ * playlist) or Spotify's own data download (Playlist1.json, YourLibrary.json):
+ * the text of those files, nothing unpacked to disk. A ZIP with music in it
+ * is a store's album and gives none (`music`), and so does one without exports.
+ */
+export async function readExportArchive(zipPath: string): Promise<{ files: { name: string; text: string }[]; music: boolean }> {
+  if (!/\.zip$/i.test(zipPath)) throw new Error("Choose a .zip file");
+  if (!fs.statSync(zipPath, { throwIfNoEntry: false })?.isFile()) throw new Error("That archive isn't there anymore");
+  const zip = await openZip(zipPath);
+  try {
+    const entries = (await listEntries(zip)).filter((e) => !e.fileName.endsWith("/") && !e.isEncrypted());
+    const base = (e: yauzl.Entry): string => e.fileName.split("/").pop() ?? "";
+    if (entries.some((e) => AUDIO.includes(path.extname(base(e)).toLowerCase()))) return { files: [], music: true };
+    const wanted = entries
+      .filter((e) => !e.fileName.startsWith("__MACOSX/") && !base(e).startsWith("._"))
+      .filter((e) => SPOTIFY_FILE.test(base(e)) || /\.csv$/i.test(base(e)))
+      .filter((e) => e.uncompressedSize <= MAX_EXPORT_FILE_BYTES)
+      .slice(0, MAX_EXPORT_FILES);
+    if (wanted.reduce((sum, e) => sum + e.uncompressedSize, 0) > MAX_EXPORT_BYTES) throw new Error("That archive is far too large for a Spotify export");
+    const files: { name: string; text: string }[] = [];
+    for (const e of wanted) files.push({ name: base(e), text: await readEntry(zip, e) });
+    return { files, music: false };
+  } finally {
+    zip.close();
+  }
+}
+
 /** A folder name under `root` that doesn't exist yet: "Album", "Album (2)" … */
 function freshFolder(root: string, name: string): string {
   for (let n = 1; n < 1000; n++) {

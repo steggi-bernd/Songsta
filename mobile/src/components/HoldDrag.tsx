@@ -139,6 +139,19 @@ export function useHoldDrag<R>({
     if (frame.current === null) frame.current = requestAnimationFrame(roll);
   };
 
+  /**
+   * The list goes to this row, unless it's in sight already: a group just made or renamed stands under its
+   * name, which can be far from where it was dropped. Looked at once the list is laid out with it.
+   */
+  const goTo = (key: string): void => {
+    setTimeout(() => {
+      const { rows: list_, rowHeight: h, keyOf } = now.current;
+      const at = list_.findIndex((r) => keyOf(r) === key);
+      if (at < 0 || (at * h >= scrolled.current && (at + 1) * h <= scrolled.current + height.current)) return;
+      list.current?.scrollToOffset({ offset: Math.max(0, at * h - height.current / 3), animated: true });
+    }, 80);
+  };
+
   /** From the row's onPressOut: let go before the wrapper took the gesture, it was held still. */
   const pressOut = (): void => {
     if (heldRef.current && !taken.current) end(true);
@@ -179,6 +192,7 @@ export function useHoldDrag<R>({
     floatY,
     lift,
     pressOut,
+    goTo,
     wrapProps: {
       ref: wrap,
       ...pan.panHandlers,
@@ -191,6 +205,8 @@ export function useHoldDrag<R>({
     },
     listProps: {
       ref: list,
+      // All one height: the list knows its whole length, so it can go to a row it hasn't drawn yet (goTo).
+      getItemLayout: (_rows: ArrayLike<R> | null | undefined, index: number) => ({ length: rowHeight, offset: rowHeight * index, index }),
       scrollEnabled: held === null,
       scrollEventThrottle: 16,
       onScroll: (e: NativeSyntheticEvent<NativeScrollEvent>) => {

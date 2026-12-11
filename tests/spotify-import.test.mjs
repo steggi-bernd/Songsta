@@ -4,8 +4,14 @@ import {
   applyDecisions,
   completePlaylist,
   entryKey,
+  exportKind,
+  freshPlaylistName,
   importOrder,
+  libraryMatcher,
   matchEntries,
+  missingAcross,
+  playlistNamed,
+  readExportFiles,
   mergeImportedPlaylist,
   parseCsv,
   parsePlaylistExport,
@@ -286,4 +292,87 @@ test("Spotify finds a soundtrack song after title attribution and artist separat
   const [row] = matchEntries([entry], [track]);
   assert.equal(row.kind, "match");
   assert.equal(row.track.id, track.id);
+});
+
+/* ------------------------------------------------------------ several at once */
+
+const PLAYLIST1 = JSON.stringify({
+  playlists: [
+    { name: "Road trip", items: [{ track: { trackName: "Song A", artistName: "Artist One", albumName: "Album X", trackUri: "spotify:track:1111111111aaaaaaaaaaaa" } }] },
+    { name: "Calm", items: [{ track: { trackName: "Song C", artistName: "Solo", albumName: "Album Z", trackUri: "spotify:track:3333333333cccccccccccc" } }] },
+  ],
+});
+const YOUR_LIBRARY = JSON.stringify({ tracks: [{ artist: "The Band", album: "Album Y", track: "Song B", uri: "spotify:track:2222222222bbbbbbbbbbbb" }] });
+
+test("an export says what it holds: playlists, Liked Songs, or neither", () => {
+  assert.equal(exportKind(PLAYLIST1, "Playlist1.json"), "playlists");
+  assert.equal(exportKind(YOUR_LIBRARY, "YourLibrary.json"), "liked");
+  assert.equal(exportKind(EXPORTIFY, "liked_songs.csv"), "liked");
+  assert.equal(exportKind(EXPORTIFY, "Liked Songs.csv"), "liked");
+  assert.equal(exportKind(EXPORTIFY, "road_trip.csv"), "playlists");
+  assert.equal(exportKind("name;size\nfoo;3", "numbers.csv"), null);
+  assert.equal(exportKind("{not json", "Playlist1.json"), null);
+  assert.equal(exportKind(JSON.stringify({ userName: "x" }), "Userdata.json"), null);
+});
+
+test("files that come together give every playlist in their order, set the Liked Songs apart, and name what they couldn't read", () => {
+  const { playlists, liked, errors } = readExportFiles([
+    { name: "road_trip.csv", text: EXPORTIFY },
+    { name: "Playlist1.json", text: PLAYLIST1 },
+    { name: "liked_songs.csv", text: EXPORTIFY },
+    { name: "notes.csv", text: "name;size\nfoo;3" },
+  ]);
+  assert.deepEqual(playlists.map((p) => [p.name, p.fileName, p.entries.length]), [
+    ["Road trip", "road_trip.csv", 3],
+    ["Road trip", "Playlist1.json", 1],
+    ["Calm", "Playlist1.json", 1],
+  ]);
+  assert.equal(liked?.name, "liked_songs.csv");
+  assert.deepEqual(errors.map((e) => e.name), ["notes.csv"]);
+  assert.match(errors[0].message, /track name and artist/);
+});
+
+test("one file alone is the playlist it was picked as, even Exportify's Liked Songs", () => {
+  const { playlists, liked } = readExportFiles([{ name: "liked_songs.csv", text: EXPORTIFY }]);
+  assert.equal(liked, null);
+  assert.deepEqual(playlists.map((p) => p.name), ["Liked songs"]);
+});
+
+test("one index of the library serves every export matched against the same songs", () => {
+  const library = [lib({ title: "Song B" })];
+  const matcher = libraryMatcher(library);
+  assert.equal(libraryMatcher(library), matcher, "the same songs, the same index");
+  const wanted = [entry({ title: "Song B", artists: ["The Band"] }), entry({ title: "Bought Later", artists: ["The Band"] })];
+  assert.deepEqual(matcher(wanted).map((r) => r.kind), ["match", "missing"]);
+  assert.deepEqual(matchEntries(wanted, library).map((r) => r.kind), ["match", "missing"]);
+  // A grown library is a new array: a new index, and the bought song is found.
+  const grown = [...library, lib({ title: "Bought Later", id: "local:later" })];
+  assert.notEqual(libraryMatcher(grown), matcher);
+  assert.deepEqual(matchEntries(wanted, grown).map((r) => r.kind), ["match", "match"]);
+});
+
+test("the songs several playlists miss are listed once, with every playlist that wants them", () => {
+  const a = entry({ title: "Gone", artists: ["X"], uri: "spotify:track:aaaaaaaaaaaaaaaaaaaaaa" });
+  const b = entry({ title: "Rare", artists: ["Y"], uri: "spotify:track:bbbbbbbbbbbbbbbbbbbbbb" });
+  const lists = [
+    { name: "Road trip", rows: [{ entry: a, kind: "missing" }, { entry: b, kind: "match", track: lib({ title: "Rare" }) }] },
+    { name: "Calm", rows: [{ entry: b, kind: "missing" }, { entry: a, kind: "missing" }, { entry: a, kind: "missing" }] },
+  ];
+  assert.deepEqual(missingAcross(lists).map((m) => [m.entry.title, m.lists]), [
+    ["Gone", ["Road trip", "Calm"]],
+    ["Rare", ["Calm"]],
+  ]);
+  const csv = shoppingListCsv([a, b], (e) => (e === a ? ["Road trip", "Calm"] : ["Calm"]));
+  const [head, first] = csv.replace(/^\uFEFF/, "").split("\r\n");
+  assert.equal(head, "Title;Artist;Album;Liked on Spotify;Spotify link;Playlists");
+  assert.match(first, /;Road trip, Calm$/);
+  assert.equal(shoppingListCsv([a]).replace(/^\uFEFF/, "").split("\r\n")[0], "Title;Artist;Album;Liked on Spotify;Spotify link");
+});
+
+test("a playlist brought over beside one of its name gets a name of its own", () => {
+  assert.equal(freshPlaylistName("Road trip", ["Calm"]), "Road trip");
+  assert.equal(freshPlaylistName("Road trip", [" road TRIP "]), "Road trip (Spotify)");
+  assert.equal(freshPlaylistName("Road trip", ["Road trip", "Road trip (Spotify)"]), "Road trip (Spotify 2)");
+  assert.equal(playlistNamed("  calm ", [{ name: "Road trip" }, { name: "Calm" }])?.name, "Calm");
+  assert.equal(playlistNamed("Calmer", [{ name: "Calm" }]), undefined);
 });

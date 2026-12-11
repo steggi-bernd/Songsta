@@ -4,10 +4,12 @@
  * Reached as the library route with `liked` (App), so the sidebar's row, "Playing from" and the
  * drop of songs onto the open page go on as before.
  */
-import { FileDown, FileUp, Heart, ListPlus } from "lucide-react";
-import { useMemo } from "react";
+import { FileDown, FileUp, Heart, ListPlus, Pencil } from "lucide-react";
+import { useMemo, useState } from "react";
 import { LikedCover } from "../components/LikedCover";
-import { PlaylistHero } from "../components/PlaylistHero";
+import { ListDownloadButton } from "../components/ListDownloadButton";
+import { PlaylistEditor } from "../components/PlaylistEditor";
+import { HERO_ICON, PlaylistHero } from "../components/PlaylistHero";
 import { TrackList } from "../components/TrackList";
 import { Btn, EmptyState } from "../components/primitives";
 import { upgradeArtwork } from "../lib/artwork";
@@ -17,11 +19,13 @@ import { T } from "../lib/i18n";
 import { useArtworkPalette } from "../lib/palette";
 import { exportM3uPlaylist } from "../lib/playlistFiles";
 import { useListDates } from "../lib/listDates";
+import { LIKED_LIST } from "../lib/keptLists";
 import { withLikesElsewhere } from "../lib/songPlace";
 import { isElsewhere, useAvailabilityCheck } from "../stores/availability";
 import { songKey } from "../stores/catalog";
 import { useLibrary } from "../stores/library";
 import { usePlayer } from "../stores/player";
+import { useSettings } from "../stores/settings";
 import { useUI } from "../stores/ui";
 
 export function LikedSongsView() {
@@ -32,9 +36,13 @@ export function LikedSongsView() {
   const openContextMenu = useUI((s) => s.openContextMenu);
   const toast = useUI((s) => s.toast);
   const dates = useListDates("liked");
-  // The newest like's album cover stands behind the banner, as a playlist's does; the page tint reads from it too.
+  // The picture chosen for the list (its edit button), else the newest like's album cover stands behind the
+  // banner, as a playlist's does; the page tint reads from it too.
+  const likedCover = useSettings((s) => s.likedCover);
+  const [editing, setEditing] = useState(false);
   const newestThumb = liked[0]?.thumb ?? null;
-  useArtworkPalette(newestThumb);
+  const picture = likedCover ?? (newestThumb ? upgradeArtwork(newestThumb) : null);
+  useArtworkPalette(likedCover ?? newestThumb);
   // Liked on another device of the person and only there (mockup D3): among them, as songs that play here
   // while that device is around and hands them out, skipped while it's away. None becomes a like here.
   const shown = useMemo(() => withLikesElsewhere(liked, likesOrder, songKey, (t) => isElsewhere(t)), [liked, likesOrder, available]);
@@ -82,8 +90,8 @@ export function LikedSongsView() {
     <div className="page-tint page-bleed -mt-5">
       <PlaylistHero
         art={
-          newestThumb ? (
-            <img src={upgradeArtwork(newestThumb)} alt="" className="w-full h-full object-cover" />
+          picture ? (
+            <img src={picture} alt="" className="w-full h-full object-cover" />
           ) : (
             <LikedCover className="w-full h-full" heartClassName="w-28 h-28 opacity-30" />
           )
@@ -93,7 +101,16 @@ export function LikedSongsView() {
         onShuffle={() => play(true)}
         onPlay={() => play(false)}
         onMore={openMenu}
+        actions={
+          <>
+            <button onClick={() => setEditing(true)} title={T("Edit Liked Songs")} aria-label={T("Edit Liked Songs")} className={HERO_ICON}>
+              <Pencil className="w-5 h-5" />
+            </button>
+            <ListDownloadButton listKey={LIKED_LIST} tracks={liked} />
+          </>
+        }
       />
+      {editing && <PlaylistEditor list={{ kind: "liked" }} onClose={() => setEditing(false)} />}
       <div className="page-pad pb-12 pt-2">
         {shown.length ? (
           <TrackList tracks={shown} showAlbum sourceName={T("Liked Songs")} emptyTitle={T("No liked songs yet")} addedDates={dates} listKey="liked" newestFirst searchLabel={T("Search in Liked Songs")} />

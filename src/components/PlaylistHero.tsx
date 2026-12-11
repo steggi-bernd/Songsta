@@ -6,12 +6,17 @@
  * page adds, more. As tall as the full-bleed header it replaced (the user's
  * wish with the "clear head" mockup, 2026-11-16). Sizes follow the header's
  * own width, so a half-screen window with both panels open still fits.
+ * The row looks like an album's: shuffle, edit, download and more as bare
+ * icons, without words (the user, 2026-12-05: "Zufall braucht keine Beschriftung").
  */
 import type { ReactNode } from "react";
-import { MoreHorizontal, Pause, Play, Shuffle } from "lucide-react";
+import { MoreHorizontal, Shuffle } from "lucide-react";
 import { T } from "../lib/i18n";
+import { PauseGlyph, PlayGlyph } from "./PlayGlyph";
 
-const ROUND = "w-11 h-11 grid place-items-center rounded-full bg-black/35 border border-white/10 text-white backdrop-blur-sm hover:bg-black/55 transition-all active:scale-[0.97]";
+/** An icon button of the row, as on an album's page: no bubble, the icon alone. */
+export const HERO_ICON =
+  "w-10 h-10 grid place-items-center rounded-full text-ink-hi/70 hover:text-ink-hi hover:scale-105 transition-all active:scale-[0.97]";
 export const HERO_PILL =
   "inline-flex items-center gap-2 h-9 px-4 rounded-full border border-white/10 text-[13.5px] font-semibold backdrop-blur-sm transition-all active:scale-[0.97] whitespace-nowrap";
 
@@ -80,24 +85,23 @@ export function PlaylistHero({
         </div>
       </div>
 
-      <div className="relative flex flex-wrap items-center gap-2.5 page-pad pb-5">
+      <div className="relative flex flex-wrap items-center gap-x-5 gap-y-3 page-pad pb-5">
         {/* No `disabled` dimming when empty — playing no songs does nothing,
             and grayed-out buttons made fresh playlists look broken. */}
         <button
           onClick={onPlay}
           title={playing ? T("Pause") : T("Play")}
           aria-label={playing ? T("Pause") : T("Play")}
-          className="w-14 h-14 grid place-items-center rounded-full bg-primary text-on-primary shadow-float hover:scale-[1.04] active:scale-[0.97] transition-transform"
+          className="w-14 h-14 shrink-0 grid place-items-center rounded-full bg-primary text-on-primary shadow-float hover:scale-[1.04] active:scale-[0.97] transition-transform"
         >
-          {playing ? <Pause className="w-6 h-6 fill-current" /> : <Play className="w-6 h-6 fill-current ml-0.5" />}
+          {playing ? <PauseGlyph /> : <PlayGlyph />}
         </button>
-        <button onClick={onShuffle} title={T("Shuffle")} className={`${HERO_PILL} bg-black/30 text-white hover:bg-black/50`}>
-          <Shuffle className="w-4 h-4" />
-          {T("Shuffle")}
+        <button onClick={onShuffle} title={T("Shuffle play")} aria-label={T("Shuffle play")} className={HERO_ICON}>
+          <Shuffle className="w-6 h-6" />
         </button>
         {actions}
-        <button onClick={(e) => onMore(e.clientX, e.clientY)} title={T("More options")} aria-label={T("More options")} className={ROUND}>
-          <MoreHorizontal className="w-[18px] h-[18px]" />
+        <button onClick={(e) => onMore(e.clientX, e.clientY)} title={T("More options")} aria-label={T("More options")} className={HERO_ICON}>
+          <MoreHorizontal className="w-6 h-6" />
         </button>
       </div>
     </div>

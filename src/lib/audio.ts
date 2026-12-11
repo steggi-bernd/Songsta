@@ -46,15 +46,16 @@ import { useUI } from "../stores/ui";
 import type { Track } from "../types";
 import { requireBridge } from "./bridge";
 import { emitPlayEvent } from "./playEvents";
-import { analyseTrackHead, detectEdgeSilence } from "./analysis";
+import { analyseTrackHead, detectEdgeSilence, fetchAnalysisAudio } from "./analysis";
 import { runsOn } from "./continuity";
 import { soundOf } from "../stores/sound";
 import { upgradeArtwork } from "./artwork";
 import { createMediaKeyTap } from "./media-key-tap";
+import { drawAhead, goesOnNow, playsByItself } from "./goingOn";
 import { isLibraryTrack, loadAllLibraryTracks } from "./libraryTracks";
 import { playableVersions, resolveLibrarySource } from "./librarySource";
-import { sourceOf, trackAvailable, useAvailability, versionAvailable } from "../stores/availability";
-import { songKey, useCatalog, versionsOf } from "../stores/catalog";
+import { sourceOf, useAvailability, versionAvailable } from "../stores/availability";
+import { useCatalog, versionsOf } from "../stores/catalog";
 import {
   deviceChoices,
   outputChangeAction,
@@ -63,6 +64,7 @@ import {
   type OutputSnapshot,
 } from "./audio-output";
 import { T } from "./i18n";
+import { replayGain, volumeGain } from "./audioVolume";
 
 /** "Recently played" notes what starts, only while plays are kept (Settings → Network & privacy). */
 function noteRecent(track: Track): void {
@@ -120,6 +122,8 @@ let armed: { toId: string } | null = null;
  * the world moved on and start a track the user already skipped past.
  */
 let transitionToken = 0;
+/** A failed preparation falls back to the normal end path, rather than retrying every media tick. */
+let failedArming: { token: number; toId: string } | null = null;
 /** True while a completion is promoting a deck — makes completion idempotent. */
 let settling = false;
 
@@ -201,12 +205,7 @@ function gainForTrack(trackId: string | null): number {
  * nothing can clip. Songs without gain information keep their original level.
  */
 function replayGainFor(track: Track): number {
-  const { replayGainMode, replayGainTarget } = useSettings.getState();
-  if (replayGainMode === "off" || !track.rg) return 1;
-  const { trackGain, albumGain } = track.rg;
-  const db = replayGainMode === "album" ? albumGain ?? trackGain : trackGain ?? albumGain;
-  if (db === undefined || !Number.isFinite(db)) return 1;
-  return Math.min(1, Math.pow(10, (db + replayGainTarget + 18) / 20));
+  return replayGain(track, useSettings.getState());
 }
 
 /**
@@ -216,8 +215,7 @@ function replayGainFor(track: Track): number {
  * way is −7.5 dB, half −18 dB, a tenth −60 dB.
  */
 function userVolume(): number {
-  const s = usePlayer.getState();
-  return s.muted ? 0 : Math.pow(Math.min(1, Math.max(0, s.volume)), 3);
+  return volumeGain(usePlayer.getState());
 }
 
 /* ------------------- play/pause volume ramp ------------------- */
@@ -601,7 +599,7 @@ function planFadeStart(nextId: string, fadeMs: number): { delayMs: number; smart
   const smartOn = useSettings.getState().smartFade;
   const a = el();
   const duration = Number.isFinite(a.duration) ? a.duration : 0;
-  const remainingMs = Math.max(0, (duration - a.currentTime) * 1000);
+  const remainingMs = Math.max(0, (duration - a.currentTime) * 1000 / (a.playbackRate || 1));
   if (!smartOn || remainingMs <= fadeMs) return { delayMs: Math.max(0, remainingMs - fadeMs), smart: false, reason: "standard" };
 
   // The head analysis' tempo, or else the whole song's from the sound analysis.
@@ -685,6 +683,7 @@ function maybeArmTransition(): void {
 
   const nextTrack = state.queue[state.index + 1];
   if (!nextTrack) return;
+  if (failedArming?.token === transitionToken && failedArming.toId === nextTrack.id) return;
   armed = { toId: nextTrack.id };
   void beginFade(nextTrack, fadeMs);
 }
@@ -698,8 +697,9 @@ async function beginFade(nextTrack: Track, fadeMs: number): Promise<void> {
     // A song found in several places fades in from the copy it plays from
     // (the local file before a server stream).
     const source = isLibraryTrack(nextTrack) ? await resolveLibrarySource(nextTrack) : null;
+    if (stale()) return;
     if (!source) {
-      armed = null;
+      failIncoming(nextTrack.id);
       return;
     }
     const { url } = source;
@@ -708,7 +708,8 @@ async function beginFade(nextTrack: Track, fadeMs: number): Promise<void> {
     usePlayer.getState()._setSource(nextTrack.id, source.version);
     // The world may have moved on while we resolved.
     const cur = usePlayer.getState().queue[usePlayer.getState().index];
-    if (stale() || !armed || armed.toId !== nextTrack.id || fade || cur?.id === nextTrack.id) {
+    if (stale()) return;
+    if (!armed || armed.toId !== nextTrack.id || fade || cur?.id === nextTrack.id) {
       armed = null;
       return;
     }
@@ -720,24 +721,23 @@ async function beginFade(nextTrack: Track, fadeMs: number): Promise<void> {
         new Promise<void>((r) => window.setTimeout(r, 2200)),
       ]);
     }
-    if (stale() || !armed || armed.toId !== nextTrack.id || fade) {
+    if (stale()) return;
+    if (!armed || armed.toId !== nextTrack.id || fade) {
       armed = null;
       return;
     }
     // A seamless takeover is timed on the playing deck's clock below, never on a beat plan.
     const plan = fadeMs > GAPLESS_MS ? planFadeStart(nextTrack.id, fadeMs) : { delayMs: 0, smart: false, reason: "seamless" };
-    const startAt = performance.now() + plan.delayMs;
+    const mainAtPlan = el();
+    const remainingAtPlan = Math.max(0, (mainAtPlan.duration - mainAtPlan.currentTime) * 1000 / (mainAtPlan.playbackRate || 1));
+    const startRemaining = fadeMs <= GAPLESS_MS ? fadeMs : Math.max(0, remainingAtPlan - plan.delayMs);
     stand.preload = "auto";
     stand.src = url;
     stand.currentTime = 0;
     applySpeed();
-    armed = null;
-    if (fadeMs <= GAPLESS_MS) {
-      await untilRemaining(fadeMs, stale);
-    } else {
-      const waitMs = startAt - performance.now();
-      if (waitMs > 30) await new Promise<void>((r) => window.setTimeout(r, waitMs));
-    }
+    // Keep ownership while the prepared deck waits: timeupdate must not resolve and reset it again.
+    // Both kinds of transition follow actual media progress: buffering earns no elapsed music.
+    await untilRemaining(startRemaining, stale);
     if (stale() || fade) return;
     // If the user interacted meanwhile, re-check.
     const s2 = usePlayer.getState();
@@ -746,6 +746,7 @@ async function beginFade(nextTrack: Track, fadeMs: number): Promise<void> {
     if (s2.repeat === "one") return;
     const main = el();
     if (!s2.playing) {
+      armed = null;
       try {
         stand.pause();
       } catch {
@@ -754,6 +755,7 @@ async function beginFade(nextTrack: Track, fadeMs: number): Promise<void> {
       return;
     }
     const anchorSec = main.currentTime;
+    armed = null;
     fade = {
       fromId: s2.queue[s2.index].id,
       toId: nextTrack.id,
@@ -768,13 +770,24 @@ async function beginFade(nextTrack: Track, fadeMs: number): Promise<void> {
       useUI.getState().toast(T("Automix: {reason}", { reason: plan.reason }), "info");
     }
     // The fade falls back below if the standby refuses.
-    void stand.play().catch(() => undefined);
+    const expectedFade = fade;
+    const sourceTurn = loadTurn;
+    void stand.play().catch((err: unknown) => {
+      if (isAbortError(err) && !usePlayer.getState().playing) return;
+      if (fade !== expectedFade || stale()) {
+        // The normal end may already have promoted this deck while play() was pending.
+        const state = usePlayer.getState();
+        if (sourceTurn === loadTurn && el() === stand && loadedId === nextTrack.id && state.queue[state.index]?.id === nextTrack.id) handleFailure(nextTrack, err);
+        return;
+      }
+      failIncoming(nextTrack.id);
+    });
     stopPpRamp();
     applyElementVolumes(1, 0);
     driveFade();
   } catch {
     // Resolution failed — the natural end path handles playback.
-    armed = null;
+    if (!stale()) failIncoming(nextTrack.id);
   }
 }
 
@@ -862,6 +875,8 @@ function completeTransition(reason: "blend-complete" | "outgoing-ended" | "incom
     const oldMain = el();
     mainIdx = mainIdx === 0 ? 1 : 0;
     loadedId = f.toId;
+    retryCount = 0;
+    failedVersions.clear();
     historyForId = f.toId;
     try {
       oldMain.pause();
@@ -879,7 +894,7 @@ function completeTransition(reason: "blend-complete" | "outgoing-ended" | "incom
     const dur = Number.isFinite(stand.duration) ? stand.duration : Infinity;
     const pos = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), Number.isFinite(dur) ? dur : Math.max(raw, 0)) : 0;
     flushAccum("stop");
-    accum = { id: f.toId, playedMs: 0, pendingMs: 0, lastPos: pos };
+    accum = { id: f.toId, track: state.queue[ni], playedMs: 0, pendingMs: 0, progressMs: 0, lastPos: pos };
     emitPlayEvent("start", state.queue[ni], pos, 0, 0);
     noteRecent(state.queue[ni]);
     advancingToId = f.toId;
@@ -905,13 +920,14 @@ function completeTransition(reason: "blend-complete" | "outgoing-ended" | "incom
 
 function abortFade(keepRoles: boolean): void {
   const f = fade;
+  const prepared = armed !== null;
   fade = null;
   armed = null;
   stopFadeTimer();
   // Invalidate any arming still awaiting its start — its continuation must
   // not wake up and start a deck for a track the user already moved past.
   transitionToken += 1;
-  if (!f || !elements) return;
+  if ((!f && !prepared) || !elements) return;
   const oldStandby = standbyEl();
   try {
     oldStandby.pause();
@@ -921,6 +937,11 @@ function abortFade(keepRoles: boolean): void {
     /* ignore */
   }
   if (!keepRoles) applyElementVolumes(1, 0);
+}
+
+function failIncoming(toId: string): void {
+  abortFade(false);
+  failedArming = { token: transitionToken, toId };
 }
 
 /* ============================ casting ============================ */
@@ -960,7 +981,7 @@ export function takeBackFromCast(): void {
   if (!cur || !elements) return;
   // The same listening, moved: the song isn't heard "again" (history, stats).
   const heard = historyForId;
-  void loadTrack(cur, s.playing);
+  void loadTrack(cur);
   historyForId = heard;
 }
 
@@ -988,7 +1009,7 @@ export function castHeard(trackId: string, position: number, playing: boolean): 
     flushAccum("stop");
     historyForId = cur.id;
     noteRecent(cur);
-    accum = { id: cur.id, playedMs: 0, pendingMs: 0, lastPos: position };
+    accum = { id: cur.id, track: cur, playedMs: 0, pendingMs: 0, progressMs: 0, lastPos: position };
     emitPlayEvent("start", cur, position, 0, 0);
     return;
   }
@@ -1004,7 +1025,7 @@ export function castHeard(trackId: string, position: number, playing: boolean): 
 export function castTrackEnded(): void {
   const state = usePlayer.getState();
   const atEnd = state.index >= state.queue.length - 1;
-  if (atEnd && state.repeat === "off" && useSettings.getState().autoplay) {
+  if (atEnd && goesOnNow()) {
     void autoplayNext();
     return;
   }
@@ -1019,48 +1040,59 @@ let silenceTailTimer: number | null = null;
 const PROGRESS_EVERY_MS = 5000;
 interface Accum {
   id: string;
+  /** Retained until flush even if the user replaces or clears the queue. */
+  track: Track;
   /** total listening time on this track (drives scrobble thresholds) */
   playedMs: number;
   /** listening time not yet reported (never double-counted on pause) */
   pendingMs: number;
+  /** Progress messages still follow physical playback while Replay recording is off. */
+  progressMs: number;
   lastPos: number;
 }
 let accum: Accum | null = null;
 
 /** Fold a span of element time into the accumulator; emit on 5s boundaries. */
-function accumulate(trackId: string, nowPos: number): void {
+function accumulate(trackId: string, nowPos: number, recording = useSettings.getState().recordListening): void {
   const state = usePlayer.getState();
   if (!state.playing) return;
   const track = state.queue[state.index];
   if (!track || track.id !== trackId) return;
-  if (!accum || accum.id !== trackId) accum = { id: trackId, playedMs: 0, pendingMs: 0, lastPos: nowPos };
+  if (!accum || accum.id !== trackId) accum = { id: trackId, track, playedMs: 0, pendingMs: 0, progressMs: 0, lastPos: nowPos };
+  accum.track = track;
   const delta = nowPos - accum.lastPos;
   // Seeks backwards / element resets must not register as listening time.
-  if (delta > 0 && delta < 2.5) {
-    accum.playedMs += delta * 1000;
-    accum.pendingMs += delta * 1000;
+  if (delta > 0 && delta < 2.5 * (el().playbackRate || 1)) {
+    const heard = (delta * 1000) / (el().playbackRate || 1);
+    accum.playedMs += heard;
+    accum.progressMs += heard;
+    if (recording) accum.pendingMs += heard;
   }
   accum.lastPos = nowPos;
-  if (accum.pendingMs >= PROGRESS_EVERY_MS) {
+  if (accum.progressMs >= PROGRESS_EVERY_MS) {
     emitPlayEvent("progress", track, nowPos, accum.playedMs / 1000, Math.round(accum.pendingMs));
     accum.pendingMs = 0;
+    accum.progressMs = 0;
   }
 }
 
-/** The current track stopped being heard — flush what it earned. */
-function flushAccum(type: "stop" | "pause"): void {
+/** Flush at playback and privacy boundaries; private time never enters a later public packet. */
+function flushAccum(type: "stop" | "pause" | "progress"): void {
   if (!accum) return;
-  const track = usePlayer.getState().queue.find((t) => t.id === accum!.id) ?? null;
-  if (track && accum.pendingMs >= 500) {
+  const track = accum.track;
+  if (accum.pendingMs >= .5 || accum.progressMs > 0) {
     emitPlayEvent(type, track, accum.lastPos, accum.playedMs / 1000, Math.round(accum.pendingMs));
     accum.pendingMs = 0;
+    accum.progressMs = 0;
   }
   if (type === "stop") accum = null;
 }
 
 function armSilenceTail(tailSec: number): void {
   disarmSilenceTail();
+  if (!useSettings.getState().skipSilence) return;
   const check = (): void => {
+    if (!useSettings.getState().skipSilence) { disarmSilenceTail(); return; }
     // A paused element holds its position inside the tail zone — advancing
     // then would start the next track while the user asked for silence.
     if (!usePlayer.getState().playing) return;
@@ -1098,12 +1130,12 @@ function requestSilenceAnalysis(track: Track): void {
       // Decoded through the same proxy route (and copy) the element plays.
       const url = (await resolveLibrarySource(track))?.url ?? null;
       if (!url) return;
-      const res = await fetch(url);
-      if (!res.ok || !res.body) return;
-      const buf = await res.arrayBuffer();
+      const buf = await fetchAnalysisAudio(url);
+      if (!buf) return;
       const trims = await detectEdgeSilence(buf);
       if (trims && (trims.head > 0.05 || trims.tail > 0.05)) {
         setTrim(track.id, trims);
+        if (!useSettings.getState().skipSilence) return;
         const state = usePlayer.getState();
         const cur = state.queue[state.index];
         const a = el();
@@ -1174,7 +1206,7 @@ export function initAudioEngine(): void {
       if (cur && historyForId !== cur.id) {
         historyForId = cur.id;
         noteRecent(cur);
-        accum = { id: cur.id, playedMs: 0, pendingMs: 0, lastPos: el().currentTime };
+        accum = { id: cur.id, track: cur, playedMs: 0, pendingMs: 0, progressMs: 0, lastPos: el().currentTime };
         emitPlayEvent("start", cur, el().currentTime, 0, 0);
       } else if (cur) {
         emitPlayEvent("resume", cur, el().currentTime, (accum?.playedMs ?? 0) / 1000, 0);
@@ -1183,7 +1215,11 @@ export function initAudioEngine(): void {
     // Errors and natural ends must be caught on BOTH elements: after a
     // crossfade the other element becomes the session player.
     e.addEventListener("error", () => {
-      if (!speaks()) return;
+      if (!speaks()) {
+        const incoming = fade?.toId ?? armed?.toId;
+        if (!castFollower && incoming && e === standbyEl()) failIncoming(incoming);
+        return;
+      }
       const cur = usePlayer.getState().queue[usePlayer.getState().index];
       if (!cur || loadedId !== cur.id) return;
       handleFailure(cur);
@@ -1229,9 +1265,11 @@ export function initAudioEngine(): void {
       abortFade(false);
       stopPpRamp();
       flushAccum("stop");
-      void loadTrack(cur, state.playing);
+      void loadTrack(cur);
       return;
     }
+
+    if (armed && (state.seekNonce !== prev.seekNonce || state.repeat === "one" || state.queue[state.index + 1]?.id !== armed.toId)) abortFade(false);
 
     if (fade) {
       // Manual interference during a fade: anything other than pure play-state
@@ -1268,9 +1306,10 @@ export function initAudioEngine(): void {
           stopPpRamp();
           // Already on its way, it looks at `playing` when it arrives. A second load would throw
           // away the place in the song and cut the first one's play() off.
-          if (loadingId !== cur.id) void loadTrack(cur, true);
+          if (loadingId !== cur.id) void loadTrack(cur);
         }
       } else {
+        if (armed) abortFade(false);
         flushAccum("pause");
         const f = fade;
         if (f) {
@@ -1298,6 +1337,7 @@ export function initAudioEngine(): void {
 
     if (state.seekNonce !== prev.seekNonce) {
       disarmSilenceTail();
+      if (accum?.id === cur?.id) accum!.lastPos = state.position;
       moveWithin(cur?.id, state.position);
       const t = cur ? silenceTrims.get(cur.id) : null;
       if (t && t.tail > 0 && state.playing) armSilenceTail(t.tail);
@@ -1310,6 +1350,25 @@ export function initAudioEngine(): void {
   useSettings.subscribe(() => applySink());
   applyEq();
   useSettings.subscribe((st, prev) => {
+    if (st.recordListening !== prev.recordListening && accum) {
+      accumulate(accum.id, getPlaybackPosition(), prev.recordListening);
+      flushAccum("progress");
+    }
+    if (st.playbackSpeed !== prev.playbackSpeed || st.crossfadeSeconds !== prev.crossfadeSeconds || st.smartFade !== prev.smartFade || st.gapless !== prev.gapless || st.seamlessAlbums !== prev.seamlessAlbums || st.skipSilence !== prev.skipSilence) {
+      if (armed) abortFade(false);
+      failedArming = null;
+    }
+    if (st.skipSilence !== prev.skipSilence) {
+      disarmSilenceTail();
+      if (st.skipSilence) {
+        const state = usePlayer.getState(), cur = state.queue[state.index];
+        if (cur) {
+          requestSilenceAnalysis(cur);
+          const trim = silenceTrims.get(cur.id);
+          if (state.playing && trim?.tail) armSilenceTail(trim.tail);
+        }
+      }
+    }
     if (st.eqEnabled !== prev.eqEnabled || st.eqGains !== prev.eqGains || st.eqMode !== prev.eqMode || st.peq !== prev.peq) {
       applyEq();
     }
@@ -1372,10 +1431,10 @@ function onTrackEnded(): void {
     void a.play().catch(() => undefined);
     return;
   }
-  // Queue exhausted with repeat off: keep the music going if the user has
-  // AutoPlay on by pulling one more suggestion into the queue.
+  // Nothing after it, though the music goes on by itself (Autoplay, a run through the library): the next
+  // songs are in the queue long before (lib/goingOn.ts), unless the library had only just loaded.
   const atEnd = state.index >= state.queue.length - 1;
-  if (atEnd && state.repeat === "off" && useSettings.getState().autoplay) {
+  if (atEnd && goesOnNow()) {
     void autoplayNext();
     return;
   }
@@ -1395,40 +1454,20 @@ function onTrackEnded(): void {
 /** Guards against overlapping AutoPlay fetches when tracks end back-to-back. */
 let autoplaying = false;
 
-/**
- * AutoPlay: the queue ran out, so pick a song from the user's own library
- * (local files + Jellyfin) that this session hasn't played yet, append it
- * and jump straight to it.
- */
+/** The queue ran out before anything was put behind it: draw now (lib/goingOn.ts), and straight on to the first of them. */
 async function autoplayNext(): Promise<void> {
   if (autoplaying) return;
   autoplaying = true;
   try {
-    // The catalogue lists every song once (duplicates merged); only songs that can play right now.
+    const { queue } = usePlayer.getState();
+    // The catalogue lists every song once (duplicates merged).
     const catalog = useCatalog.getState();
-    const pool = (catalog.loaded ? catalog.tracks : await loadAllLibraryTracks()).filter((t) => trackAvailable(t));
-    const state = usePlayer.getState();
-    // Never append a track the queue already holds. "Don't repeat
-    // suggestions" additionally keeps everything from recent history out.
-    // By song, not by copy: a song queued as its Jellyfin copy is the same song as its local file.
-    const heard = new Set(state.queue.map((t) => songKey(t.id)));
-    if (useSettings.getState().dontRepeatSuggestions) {
-      for (const t of useLibrary.getState().history) heard.add(songKey(t.id));
-    }
-    const fresh = pool.filter((t) => !heard.has(songKey(t.id)));
-    const from = fresh.length ? fresh : pool;
-    const pick = from[Math.floor(Math.random() * from.length)];
-    if (!pick) {
-      usePlayer.setState({ playing: false });
-      return;
-    }
-    state.addToQueue(pick);
-    usePlayer.setState({
-      index: usePlayer.getState().queue.length - 1,
-      playing: true,
-      position: 0,
-      error: null,
-    });
+    const all = catalog.loaded ? catalog.tracks : await loadAllLibraryTracks();
+    // Something else was started while the library was being read.
+    if (usePlayer.getState().queue !== queue) return;
+    drawAhead(playsByItself(all));
+    const { index, queue: now } = usePlayer.getState();
+    usePlayer.setState(now[index + 1] ? { index: index + 1, playing: true, position: 0, error: null } : { playing: false });
   } catch {
     usePlayer.setState({ playing: false });
   } finally {
@@ -1441,10 +1480,10 @@ export function engineBoot(): void {
   initAudioEngine();
   const state = usePlayer.getState();
   const cur = state.queue[state.index] ?? null;
-  if (cur) void loadTrack(cur, false);
+  if (cur) void loadTrack(cur);
 }
 
-async function loadTrack(track: Track | null, autoplay: boolean): Promise<void> {
+async function loadTrack(track: Track | null): Promise<void> {
   if (!elements) return;
   disarmSilenceTail();
   // A fresh load is a new playback session: any arming still waiting on a
@@ -1475,10 +1514,10 @@ async function loadTrack(track: Track | null, autoplay: boolean): Promise<void> 
     duration: track.duration || 0,
   });
   requestSilenceAnalysis(track);
-  await loadUrl(track, autoplay);
+  await loadUrl(track);
 }
 
-async function loadUrl(track: Track, autoplay: boolean): Promise<void> {
+async function loadUrl(track: Track): Promise<void> {
   if (!elements) return;
   const turn = ++loadTurn;
   loadingId = track.id;
@@ -1506,7 +1545,7 @@ async function loadUrl(track: Track, autoplay: boolean): Promise<void> {
     a.src = src;
     loadedId = track.id;
     loadingId = null;
-    const trim = silenceTrims.get(track.id);
+    const trim = useSettings.getState().skipSilence ? silenceTrims.get(track.id) : undefined;
     if (pendingSeek > 0) {
       try {
         a.currentTime = pendingSeek;
@@ -1523,7 +1562,8 @@ async function loadUrl(track: Track, autoplay: boolean): Promise<void> {
     }
     applySpeed();
     updateMediaSession(track);
-    if (autoplay || usePlayer.getState().playing) {
+    // The user's latest intent wins over the play request that began this asynchronous load.
+    if (usePlayer.getState().playing) {
       await a.play();
     } else {
       usePlayer.setState({ buffering: false });
@@ -1590,7 +1630,7 @@ function handleFailure(track: Track, err?: unknown): void {
         failedVersions.add(playingFrom.id);
         // The failed source says nothing more; `playing` decides when the new one is there.
         loadedId = null;
-        void loadUrl(track, false);
+        void loadUrl(track);
         return;
       }
     }
@@ -1598,7 +1638,7 @@ function handleFailure(track: Track, err?: unknown): void {
   if (retryCount < 1 && reason !== "unreachable") {
     retryCount += 1;
     loadedId = null;
-    void loadUrl(track, false);
+    void loadUrl(track);
     return;
   }
   consecutiveFailures += 1;
@@ -1787,7 +1827,9 @@ function setupAudioOutputWatch(): void {
         const snap = snapshotOutputs(await md.enumerateDevices(), sink);
         // Playing is read after the await — it may have moved while enumerating.
         if (outputChangeAction(prev, snap, usePlayer.getState().playing, sink) === "pause") {
-          usePlayer.getState().setPlaying(false);
+          // Music on a network player or a followed device isn't heard here: it plays on there (a kitchen
+          // shown on this computer stopped when its headset went, 2026-12-06).
+          if (!castFollower) usePlayer.getState().setPlaying(false);
           if (sink) {
             // The chosen device is gone; fall back to the system default so
             // the next resume is audible instead of routing into the void.

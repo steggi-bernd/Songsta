@@ -5,10 +5,12 @@
 import Player from "../modules/media3-player";
 import { BACKUP_FILES, backupFileName, foldersToPick, makeBackup, MAX_BACKUP_BYTES, readBackup, restoreFiles, type BackupProblem, type PhoneBackup } from "./backup";
 import { APP_VERSION } from "./newVersion";
-import { holdFiles, readJson, writeJson } from "./storage";
+import { readJson, restoreJsonFiles } from "./storage";
 import { useAlbumEdits, writeAlbumPicture } from "./stores/albumEdits";
 import { useLocalMusic } from "./stores/localMusic";
-import { stopSync } from "./sync";
+import { startSync, stopSync, syncRecordingDeviceId, useSync } from "./sync";
+import { useReplay } from "./stores/replay";
+import { useListens } from "./stores/listens";
 
 /** The phone's files a backup is made of, as they are now. */
 async function readFiles(): Promise<Record<string, unknown>> {
@@ -25,7 +27,12 @@ async function readFiles(): Promise<Record<string, unknown>> {
 export async function exportBackup(): Promise<string | null> {
   const target = await Player.pickSaveDocument(backupFileName(new Date()), "application/json");
   if (!target) return null;
-  const files = await readFiles();
+  await Promise.all([useReplay.getState().load(), useListens.getState().load()]);
+  const replay = useReplay.getState();
+  replay.snapshot("Backup", replay.owner ?? syncRecordingDeviceId());
+  const listens = useListens.getState();
+  const history = JSON.parse(JSON.stringify({ "replay.json": useReplay.getState(), "listens.json": listens.listens, "listens-shared.json": { server: listens.server, sentCount: listens.sentCount, sentFloor: listens.sentFloor, readUpTo: listens.readUpTo, generation: listens.generation, listens: listens.shared } }));
+  const files = { ...await readFiles(), ...history };
   const backup = makeBackup({
     read: (name) => files[name] ?? null,
     picture: (key) => useAlbumEdits.getState().coverData(key),
@@ -51,10 +58,11 @@ export async function pickBackup(): Promise<PhoneBackup | BackupProblem | "unrea
  * the app starts anew with them (Player.restartApp). Answers the music folders to pick again.
  */
 export async function restoreBackup(backup: PhoneBackup): Promise<string[]> {
-  stopSync();
   const files = await readFiles();
   const out = restoreFiles(backup, { read: (name) => files[name] ?? null, placePicture: writeAlbumPicture });
-  for (const [name, value] of Object.entries(out)) writeJson(name, value);
-  holdFiles();
+  const wasRunning = useSync.getState().status !== "off";
+  stopSync();
+  try { restoreJsonFiles(out); }
+  catch (error) { if (wasRunning) void startSync().catch(() => undefined); throw error; }
   return foldersToPick(backup, useLocalMusic.getState().folders);
 }

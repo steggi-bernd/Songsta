@@ -26,10 +26,18 @@ export interface Listen {
   album: string;
   /** the song's length, seconds */
   duration: number;
+  /** Exact imported time; older journals only kept rounded seconds. */
+  ms?: number;
   /** another device's play, taken from the shared history: which device, what it's called, what it is */
   device?: string;
   deviceName?: string;
   deviceKind?: "phone" | "computer";
+  /** Imported history is kept here, never uploaded again under this install's identity. */
+  localOnly?: boolean;
+  /** A legacy backup did not contain a matching journal for its monthly totals. */
+  replayExcluded?: boolean;
+  /** Source identity retained by a backup so the same server journal entry can be recognised. */
+  originDevice?: string;
 }
 
 const FILE = "listens.jsonl";
@@ -149,6 +157,10 @@ function readLine(line: string): Listen | null {
       artist: String(l.artist ?? ""),
       album: String(l.album ?? ""),
       duration: Number(l.duration) || 0,
+      ...(l.localOnly === true ? { localOnly: true } : {}),
+      ...(l.replayExcluded === true ? { replayExcluded: true } : {}),
+      ...(typeof l.originDevice === "string" && l.originDevice ? { originDevice: l.originDevice.slice(0, 160) } : {}),
+      ...(typeof l.ms === "number" && Number.isFinite(l.ms) && l.ms >= 0 ? { ms: l.ms } : {}),
       ...(typeof l.device === "string" && l.device
         ? { device: l.device, deviceName: String(l.deviceName ?? ""), ...(l.deviceKind === "phone" || l.deviceKind === "computer" ? { deviceKind: l.deviceKind } : {}) }
         : {}),
@@ -209,7 +221,7 @@ function remember(lines: string[]): void {
  */
 export async function ownListensFrom(from: number, max: number): Promise<{ listens: Listen[]; total: number }> {
   await flushListens();
-  const own = readAll().filter((l) => !l.device);
+  const own = readAll().filter((l) => !l.device && !l.localOnly);
   const start = Math.max(0, Math.floor(from) || 0);
   return { listens: own.slice(start, start + Math.max(1, Math.min(1000, Math.floor(max) || 500))), total: own.length };
 }
@@ -227,7 +239,7 @@ let remoteKeys: Set<string> | null = null;
  */
 export async function noteRemoteListens(listens: SharedListen[], devices: Record<string, ListenDevice>): Promise<SharedListen[]> {
   await flushListens();
-  remoteKeys ??= new Set(readAll().filter((l) => l.device).map((l) => listenKey(l.device as string, l)));
+  remoteKeys ??= new Set(readAll().filter((l) => l.device || (l.localOnly && l.originDevice)).map((l) => listenKey((l.device || l.originDevice) as string, l)));
   const keys = remoteKeys;
   // Looked up and written in one go, after any write under way: the same play arriving twice at once
   // is new only once, and written once (Codex's review of these fixes).
@@ -242,7 +254,7 @@ export async function noteRemoteListens(listens: SharedListen[], devices: Record
     if (!fresh.length) return fresh;
     const lines = fresh.map((l) => {
       const from = devices[l.device];
-      return JSON.stringify({ at: l.at, id: l.id, title: l.title, artist: l.artist, album: l.album ?? "", duration: Math.round(l.ms / 1000), device: l.device, deviceName: from?.name ?? "", ...(from?.kind ? { deviceKind: from.kind } : {}) });
+      return JSON.stringify({ at: l.at, id: l.id, title: l.title, artist: l.artist, album: l.album ?? "", duration: Math.round(l.ms / 1000), ms: l.ms, device: l.device, deviceName: from?.name ?? "", ...(from?.kind ? { deviceKind: from.kind } : {}) });
     });
     await append(lines);
     for (const key of seen) keys.add(key);
@@ -254,6 +266,34 @@ export async function noteRemoteListens(listens: SharedListen[], devices: Record
     () => undefined
   );
   return run;
+}
+
+/** The estimates already folded into the legacy Replay buckets, grouped by source device. */
+export function remoteListensForReplay() {
+  return readAll().filter((l) => !!l.device && !l.replayExcluded).map((l) => ({ ...l, ms: l.ms ?? l.duration * 1000 }));
+}
+
+export async function journalForBackup(): Promise<Listen[]> {
+  await flushListens();
+  if (pending.length) throw new Error("Listening history could not be saved");
+  return JSON.parse(JSON.stringify(readAll()));
+}
+
+export function journalFromBackup(raw: unknown, legacy = false): string {
+  if (!Array.isArray(raw)) throw new Error("Malformed listening journal in backup");
+  const seen = new Set<string>(), lines: string[] = [];
+  for (const row of raw) {
+    const listen = readLine(JSON.stringify(row));
+    if (!listen || !Number.isFinite(listen.at) || listen.at < 0 || !Number.isFinite(listen.duration) || listen.duration < 0) throw new Error("Malformed listening journal in backup");
+    const key = lineKey(listen); if (seen.has(key)) continue; seen.add(key);
+    lines.push(JSON.stringify({ ...listen, localOnly: true, ...(legacy ? { replayExcluded: true } : {}) }));
+  }
+  return lines.length ? lines.join("\n") + "\n" : "";
+}
+
+/** Called only after all restored files have committed together. */
+export function reloadJournalAfterRestore(): void {
+  dropPendingListens(); cache = null; remoteKeys = null; cutShort = false; endChecked = false;
 }
 
 /** Newest first, a page at a time: the listens before `before` (ms), and whether older ones exist. */

@@ -201,7 +201,7 @@ export function HomeScreen() {
           <Speaker size={23} color={colors.ink} />
         </Pressable>
         {/* The profile button where Settings was (mockup D): Settings is in its menu, a newer version dotted on it. */}
-        <ProfileButton dot={!!newer} />
+        <ProfileButton dot={!!newer} newer={newer} />
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
         <Chip label={T("All")} active={filter === "all"} onPress={() => setFilter("all")} />

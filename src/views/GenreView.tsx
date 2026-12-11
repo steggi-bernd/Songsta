@@ -1,6 +1,8 @@
 /**
  * One genre of the library as a page: every song tagged with it (not the
- * home page's 50-song mix), its albums newest first, play and shuffle.
+ * home page's 50-song mix), its albums newest first, play and shuffle. The songs stand in a varied order that
+ * holds through the day — artists spread out, an artist's albums taking turns — so Play doesn't go album by
+ * album (the user, 2026-12-05: "keine wände des gleichen albums"); the album column's head orders them by album.
  * Opened from Explore's genre list. Below the header, the library's genres under this one and close to it
  * in the genre graph (lib/genreGraph.ts), and the closest ones' albums, each under its own genre's name:
  * related isn't the same, and no song is given a genre it doesn't have (2026-11-27).
@@ -16,6 +18,7 @@ import { genresOfTrack } from "../lib/albumGenres";
 import { plural } from "../lib/format";
 import { T } from "../lib/i18n";
 import { genreNeighbours } from "../lib/genreGraph";
+import { seededRandom, spreadTracks } from "../lib/variety";
 import { useUI } from "../stores/ui";
 import type { LibGenre } from "../lib/catalogBuild";
 
@@ -34,13 +37,14 @@ export function GenreView({ param }: { param: string }) {
     () => (genre ? albums.filter((a) => a.tracks.some((t) => genresOfTrack(t).some((g) => genreKey(g) === genreKey(genre.name)))).sort(newestFirst) : []),
     [albums, genre]
   );
-  // Album by album, each in its own order — the way the shelf above lists them.
+  // The albums' songs and the loose ones, varied: the same order all day, another tomorrow.
   const songs = useMemo(() => {
     if (!genre) return [];
     const inGenre = new Set(genre.tracks.map((t) => t.id));
     const listed = own.flatMap((a) => a.tracks.filter((t) => inGenre.has(t.id)));
     const seen = new Set(listed.map((t) => t.id));
-    return [...listed, ...genre.tracks.filter((t) => !seen.has(t.id))];
+    const d = new Date();
+    return spreadTracks([...listed, ...genre.tracks.filter((t) => !seen.has(t.id))], seededRandom(`genre:${genre.key}|${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`));
   }, [genre, own]);
 
   // The graph's neighbours that the library has, as its own genres (their pages, their counts).

@@ -11,6 +11,7 @@ import { useMomentScores } from "../lib/moments";
 import { energyOf, soundOf, useSound } from "../stores/sound";
 import { skipsOf } from "../stores/skips";
 import { songKey, useCatalog, useFreshPlayCounts } from "../stores/catalog";
+import { useLibrary } from "../stores/library";
 import { T } from "../lib/i18n";
 
 export function MixView({ param }: { param: string }) {
@@ -20,13 +21,15 @@ export function MixView({ param }: { param: string }) {
   const moment = useMomentScores();
   const sound = useSound((s) => s.facts);
   const voted = useAlbumGenres((s) => s.voted);
+  const liked = useLibrary((s) => s.liked);
+  const likedKeys = useMemo(() => new Set(liked.map((t) => songKey(t.id))), [liked]);
   const mix = useMemo(
     () =>
       param === "moment"
         ? inFlow(momentMix(tracks, moment.scores, songKey, moment.at || Date.now()), (t) => soundOf(t, sound), (t) => skipsOf(t.id))
-        : mixById(param, tracks, playCounts, { energyOf: (t) => energyOf(t, sound), sound: (t) => soundOf(t, sound), skips: (t) => skipsOf(t.id), genres: genresOfTrack }),
+        : mixById(param, tracks, playCounts, { energyOf: (t) => energyOf(t, sound), sound: (t) => soundOf(t, sound), skips: (t) => skipsOf(t.id), genres: genresOfTrack, liked: (t) => likedKeys.has(songKey(t.id)) }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [param, tracks, playCounts, moment.scores, moment.at, sound, voted]
+    [param, tracks, playCounts, moment.scores, moment.at, sound, voted, likedKeys]
   );
 
   if (!loaded) return null;

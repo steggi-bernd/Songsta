@@ -17,6 +17,8 @@ Die neun Wörterbücher aus [localization/intl-first-pass-2026-11-23](https://gi
 
 Jedes importierte Wörterbuch enthält die 2.045 Schlüssel des Fork-Snapshots. Deutsch enthält zusätzlich die 84 neueren lokalen Schlüssel, unter anderem für Song DNA, Passagensuche und Genre-Bearbeitung. Diese Ergänzungen wurden beim Import erhalten. In den anderen Sprachpaketen fehlen sie derzeit; dort erscheint der englische Quelltext. Die Angabe „2.045 Schlüssel“ bedeutet deshalb keine vollständige Übersetzung aller aktuellen Funktionen.
 
+Nachtrag 6. Dezember 2026: Die sieben übersetzten Sprachen haben 368 neuere Texte bekommen, unter anderem für Profile, Koppeln, Song DNA, Genres und die Playlist-Bearbeitung. Grundlage war ein geprüfter und überarbeiteter Übersetzungsentwurf. Die Texte stehen jeweils am Ende der Sprachdatei. Ohne Übersetzung bleiben die rund 40 Texte des Spotify-Imports und alles, was nach dem 5. Dezember dazugekommen ist. Diese Texte erscheinen weiterhin englisch. Deutsche Altschlüssel, die der Code nicht mehr verwendet, wurden nicht übersetzt.
+
 Englisch verwendet nun ebenfalls das vollständige Wörterbuch: redaktionelle Verbesserungen werden als Werte angezeigt, ohne die bisherigen englischen Lookup-Schlüssel zu verändern. Fünf im englischen Draft nicht aufgelöste `swipe.*`-Werte wurden durch die bisherigen lesbaren Beschriftungen ersetzt.
 
 Die Sprachdateien bleiben ein redaktioneller Erststand. Eine Prüfung durch Muttersprachler und die Sichtprüfung auf den jeweiligen Mobilgeräten stehen aus.
@@ -39,7 +41,13 @@ Tutorial-Entwürfe und die 110 Varianten aus dem Replay-Design werden nicht paus
 
 ## Prüfung
 
-`tests/i18n.test.mjs` prüft alle neun Wörterbücher auf Schlüsselabdeckung, doppelte oder leere Einträge und exakt gleiche Platzhalter. Hinzu kommen Sprachwahl, Persistenz, regionale Varianten, russische Pluralformen, CJK-Zähltexte und die vollständigen Replay-Meldungen. Desktop und Handy haben eigene TypeScript-Prüfungen.
+Nachtrag vom 11. Dezember: Die 162 Texte, die seit der Dezember-Durchsicht dazugekommen waren (die Home-Assistant-Seite, mehrere Spotify-Playlists auf einmal und „Alles mischen“), sind in allen sieben Sprachen übersetzt, mit der Anrede, den Anführungszeichen und den festen Begriffen der Durchsicht. Dazu kommt die Sortierrichtung im Tooltip von Entdecken („aufsteigend“, „absteigend“), die bisher englisch im Code stand. Der Audit (`node scripts/qa-i18n-audit.mjs`) meldet 2.488 Texte, 0 fehlende und 0 Platzhalterfehler; `tests/i18n.test.mjs` besteht. Die 30 Texte der Home-Assistant-Integration selbst gibt es weiter nur auf Englisch und Deutsch; Home Assistant zeigt in den anderen Sprachen Englisch.
+
+Smart-Home-Nachtrag vom 6. Dezember: Der Audit erfasste damals 2.481 direkte App-Schlüssel und 155 fehlende Schlüssel in jeweils sieben Sprachen (1.085 Einträge), einschließlich der neuen HA-Seite. Deutsch bleibt bei den statisch erfassten Pflichttexten vollständig; Platzhalterfehler wurden keine gefunden. Die inzwischen vorhandene native HA-Komponente hat eine separate Inventur: 30/30 englische/deutsche Einträge sind vollständig, eigene Dateien für die sieben anderen App-Sprachen fehlen dort noch. Die vollständigen Listen stehen in [FEHLENDE-UEBERSETZUNGEN.md](FEHLENDE-UEBERSETZUNGEN.md); die aktuelle Testabnahme in [SMART-HOME-TESTS.md](SMART-HOME-TESTS.md). Die nachstehenden früheren Zahlen dokumentieren ältere Zwischenstände.
+
+Vorheriger Nachtrag vom 6. Dezember: Der frühere Audit erfasste 2.372 direkte Schlüssel mit 46 fehlenden Schlüsseln in jeweils sieben Sprachen (322 Einträge). Sein Gesamtlauf bestand 1.720/1.720 Fälle. Dieser Stand und die unten genannten Importläufe bleiben historische Nachweise; die verlinkte Lückenliste enthält inzwischen die oben beschriebene neue HA-Inventur.
+
+`tests/i18n.test.mjs` prüft alle neun Wörterbücher auf Schlüsselabdeckung, doppelte oder leere Einträge und exakt gleiche Platzhalter. Neuere Schlüssel darf jede Sprache haben, aber nur solche, die es auch im deutschen Wörterbuch gibt. Hinzu kommen Sprachwahl, Persistenz, regionale Varianten, russische Pluralformen, CJK-Zähltexte und die vollständigen Replay-Meldungen. Desktop und Handy haben eigene TypeScript-Prüfungen.
 
 Bei der Integration geprüft: Produktionsbuild, beide TypeScript-Prüfungen, 17 gezielte Lokalisierungs-/Replay-Tests und ein Electron-Starttest. In einem isolierten Profil wurden alle neun Sprachen über den tatsächlichen Sprachwahlschalter der gebauten Desktop-Oberfläche aktiviert, einschließlich übersetzter Einstellungen und ohne horizontalen Seitenüberlauf. Das ersetzt keine Sichtprüfung aller Ansichten oder eine Prüfung auf echten Handys.
 

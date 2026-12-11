@@ -21,7 +21,7 @@ import { VolumeBar } from "../components/VolumeBar";
 import { canSwitchOff, inputCode, inputName, looksLikeATv, matchesQuery, PLAY_AHEAD_MAX_MS, PLAY_AHEAD_STEP_MS, plural, RECEIVER_INPUTS, type RemoteDevice, type Track } from "../shared";
 import { isAround, useDevices } from "../stores/devices";
 import { likedSongIds, useLibrary } from "../stores/library";
-import { endSecondStream, startSecondStream, usePlayer } from "../stores/player";
+import { endSecondStream, startSecondStream, tellDevice, usePlayer } from "../stores/player";
 import { playlistTracks, usePlaylists } from "../stores/playlists";
 import { showDialog, toast, useOverBottomBar } from "../stores/popups";
 import { feel, useSettings } from "../stores/settings";
@@ -268,8 +268,97 @@ function FollowedCard() {
   );
 }
 
-/** What a device, or several, should play: without leaving this page. */
-function MusicSheet({ devices, onClose, onBrowse }: { devices: FoundDevice[]; onClose: () => void; onBrowse: () => void }) {
+/** A room of Home Assistant's (mockup p-ha-b2, B1): what plays there with its buttons, or its speakers and "Choose music". */
+function RoomCard({ area, speakers, width, onMusic }: { area: string; speakers: RemoteDevice[]; width: number; onMusic: (d: RemoteDevice) => void }) {
+  const remote = usePlayer((s) => s.remote);
+  const followedSong = usePlayer((s) => s.queue[s.index]);
+  const remoteVolume = usePlayer((s) => s.remoteVolume);
+  const byId = useLibrary((s) => s.byId);
+  const press = (run: () => void) => () => {
+    feel("tick");
+    run();
+  };
+  const there = speakers.find((d) => d.id === remote?.id && d.presence.track) ?? speakers.find((d) => d.presence.playing && d.presence.track);
+  if (there?.presence.track) {
+    // Shown by this phone: its own buttons steer it. Playing by itself: a word for it.
+    const followed = there.id === remote?.id;
+    const ink = colors.onAccent;
+    const wire = there.presence.track;
+    const song = followed && followedSong ? followedSong : byId.get(wire.id);
+    const playing = followed ? !!remote?.playing : there.presence.playing;
+    const { toggle, next, previous, setRemoteVolume } = usePlayer.getState();
+    const room = there.presence.room;
+    const line = [there.presence.context, room?.by === "voice" ? T("by voice") : ""].filter(Boolean).join(" · ");
+    return (
+      <View style={[styles.card, styles.cardMain, { width }]}>
+        <View style={styles.cardHead}>
+          <Text numberOfLines={1} style={[styles.roomName, { color: ink }]}>
+            {area}
+          </Text>
+          <Text numberOfLines={1} style={[styles.roomPlayer, { color: ink }]}>
+            {room?.player ?? there.presence.name}
+          </Text>
+        </View>
+        <View style={styles.roomSong}>
+          <Cover uri={song?.thumb} size={44} radius={6} />
+          <View style={styles.cardText}>
+            <Text numberOfLines={1} style={[styles.cardName, { color: ink }]}>
+              {wire.title}
+            </Text>
+            <Text numberOfLines={1} style={[styles.cardLine, { color: "rgba(18,11,36,0.72)" }]}>
+              {line || wire.artist}
+            </Text>
+          </View>
+        </View>
+        <View style={styles.cardControls}>
+          <Pressable onPress={press(followed ? previous : () => tellDevice(there.id, { action: "previous" }))} accessibilityLabel={T("Previous")} hitSlop={8} style={styles.cardButton}>
+            <SkipBack size={22} color={ink} fill={ink} />
+          </Pressable>
+          <Pressable onPress={press(followed ? toggle : () => tellDevice(there.id, { action: playing ? "pause" : "play" }))} accessibilityLabel={playing ? T("Pause") : T("Play")} hitSlop={8} style={[styles.cardPlay, { backgroundColor: ink }]}>
+            {playing ? <Pause size={20} color={colors.accent} fill={colors.accent} /> : <Play size={20} color={colors.accent} fill={colors.accent} />}
+          </Pressable>
+          <Pressable onPress={press(followed ? next : () => tellDevice(there.id, { action: "next" }))} accessibilityLabel={T("Next")} hitSlop={8} style={styles.cardButton}>
+            <SkipForward size={22} color={ink} fill={ink} />
+          </Pressable>
+        </View>
+        {followed && remoteVolume !== null && (
+          <View style={styles.memberRow}>
+            <Volume2 size={16} color={ink} />
+            <VolumeBar value={remoteVolume} ink={ink} onChange={setRemoteVolume} />
+          </View>
+        )}
+      </View>
+    );
+  }
+  return (
+    <View style={[styles.card, styles.roomIdle, { width }]}>
+      <Text numberOfLines={1} style={[styles.roomName, { color: colors.ink }]}>
+        {area}
+      </Text>
+      <View style={styles.roomChips}>
+        {speakers.map((d) => {
+          const name = d.presence.room?.player ?? d.presence.name;
+          const off = d.presence.room?.state === "off" || d.presence.room?.state === "unavailable";
+          return (
+            <Pressable key={d.id} onPress={press(() => void sendMusicToDevice(d.id, d.presence.name))} accessibilityLabel={d.presence.name} style={styles.roomChip}>
+              {/\b(?:tv|cast|chromecast|fernseher)\b/i.test(name) ? <Tv size={14} color={colors.ink} /> : <Speaker size={14} color={colors.ink} />}
+              <Text numberOfLines={1} style={styles.roomChipText}>
+                {off ? `${name} · ${T("Off")}` : name}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      <Pressable onPress={press(() => onMusic(speakers[0]))} accessibilityRole="button" style={styles.roomButton}>
+        <Play size={14} color={colors.base} fill={colors.base} />
+        <Text style={styles.roomButtonText}>{T("Choose music")}</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+/** What a device, or several, should play: without leaving this page. A room of Home Assistant's gets its list sent. */
+function MusicSheet({ devices, room, onClose, onBrowse }: { devices: FoundDevice[]; room?: RemoteDevice; onClose: () => void; onBrowse: () => void }) {
   const insets = useSafeAreaInsets();
   const data = useLibrary((s) => s.data);
   const shownTracks = useLibrary((s) => s.tracks);
@@ -297,7 +386,7 @@ function MusicSheet({ devices, onClose, onBrowse }: { devices: FoundDevice[]; on
     if (query.trim()) for (const t of shownTracks) if (matchesQuery(t, query)) out.push({ key: t.id, title: t.title, line: T("Song · {artist}", { artist: t.artist }), tracks: [t], art: <Cover uri={t.thumb} size={48} /> });
     return out;
   }, [query, queue, index, data, shownTracks, byId, albums, playlists]);
-  const label = devices.map((d) => deviceName(d, names)).join(" + ");
+  const label = room ? room.presence.name : devices.map((d) => deviceName(d, names)).join(" + ");
   return (
     <Modal visible transparent animationType="slide" statusBarTranslucent onRequestClose={onClose}>
       <View style={[styles.musicSheet, { paddingTop: insets.top + 6 }]}>
@@ -315,6 +404,7 @@ function MusicSheet({ devices, onClose, onBrowse }: { devices: FoundDevice[]; on
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
           ListHeaderComponent={
+            room ? undefined : (
             <Pressable onPress={onBrowse} style={styles.musicRow}>
               <View style={styles.sheetIcon}>
                 <Search size={22} color={colors.ink} />
@@ -324,12 +414,15 @@ function MusicSheet({ devices, onClose, onBrowse }: { devices: FoundDevice[]; on
                 <Text style={styles.musicRowLine}>{T("Whatever you start next plays there")}</Text>
               </View>
             </Pressable>
+            )
           }
           renderItem={({ item }) => (
             <Pressable
               onPress={() => {
                 onClose();
-                void startOwnMusicOn(devices, item.tracks);
+                if (room) {
+                  if (!usePlayer.getState().playOn(room.id, item.tracks, 0)) toast(T("{name} can't be reached right now", { name: room.presence.name }));
+                } else void startOwnMusicOn(devices, item.tracks);
               }}
               style={styles.musicRow}
             >
@@ -477,6 +570,7 @@ export function DevicesScreen() {
   /** choosing several at once; a tap on a tile then only marks it */
   const [choosing, setChoosing] = useState<Set<string> | null>(null);
   const [musicFor, setMusicFor] = useState<FoundDevice[] | null>(null);
+  const [musicForRoom, setMusicForRoom] = useState<RemoteDevice | null>(null);
 
   useEffect(() => {
     void scanDevices();
@@ -491,7 +585,15 @@ export function DevicesScreen() {
   const taken = new Set(zones.flatMap((z) => z.members.map((m) => m.id)));
   const free = found.filter((d) => canPlay(d) && !taken.has(d.id));
   const pairOnly = found.filter((d) => !canPlay(d));
-  const around = others.filter(isAround);
+  // Home Assistant's speakers, as rooms (sync-server/ha.mjs); the other devices are the ones running Songsta.
+  const rooms = others.filter((d) => isAround(d) && d.presence.kind === "room");
+  const around = others.filter((d) => isAround(d) && d.presence.kind !== "room");
+  const roomAreas = new Map<string, RemoteDevice[]>();
+  for (const d of rooms) {
+    const area = d.presence.room?.area || d.presence.name;
+    roomAreas.set(area, [...(roomAreas.get(area) ?? []), d]);
+  }
+  const remoteRoom = !!remote && rooms.some((d) => d.id === remote.id);
   const phoneInGroup = taken.has(THIS_PHONE.id);
   const hereActive = (!remote && !device) || phoneInGroup;
   const chosenDevices = (): FoundDevice[] => {
@@ -657,13 +759,21 @@ export function DevicesScreen() {
             {playing && <Volume2 size={18} color="#5EEAD4" />}
           </LinearGradient>
         )}
-        {(zones.length > 0 || !!remote) && (
+        {(zones.length > 0 || (!!remote && !remoteRoom)) && (
           <View style={styles.cards}>
-            <FollowedCard />
+            {!remoteRoom && <FollowedCard />}
             {zones.map((z) => (
               <ZoneCard key={z.id} zone={z} onMenu={() => zoneMenu(z)} />
             ))}
           </View>
+        )}
+
+        {roomAreas.size > 0 && (
+          <Section title={T("Rooms")}>
+            {[...roomAreas].map(([area, speakers]) => (
+              <RoomCard key={area} area={area} speakers={speakers} width={width - SIDE * 2 - ROOM_PAD * 2} onMusic={setMusicForRoom} />
+            ))}
+          </Section>
         )}
 
         <Section title={T("This phone")}>
@@ -841,6 +951,7 @@ export function DevicesScreen() {
       )}
 
       {!!musicFor && <MusicSheet devices={musicFor} onClose={() => setMusicFor(null)} onBrowse={() => browseFor(musicFor)} />}
+      {!!musicForRoom && <MusicSheet devices={[]} room={musicForRoom} onClose={() => setMusicForRoom(null)} onBrowse={() => setMusicForRoom(null)} />}
 
       <TimingSheet device={timing} onClose={() => setTiming(null)} />
       <PlugSheet device={plugging} receivers={receivers} onPair={(d) => void pair(d)} onClose={() => setPlugging(null)} />
@@ -905,6 +1016,15 @@ const styles = StyleSheet.create({
   cardButton: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
   cardPlay: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center" },
   memberRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 8, minHeight: 34 },
+  roomName: { flex: 1, fontSize: 17, fontWeight: "800" },
+  roomPlayer: { fontSize: 12, fontWeight: "700", marginLeft: 8, marginTop: 3, maxWidth: "45%" },
+  roomSong: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 8 },
+  roomIdle: { backgroundColor: "#222225" },
+  roomChips: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 8 },
+  roomChip: { flexDirection: "row", alignItems: "center", gap: 6, height: 30, paddingHorizontal: 10, borderRadius: 15, backgroundColor: colors.chip, maxWidth: "100%" },
+  roomChipText: { color: colors.ink, fontSize: 12.5, fontWeight: "600", flexShrink: 1 },
+  roomButton: { flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: 6, height: 34, paddingHorizontal: 14, borderRadius: 17, backgroundColor: colors.ink, marginTop: 10 },
+  roomButtonText: { color: colors.base, fontSize: 13.5, fontWeight: "700" },
   memberName: { width: 82, fontSize: 13 },
   noVolume: { flex: 1, fontSize: 12 },
   section: { marginTop: 14, marginHorizontal: SIDE, padding: ROOM_PAD, paddingTop: 12, borderRadius: 20, backgroundColor: "#141416" },

@@ -1,0 +1,78 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Find Songsta's sync service",
+        "description": "Songsta's sync service runs next to your Jellyfin server. It wasn't found by itself: give its address.",
+        "data": {
+          "url": "Address of the sync service"
+        },
+        "data_description": {
+          "url": "For example http://192.168.1.10:8196"
+        }
+      },
+      "code": {
+        "title": "Link Songsta",
+        "description": "Found Songsta's sync service at {url}.\n\nIn Songsta on your computer, open Settings → Extensions → Home Assistant → Connect, and enter the six-digit code shown there.",
+        "data": {
+          "code": "Code from Songsta"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Link Songsta again",
+        "description": "Songsta at {url} no longer takes this Home Assistant's key: it was disconnected there, or another Home Assistant was linked.\n\nGet a new code in Songsta (Settings → Extensions → Home Assistant) and enter it here.",
+        "data": {
+          "code": "Code from Songsta"
+        }
+      }
+    },
+    "error": {
+      "invalid_url": "That isn't an address.",
+      "cannot_connect": "Nothing answers there.",
+      "no_home_assistant": "This sync service has no Home Assistant link yet: update it.",
+      "invalid_code": "That code doesn't fit. Codes hold for ten minutes and work once.",
+      "too_many_tries": "Too many wrong codes: try again in a few minutes."
+    },
+    "abort": {
+      "already_configured": "Songsta is already set up.",
+      "reauth_successful": "Linked again."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "now_playing": {
+        "name": "Now playing"
+      }
+    }
+  },
+  "services": {
+    "play": {
+      "name": "Play",
+      "description": "Plays a mix, a playlist, your liked songs, an album, an artist or a song from Songsta, by name.",
+      "fields": {
+        "what": {
+          "name": "What",
+          "description": "A name as you'd say it: \"Morgen-Mix\", \"Lange Abende\", \"Lieblingssongs\", an album, an artist or a song."
+        },
+        "shuffle": {
+          "name": "Shuffle",
+          "description": "Shuffled. Without it, liked songs and artists are shuffled, everything else plays in order."
+        }
+      }
+    },
+    "play_mix": {
+      "name": "Start a mix",
+      "description": "Starts one of Songsta's mixes; without a name, the mix of the moment: what you usually play around now.",
+      "fields": {
+        "mix": {
+          "name": "Mix",
+          "description": "The mix's name. Empty for the mix of the moment."
+        },
+        "shuffle": {
+          "name": "Shuffle",
+          "description": "Shuffled."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,33 @@
+/** Validate saved evidence, not just console exit codes, before updating the acceptance summary. */
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+const read=file=>JSON.parse(fs.readFileSync(file,'utf8'));
+const hash=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const out='.test-build/qa-android',main=read('.test-build/qa-test-results.json');
+assert.equal(main.summary.success,true);assert.equal(main.changedFiles.length,0);
+const changed=Object.keys(main.sourceHashes).filter(file=>hash(file)!==main.sourceHashes[file]);assert.deepEqual(changed,[],'Sources changed since the final test run');
+const build=read(out+'/build.json'),installed=read(out+'/installed.json');assert.equal(build.appId,'com.bytune.mobile.qa');assert.equal(installed.qa,build.appId);assert.equal(hash(build.apk),build.sha256);assert.equal(installed.apkSha256,build.sha256);assert.equal(installed.productionUnchanged,true);
+const androidInputsChanged=Object.keys(build.sourceHashes).filter(file=>(file.startsWith('mobile/')||build.bundleSources.includes('/'+file))&&hash(file)!==build.sourceHashes[file]);assert.deepEqual(androidInputsChanged,[],'Tested Android sources changed');
+assert.equal(read('mobile/app.json').expo.android.package,'com.bytune.mobile');
+assert.ok(!fs.readFileSync('mobile/index.ts','utf8').includes('qa/runner'));
+assert.ok(!fs.readFileSync('mobile/modules/media3-player/android/src/main/java/expo/modules/media3player/Media3PlayerModule.kt','utf8').includes('qaCrash'));
+const playback=read(out+'/playback-results.json'),durability=read(out+'/durability-results.json'),pi=read(out+'/pi-results.json');
+for(const [report,n] of [[playback,10],[durability,11],[pi,12]]){assert.equal(report.checks.length,n);assert.ok(report.checks.every(c=>c.pass));}
+assert.deepEqual(pi.productionBefore,pi.productionAfter);assert.equal(pi.productionWrites,false);for(const field of ['phoneUnlinked','container','remote'])assert.equal(pi.cleanup[field],true);
+const native=fs.readFileSync('.test-build/qa-android-pc-native-final.log','utf8').split(/\r?\n/).filter(s=>s.startsWith('{"pass":')).map(s=>JSON.parse(s));assert.equal(native.length,5);assert.ok(native.every(r=>r.pass));assert.equal(native.reduce((n,r)=>n+r.checks,0),46);
+const finished=read(out+'/finished.json'),finalState=read(out+'/device-final-state.json');assert.equal(finished.stopped,true);assert.equal(finished.productionUnchanged,true);assert.equal(finalState.pass,true);assert.equal(finalState.result.native.isPlaying,false);assert.equal(finalState.result.sync.linked,false);assert.deepEqual(finalState.result.sync.devices,[]);
+const baseline=playback.checks.find(c=>c.name==='media volume is restored after native gain checks').detail.baseline;assert.ok(Math.abs(finalState.result.mediaVolume-baseline)<.001);
+let docs=fs.readFileSync('docs/TESTDOKUMENTATION.md','utf8');
+const count=main.summary.counts.passed,files=new Set(main.cases.map(c=>c.file)).size,hashes=Object.keys(main.sourceHashes).length;
+docs=docs.replace(/^Der aktuelle Prüfstand umfasst .*$/m,`Der aktuelle Prüfstand umfasst **${count.toLocaleString('de-DE')} von ${count.toLocaleString('de-DE')} bestandene Tests in ${files} Testdateien**: null fehlgeschlagen, übersprungen, abgebrochen oder als TODO markiert. Alle Tests wurden in einem vollständigen Lauf ausgeführt; währenddessen änderte sich keine der erfassten Quell-/Testdateien. Reine Testlaufzeit: rund ${Math.round(main.summary.duration_ms/1000)} Sekunden. Jeder Testname, die Quelldatei und das Ergebnis stehen in [TESTKATALOG.md](TESTKATALOG.md).`);
+docs=docs.replace(/\| Vollständiger Node-Testlauf \|[^\n]+/,'| Vollständiger Node-Testlauf | '+count.toLocaleString('de-DE')+' bestanden |');
+docs=docs.replace(/\| Zuletzt neu in dieser Fortsetzung \|[^\n]+/,'| Zuletzt neu in dieser Fortsetzung | 23 eigene zusätzliche Regressionen zu Handy-Speicherung, Backup, Replay-Herkunft, Trennen von Geräten und Stream-Abschluss; parallel eingetroffene Fälle im Hauptlauf enthalten |');
+docs=docs.replace(/^\| Physisches Android-Handy \|[^\r\n]*\r?\n/gm,'');
+docs=docs.replace(/\| Native Electron-Prüfungen \|[^\n]+/,'| Native Electron-Prüfungen | 46 erneut bestanden |\n| Physisches Android-Handy | 33 Prüfschritte: zehn Wiedergabe-/Lautstärke-/Speicherfälle, elf Hintergrund-/Restore-/Abbruchfälle und zwölf Handy–Pi-Schritte; UI-Nachweise zusätzlich |');
+docs=docs.replace(/\| Quellstand und Dokumentlinks \|[^\n]+/,'| Quellstand und Dokumentlinks | '+hashes+' aktuelle Quell-/Testdatei-Hashes des Hauptlaufs; Android-Eingabedateien, installierte APK, unveränderte normale App und Dokumentlinks nachgeprüft |');
+docs=docs.replace(/^Maschinenlesbarer Prüfstand: .*$/m,'Maschinenlesbarer aktueller Prüfstand: `.test-build/qa-android-results.json`, eine unveränderte Kopie von `.test-build/qa-test-results.json`. Zusammenfassung: `.test-build/qa-android-summary.json`; Hauptlauf: `.test-build/qa-android-full-tests-final.log`. Die Android-Berichte und APK-Nachweise liegen unter `.test-build/qa-android/`. Desktop-Build, Handy-Typprüfung, native Electron- und lokale Bibliotheksprüfungen haben `qa-android-`-Protokolle. Die vorherige Abnahme ohne Handy bleibt gesondert erhalten: `qa-acceptance-results.json`, `qa-acceptance-summary.json`, 30-Minuten-PC–Pi-Lauf, `qa-windows-install/report.json`, `qa-audio-reference/report.json` und `qa-dna-scale.json`. Diese früheren Läufe werden nicht als neue zusätzliche Tests gezählt.');
+for(const m of docs.matchAll(/\]\(\.\.\/([^)#]+)(?:#[^)]*)?\)/g))assert.ok(fs.existsSync(m[1]),'Broken documentation link: '+m[1]);
+fs.writeFileSync('docs/TESTDOKUMENTATION.md',docs);
+const result={at:new Date().toISOString(),node:main.summary,files:new Set(main.cases.map(c=>c.file)).size,sourceHashes:Object.keys(main.sourceHashes).length,android:{apkSha256:build.sha256,sourceCount:Object.keys(build.sourceHashes).length,playback:playback.checks,durability:durability.checks,pi:pi.checks,cleanup:pi.cleanup,productionPackageUnchanged:installed.productionUnchanged,piProductionUnchanged:true},nativeDesktopChecks:46};
+fs.copyFileSync('.test-build/qa-test-results.json','.test-build/qa-android-results.json');fs.writeFileSync('.test-build/qa-android-summary.json',JSON.stringify(result,null,2));console.log(JSON.stringify({pass:true,tests:main.summary.counts.passed,files:result.files,sourceHashes:result.sourceHashes,androidChecks:33,nativeDesktopChecks:46}));

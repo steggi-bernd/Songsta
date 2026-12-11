@@ -15,10 +15,18 @@
  * Exportify's CSV, or Playlist1.json with every playlist to pick from — is
  * matched, and the songs found go into a ByTune playlist in Spotify's order.
  * The decisions are the Liked import's: a song settled once is settled.
+ *
+ * Several come over at once: files picked or dropped together, Exportify's
+ * "Export All" ZIP or Spotify's own data download (lib/spotifyFiles.ts) are
+ * ticked in a list and brought over in one go, each into a playlist of its own
+ * (or the one of its name, as chosen); an overview then shows how far each got
+ * and keeps one shopping list for all of them.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronRight, Copy, ExternalLink, FileDown, FileUp, Heart, ListMusic, ListPlus, PackageOpen, RotateCcw, Search, ShoppingBag, Undo2, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, ExternalLink, FileDown, FileUp, Heart, ListMusic, ListPlus, PackageOpen, RotateCcw, Search, ShoppingBag, Undo2, X } from "lucide-react";
 import { importPurchase } from "../lib/archiveImport";
+import { bringOverPlaylists, useBroughtOver } from "../lib/playlistRecovery";
+import { exportTexts, isZip } from "../lib/spotifyFiles";
 import { storeLinks } from "../lib/storeLinks";
 import { useSettings } from "../stores/settings";
 import { TrackList } from "../components/TrackList";
@@ -28,12 +36,16 @@ import { matchesQuery } from "../lib/libraryTracks";
 import {
   applyDecisions,
   entryKey,
+  freshPlaylistName,
   importOrder,
   matchEntries,
   mergeImportedPlaylist,
+  playlistNamed,
+  readExportFiles,
   shoppingListCsv,
   shoppingListText,
   spotifyLink,
+  type FilePlaylist,
   type ImportRow,
   type SpotifyEntry,
 } from "../lib/spotifyImport";
@@ -91,11 +103,12 @@ function HowToExport({ onPick, error, playlist = false }: { onPick: () => void; 
             <button onClick={() => window.open("https://exportify.net", "_blank", "noopener,noreferrer")} className="font-semibold text-ink-hi underline">{T("exportify.net")}</button>
             {playlist ? T(", sign in with Spotify and click Export next to the playlist. The CSV keeps the playlist's order.") : T(", sign in with Spotify and click Export next to “Liked Songs”. The CSV says when you liked each song, so the order comes over exactly.")}
           </p>
+          {playlist && <p>{T("Several playlists? Exportify's “Export All” puts every one of them in one ZIP.")}</p>}
           <p>
             <span className="font-semibold text-ink-hi">{T("Spotify's own data download")}</span>{T(": Spotify account → Privacy settings → “Download your data” → Account data. The ZIP arrives within a few days; use the")}{" "}
             {playlist ? (
               <>
-                <code className="text-[13px]">{T("Playlist1.json")}</code>{" "}{T("inside — it holds all your playlists; you pick one next.")}</>
+                <code className="text-[13px]">{T("Playlist1.json")}</code>{" "}{T("inside, or the whole ZIP as it is. It holds all your playlists; you tick the ones to bring over next.")}</>
             ) : (
               <>
                 <code className="text-[13px]">{T("YourLibrary.json")}</code>{" "}{T("inside. It has no like dates, so the file's order is used.")}</>
@@ -104,8 +117,11 @@ function HowToExport({ onPick, error, playlist = false }: { onPick: () => void; 
         </div>
       </div>
       <div className="rounded-2xl bg-ink-hi/[0.04] p-6 space-y-4">
-        <h2 className="text-[17px] font-bold text-ink-hi">{T("2 · Choose the file")}</h2>
-        <Btn variant="white" icon={FileUp} onClick={onPick}>{T("Choose export file")}</Btn>
+        <h2 className="text-[17px] font-bold text-ink-hi">{playlist ? T("2 · Choose the files") : T("2 · Choose the file")}</h2>
+        <Btn variant="white" icon={FileUp} onClick={onPick}>{playlist ? T("Choose export files") : T("Choose export file")}</Btn>
+        <p className="text-[13px] text-ink-dim">
+          {playlist ? T("Several at once, or a whole ZIP. You can also drop them anywhere on Songsta, or onto a playlist to fill that one.") : T("You can also drop it anywhere on Songsta, Spotify's ZIP as well.")}
+        </p>
         {error && <p className="text-[13px] text-red-400">{error}</p>}
       </div>
     </div>
@@ -187,16 +203,92 @@ const chip = (on: boolean, onTone: string): string =>
     on ? onTone : "bg-ink-hi/[0.08] text-ink-hi hover:bg-ink-hi/[0.14]"
   }`;
 
-/** Of a data download's playlists, the one to recover — a search when there are many. */
-function PlaylistChooser({ lists, onChoose }: { lists: { name: string; entries: SpotifyEntry[] }[]; onChoose: (index: number) => void }) {
-  const [query, setQuery] = useState("");
-  const shown = lists.map((l, i) => ({ ...l, i })).filter((l) => !query.trim() || l.name.toLowerCase().includes(query.trim().toLowerCase()));
+/** A tick box in the app's own look. */
+function Tick({ on, mixed = false }: { on: boolean; mixed?: boolean }) {
   return (
-    <div className="space-y-3 max-w-[760px]">
-      <div className="flex items-center gap-3">
-        <h2 className="text-[17px] font-bold text-ink-hi mr-auto">{T("Which playlist?")}</h2>
+    <span
+      className={`w-[18px] h-[18px] rounded-[5px] grid place-items-center shrink-0 border-2 transition-colors ${
+        on || mixed ? "border-accent bg-accent text-on-primary" : "border-ink-hi/35"
+      }`}
+    >
+      {on ? <Check className="w-3 h-3" strokeWidth={3} /> : mixed ? <span className="w-2 h-0.5 rounded bg-current" /> : null}
+    </span>
+  );
+}
+
+/** One of the playlists ticked: where it goes. */
+export interface BringPick {
+  index: number;
+  /** the playlist of its name it goes into */
+  into?: string;
+  /** the name a new playlist gets */
+  name: string;
+}
+
+/**
+ * The playlists of several files or a data download: tick the ones to bring
+ * over — files picked together start ticked, a data download's many start
+ * open — with a search when there are many. One sharing its name with a
+ * playlist here goes into it or beside it, as chosen: into it when that one
+ * came from Spotify before. With `into` (a drop on a playlist, its own page)
+ * one is picked, to go into that one.
+ */
+function PlaylistChooser({
+  lists,
+  into,
+  onChoose,
+  onBringOver,
+}: {
+  lists: FilePlaylist[];
+  into?: string;
+  onChoose: (index: number) => void;
+  onBringOver: (picks: BringPick[]) => void;
+}) {
+  const playlists = useLibrary((s) => s.playlists);
+  const recovered = useSpotifyImport((s) => s.recovered);
+  const fromFiles = new Set(lists.map((l) => l.fileName)).size > 1;
+  const [query, setQuery] = useState("");
+  const [ticked, setTicked] = useState<ReadonlySet<number>>(() => new Set(fromFiles ? lists.map((_, i) => i) : []));
+  const [modes, setModes] = useState<Record<number, "into" | "new">>({});
+  const q = query.trim().toLowerCase();
+  const shown = lists.map((l, i) => ({ l, i })).filter(({ l }) => !q || l.name.toLowerCase().includes(q));
+  const namesake = (l: FilePlaylist) => playlistNamed(l.name, playlists);
+  const modeOf = (i: number, l: FilePlaylist): "into" | "new" => modes[i] ?? (recovered[namesake(l)?.id ?? ""] ? "into" : "new");
+  const toggle = (i: number): void =>
+    setTicked((cur) => {
+      const next = new Set(cur);
+      if (next.has(i)) next.delete(i);
+      else next.add(i);
+      return next;
+    });
+  const count = ticked.size;
+  const allOn = count === lists.length;
+  const bring = (): void => {
+    const taken = playlists.map((p) => p.name);
+    onBringOver(
+      [...ticked]
+        .sort((a, b) => a - b)
+        .map((i): BringPick => {
+          const l = lists[i];
+          const same = namesake(l);
+          if (same && modeOf(i, l) === "into") return { index: i, into: same.id, name: same.name };
+          const name = freshPlaylistName(l.name, taken);
+          taken.push(name);
+          return { index: i, name };
+        })
+    );
+  };
+  const bringButton = (
+    <Btn variant="white" icon={ListPlus} onClick={bring} disabled={!count}>
+      {count === 0 ? T("Bring over playlists") : count === 1 ? T("Bring over 1 playlist") : T("Bring over {count} playlists", { count })}
+    </Btn>
+  );
+  return (
+    <div className="space-y-3 max-w-[820px]">
+      <div className="flex flex-wrap items-center gap-3">
+        <h2 className="text-[17px] font-bold text-ink-hi mr-auto">{into ? T("Which playlist?") : T("Which playlists?")}</h2>
         {lists.length > 8 && (
-          <div className="relative w-64">
+          <div className="relative w-64 max-w-full">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-ink-hi/50 pointer-events-none" />
             <input
               autoFocus
@@ -209,28 +301,176 @@ function PlaylistChooser({ lists, onChoose }: { lists: { name: string; entries: 
           </div>
         )}
       </div>
-      <div className="space-y-0.5">
-        {shown.map((l) => (
+      {!into && (
+        <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-ink-hi/[0.04] p-3">
           <button
-            key={l.i}
-            onClick={() => onChoose(l.i)}
-            className="w-full flex items-center gap-3 p-2 rounded-lg text-left hover:bg-ink-hi/[0.07] transition-colors"
+            role="checkbox"
+            aria-checked={allOn ? true : count ? "mixed" : false}
+            onClick={() => setTicked(allOn ? new Set() : new Set(lists.map((_, i) => i)))}
+            className="h-9 px-2 flex items-center gap-2.5 rounded-lg text-[13.5px] font-semibold text-ink-hi hover:bg-ink-hi/[0.06] transition-colors"
           >
-            <span className="w-10 h-10 rounded-md bg-ink-hi/[0.06] grid place-items-center shrink-0">
-              <ListMusic className="w-4 h-4 text-ink-hi/55" />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block text-[14px] font-semibold text-ink-hi truncate">{l.name}</span>
-              <span className="block text-[12.5px] text-ink-dim">
-                {l.entries.length} {l.entries.length === 1 ? T("song") : T("songs")}
-              </span>
-            </span>
+            <Tick on={allOn} mixed={!allOn && count > 0} />
+            {T("All ({count})", { count: lists.length })}
           </button>
-        ))}
+          {bringButton}
+          <p className="text-[12.5px] text-ink-dim flex-1 min-w-[220px]">{T("Each becomes a playlist with the songs you have, in Spotify's order. The rest join by themselves once you get them.")}</p>
+        </div>
+      )}
+      <div className="space-y-0.5">
+        {shown.map(({ l, i }) => {
+          const meta = (
+            <>
+              <span className="w-10 h-10 rounded-md bg-ink-hi/[0.06] grid place-items-center shrink-0">
+                <ListMusic className="w-4 h-4 text-ink-hi/55" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[14px] font-semibold text-ink-hi truncate">{l.name}</span>
+                <span className="block text-[12.5px] text-ink-dim truncate">
+                  {l.entries.length} {l.entries.length === 1 ? T("song") : T("songs")}
+                  {fromFiles ? ` · ${l.fileName}` : ""}
+                </span>
+              </span>
+            </>
+          );
+          if (into) {
+            return (
+              <button key={i} onClick={() => onChoose(i)} className="w-full flex items-center gap-3 p-2 rounded-lg text-left hover:bg-ink-hi/[0.07] transition-colors">
+                {meta}
+              </button>
+            );
+          }
+          const on = ticked.has(i);
+          const same = on ? namesake(l) : undefined;
+          const mode = same ? modeOf(i, l) : "new";
+          return (
+            <div key={i} className="flex flex-wrap items-center gap-x-3 rounded-lg hover:bg-ink-hi/[0.05] transition-colors">
+              <button role="checkbox" aria-checked={on} onClick={() => toggle(i)} className="flex-1 min-w-[220px] flex items-center gap-3 p-2 text-left">
+                <Tick on={on} />
+                {meta}
+              </button>
+              {same && (
+                <div role="radiogroup" aria-label={T("“{name}” is here already", { name: same.name })} className="ml-auto flex items-center gap-1.5 px-2 pb-2 pt-0.5">
+                  <span className="text-[12px] text-ink-faint mr-1">{T("Already here:")}</span>
+                  <button role="radio" aria-checked={mode === "into"} onClick={() => setModes((m) => ({ ...m, [i]: "into" }))} className={chip(mode === "into", "bg-accent/25 text-ink-hi")}>
+                    {T("Add to it")}
+                  </button>
+                  <button role="radio" aria-checked={mode === "new"} onClick={() => setModes((m) => ({ ...m, [i]: "new" }))} className={chip(mode === "new", "bg-accent/25 text-ink-hi")}>
+                    {T("New playlist")}
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })}
         {!shown.length && <p className="text-[13px] text-ink-dim px-2 py-4">{T("No playlist by that name.")}</p>}
       </div>
+      {!into && shown.length > 12 && <div className="pt-1">{bringButton}</div>}
     </div>
   );
+}
+
+/** The playlists brought over together: how far each got, and one shopping list for all of them. */
+function BatchOverview({ ids, onMore, onDone }: { ids: string[]; onMore: () => void; onDone: () => void }) {
+  const { lists, missing } = useBroughtOver(ids);
+  const navigate = useUI((s) => s.navigate);
+  const toast = useUI((s) => s.toast);
+  const entries = useMemo(() => missing.map((m) => m.entry), [missing]);
+  const wantedBy = useMemo(() => new Map(missing.map((m) => [entryKey(m.entry), m.lists])), [missing]);
+  const save = async (): Promise<void> => {
+    try {
+      const saved = await window.bytune?.saveTextFile("Spotify playlists — songs to buy.csv", shoppingListCsv(entries, (e) => wantedBy.get(entryKey(e)) ?? []));
+      if (saved) toast(T("Saved the list of {count} songs", { count: entries.length }), "success");
+    } catch {
+      toast(T("Couldn't save the list"), "error");
+    }
+  };
+  const copy = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(shoppingListText(entries));
+      toast(T("Copied {count} {value}", { count: entries.length, value: entries.length === 1 ? T("song") : T("songs") }));
+    } catch {
+      toast(T("Couldn't copy the list"), "error");
+    }
+  };
+  return (
+    <div className="space-y-4 max-w-[920px]">
+      <div className="flex flex-wrap items-center gap-3">
+        <h2 className="text-[17px] font-bold text-ink-hi mr-auto">
+          {lists.length === 1 ? T("1 playlist brought over") : T("{count} playlists brought over", { count: lists.length })}
+        </h2>
+        <Btn variant="glass" size="sm" icon={FileUp} onClick={onMore}>{T("Bring over more")}</Btn>
+        <Btn variant="glass" size="sm" icon={Check} onClick={onDone}>{T("Done")}</Btn>
+      </div>
+      <p className="text-[13px] text-ink-dim">{T("Each has the songs you have, in Spotify's order. Songs you get later join them by themselves, in their place.")}</p>
+      <div className="space-y-0.5">
+        {lists.map((l) => (
+          <div key={l.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 p-2 rounded-lg hover:bg-ink-hi/[0.05] transition-colors">
+            <button onClick={() => navigate({ name: "playlist", param: l.id })} className="flex-1 min-w-[200px] flex items-center gap-3 text-left">
+              <Artwork src={l.thumb} className="w-10 h-10 rounded-md shrink-0" iconClassName="w-4 h-4" alt="" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[14px] font-semibold text-ink-hi truncate">{l.name}</span>
+                <span className="block text-[12.5px] text-ink-dim truncate">
+                  {l.songs} {l.songs === 1 ? T("song") : T("songs")}
+                  {l.check > 0 && <span className="text-amber-300/90">{` · ${T("{count} to check", { count: l.check })}`}</span>}
+                  {l.missing > 0 && ` · ${T("{count} missing", { count: l.missing })}`}
+                </span>
+              </span>
+            </button>
+            {l.check > 0 && (
+              <Btn variant="glass" size="sm" className="ml-auto" onClick={() => navigate({ name: "spotify", param: `playlist:${l.id}` })}>
+                {T("Check")}
+              </Btn>
+            )}
+          </div>
+        ))}
+        {!lists.length && <p className="text-[13px] text-ink-dim px-2 py-4">{T("These playlists are gone.")}</p>}
+      </div>
+      {entries.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-ink-hi/[0.04] p-4">
+          <p className="flex items-start gap-3 text-[13px] text-ink-dim flex-1 min-w-[200px]">
+            <ShoppingBag className="w-4 h-4 text-ink-hi/70 shrink-0 mt-0.5" />
+            <span>{T("Missing from these playlists: {count} {value}. The list has each once, with the playlists that want it.", { count: entries.length, value: entries.length === 1 ? T("song") : T("songs") })}</span>
+          </p>
+          <Btn variant="white" size="sm" icon={FileDown} onClick={() => void save()}>{T("Save as list…")}</Btn>
+          <Btn variant="glass" size="sm" icon={Copy} onClick={() => void copy()}>{T("Copy")}</Btn>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Files are being dragged over the window: the page shows where they'd go. */
+function useFileDrag(): boolean {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    let depth = 0;
+    const files = (e: DragEvent): boolean => !!e.dataTransfer?.types.includes("Files");
+    const enter = (e: DragEvent): void => {
+      if (!files(e)) return;
+      depth++;
+      setOn(true);
+    };
+    const leave = (e: DragEvent): void => {
+      if (!files(e)) return;
+      depth = Math.max(0, depth - 1);
+      if (!depth) setOn(false);
+    };
+    const end = (): void => {
+      depth = 0;
+      setOn(false);
+    };
+    window.addEventListener("dragenter", enter);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", end);
+    window.addEventListener("dragend", end);
+    return () => {
+      window.removeEventListener("dragenter", enter);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", end);
+      window.removeEventListener("dragend", end);
+    };
+  }, []);
+  return on;
 }
 
 const NO_ENTRIES: SpotifyEntry[] = [];
@@ -305,6 +545,49 @@ export function SpotifyImportView({ param }: { param?: string }) {
   const missingEntries = missing.map((r) => r.entry);
 
   const pickFile = (): void => fileInput.current?.click();
+  const dragging = useFileDrag();
+  // After several came over: their overview, also when one of them is open from it.
+  const overview = playlistMode && !into && imp.batch.length > 0 && (!imp.playlist || imp.batch.includes(imp.playlist.playlistId ?? ""));
+  // Several playlists on the page — to tick, or brought over: the title says so.
+  const several = playlistMode && !into && ((!!choices && choices.lists.length > 1 && !entries.length) || (overview && !choices));
+
+  /** Files from the picker: one CSV or JSON as before; several, or a ZIP, read together (lib/spotifyFiles.ts). */
+  const pickFiles = async (files: File[]): Promise<void> => {
+    setTab("have");
+    if (files.length === 1 && !isZip(files[0].name)) {
+      void load(files[0]);
+      return;
+    }
+    const texts = await exportTexts(files);
+    if (!texts.length) {
+      toast(T("No Spotify export in that ZIP"), "error");
+      return;
+    }
+    if (playlistMode) {
+      imp.loadPlaylistFiles(texts, into);
+      return;
+    }
+    const { liked: likedFile } = readExportFiles(texts, true);
+    if (likedFile) imp.loadText(likedFile.text, likedFile.name);
+    else toast(T("No Liked Songs in that ZIP: use YourLibrary.json or Exportify's liked_songs.csv"), "error");
+  };
+
+  /** The ticked playlists come over, each into its own (or the one of its name); the overview shows how far each got. */
+  const bringOver = (chosen: BringPick[]): void => {
+    if (!choices) return;
+    const { ids, added } = bringOverPlaylists(chosen.map((p) => ({ list: choices.lists[p.index], into: p.into, name: p.name })));
+    imp.resetPlaylist();
+    imp.setBatch(ids);
+    const value = added === 1 ? T("song") : T("songs");
+    const name = useLibrary.getState().getPlaylist(ids[0] ?? "")?.name ?? "";
+    toast(ids.length === 1 ? T("Brought over “{name}” with {added} {value}", { name, added, value }) : T("Brought over {count} playlists with {added} {value}", { count: ids.length, added, value }), "success");
+  };
+
+  const doneOverview = (): void => {
+    const open = imp.playlist?.playlistId;
+    if (open && imp.batch.includes(open)) imp.resetPlaylist();
+    imp.setBatch([]);
+  };
   const undo = (row: ImportRow): void => {
     const key = entryKey(row.entry);
     setVerdict(key, null);
@@ -368,21 +651,26 @@ export function SpotifyImportView({ param }: { param?: string }) {
   };
 
   return (
-    <div className="space-y-6 pb-14">
+    <div className="relative space-y-6 pb-14">
       <input
         ref={fileInput}
         type="file"
-        accept=".csv,.json,text/csv,application/json"
+        accept=".csv,.json,.zip,text/csv,application/json,application/zip"
+        multiple={playlistMode}
         hidden
         onChange={(e) => {
-          const file = e.target.files?.[0];
+          const files = [...(e.target.files ?? [])];
           e.target.value = "";
-          if (file) {
-            setTab("have");
-            void load(file);
-          }
+          if (files.length) void pickFiles(files);
         }}
       />
+      {dragging && (
+        <div className="pointer-events-none absolute -inset-4 z-30 rounded-3xl border-2 border-dashed border-accent/70 bg-black/55 grid justify-center items-start pt-40">
+          <span className="rounded-full glass-strong-solid shadow-float px-4 py-2 text-[13.5px] font-semibold text-ink-hi">
+            {playlistMode ? T("Drop the exports to bring them over") : T("Drop the export to bring it over")}
+          </span>
+        </div>
+      )}
       {picking && (
         <TrackPicker
           entry={picking}
@@ -396,18 +684,49 @@ export function SpotifyImportView({ param }: { param?: string }) {
       )}
       <header className="pt-2">
         <h1 className="font-display text-[34px] font-extrabold tracking-[-0.03em] text-ink-hi">
-          {playlistMode ? T("Recover a Spotify playlist") : T("Import from Spotify")}
+          {several ? T("Bring Spotify playlists over") : playlistMode ? T("Recover a Spotify playlist") : T("Import from Spotify")}
         </h1>
         <p className="text-[14px] text-ink-dim mt-2 max-w-[760px]">
-          {playlistMode ? T("Bring a Spotify playlist over: see which of its songs you already have, put them in {value} in Spotify's order, and keep a list of the ones you still want to buy. Songs you get later join the playlist by themselves.", { value: target ? `“${target.name}”` : T("a playlist") }) : T("Bring your Spotify Liked Songs over: see which songs you already have, add them to your Liked Songs in Spotify's order, and keep a list of the ones you still want to buy. The import stays here until you start over, so you can come back after buying songs and add again.")}
+          {several ? T("Several at once: each playlist gets the songs you already have, and one list keeps the ones still to buy for all of them.") : playlistMode ? T("Bring a Spotify playlist over: see which of its songs you already have, put them in {value} in Spotify's order, and keep a list of the ones you still want to buy. Songs you get later join the playlist by themselves.", { value: target ? `“${target.name}”` : T("a playlist") }) : T("Bring your Spotify Liked Songs over: see which songs you already have, add them to your Liked Songs in Spotify's order, and keep a list of the ones you still want to buy. The import stays here until you start over, so you can come back after buying songs and add again.")}
         </p>
       </header>
 
       {choices && !entries.length ? (
         <>
-          <PlaylistChooser lists={choices.lists} onChoose={(i) => imp.choosePlaylist(i)} />
+          {choices.liked && (
+            <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-ink-hi/[0.04] p-4 max-w-[820px]">
+              <p className="flex items-center gap-3 text-[13px] text-ink-dim flex-1 min-w-[200px]">
+                <Heart className="w-4 h-4 text-ink-hi/70 shrink-0" />
+                {T("Your Liked Songs came along as well.")}
+              </p>
+              <Btn
+                variant="glass"
+                size="sm"
+                onClick={() => {
+                  imp.takeLiked();
+                  navigate({ name: "spotify" });
+                }}
+              >
+                {T("Bring them over")}
+              </Btn>
+            </div>
+          )}
+          <PlaylistChooser
+            key={choices.lists.map((l) => `${l.fileName}:${l.name}:${l.entries.length}`).join("|")}
+            lists={choices.lists}
+            into={choices.into}
+            onChoose={(i) => imp.choosePlaylist(i)}
+            onBringOver={bringOver}
+          />
+          {!!choices.skipped?.length && (
+            <p className="text-[12.5px] text-ink-faint max-w-[820px]">
+              {T("Passed over, no playlist songs in them: {names}", { names: choices.skipped.slice(0, 4).join(", ") + (choices.skipped.length > 4 ? " …" : "") })}
+            </p>
+          )}
           <Btn variant="glass" size="sm" icon={FileUp} onClick={pickFile}>{T("Choose another file")}</Btn>
         </>
+      ) : overview ? (
+        <BatchOverview ids={imp.batch} onMore={pickFile} onDone={doneOverview} />
       ) : !entries.length ? (
         <HowToExport onPick={pickFile} error={error} playlist={playlistMode} />
       ) : (
@@ -418,7 +737,12 @@ export function SpotifyImportView({ param }: { param?: string }) {
               · {entries.length} {entries.length === 1 ? T("song") : T("songs")} ·{" "}
               {playlistMode ? T("in the playlist's order") : dated ? T("in the order you liked them") : T("in the file's order (no like dates)")}
             </span>
-            <div className="ml-auto flex gap-2">
+            <div className="ml-auto flex flex-wrap gap-2">
+              {playlistMode && target && imp.batch.includes(target.id) && (
+                <Btn variant="glass" size="sm" icon={ArrowLeft} onClick={() => navigate({ name: "spotify", param: "playlist" })}>
+                  {T("Back to the overview")}
+                </Btn>
+              )}
               <Btn variant="glass" size="sm" icon={FileUp} onClick={pickFile}>{T("Choose another file")}</Btn>
               <Btn variant="glass" size="sm" icon={RotateCcw} onClick={reset} title={T("Forget the file — your decisions stay for the next export")}>{T("Start over")}</Btn>
             </div>

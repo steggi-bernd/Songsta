@@ -18,7 +18,8 @@ import Player, { type PlaybackState, type QueueItem, type RepeatMode } from "../
 import { streamUrl, type Session } from "../jellyfin";
 import { withoutServer } from "../addresses";
 import { chooseStream, levelGain, ORIGINAL, sameChoice, stepDown, type Leveling, type QualityMode, type StreamChoice } from "../quality";
-import { applyEdits, createEntryBook, editsBetween, editsFromList, randomId, readOps, type EditPlayer, type QueueOp } from "../shared";
+import { applyEdits, createEntryBook, editsBetween, editsFromList, randomId, readOps, shuffleAfter, spreadTracks, type EditPlayer, type QueueOp } from "../shared";
+import { AHEAD, drawAtRandom, drawFromRun, drawnFrom, drawnSince, goesOn, putAhead, readRun, runsLow, SENT_AHEAD, shuffleList, takeAhead, type LibraryRun } from "../shared";
 import { flowOrder, jumpTarget, keptFrom, lineInList, listAround, placeOf, playCreditSeconds, rules, tendedBranches, toWireTrack, withoutSongs, type DeviceCommand, type DevicePresence, type KeepAfter, type PlaybackNote, type QueueBranch, type QueueDoc, type RemoteDevice, type Track, type WireTrack } from "../shared";
 import { readJson, writeJson } from "../storage";
 import { useConnection } from "./connection";
@@ -26,6 +27,7 @@ import { isAround, useDevices } from "./devices";
 import { fileOfSong } from "./localMusic";
 import { downloadsLine, useDownloads } from "./downloads";
 import { useLibrary } from "./library";
+import { flushReplay, useReplay } from "./replay";
 import { findSong as findOwnSong } from "./playlists";
 import { handedOutAddress, handOutToComputer, songFromComputer, toHandOut } from "../homeLink";
 import { setServing } from "../serving";
@@ -60,6 +62,9 @@ interface SavedQueue {
   line?: number;
   branches?: QueueBranch[];
   home?: string | null;
+  /** the songs that came by themselves, and the run through the library (src/lib/queueAhead.ts) */
+  drawn?: string[];
+  run?: LibraryRun | null;
   /** the queue's entries, one id for each of `ids`, and the list they belong to (lib/queueEntries.ts) */
   entries?: string[];
   session?: string;
@@ -68,7 +73,7 @@ interface SavedQueue {
 /** What the queue asks of whatever plays it: this phone's own player, or a device on the network (stores/zones.ts). */
 export type PlayerOutput = Pick<
   typeof Player,
-  "setQueue" | "replaceUpcoming" | "replaceCurrent" | "addItems" | "insertItems" | "removeItem" | "moveItem" | "play" | "pause" | "seekTo" | "skipTo" | "next" | "previous" | "setRepeat" | "setGain"
+  "setQueue" | "replaceUpcoming" | "replaceCurrent" | "addItems" | "insertItems" | "removeItem" | "removeFront" | "moveItem" | "play" | "pause" | "seekTo" | "skipTo" | "next" | "previous" | "setRepeat" | "setGain"
 >;
 
 /** The device on the network that plays the queue instead of this phone. */
@@ -91,6 +96,12 @@ function namesNow(branches: QueueBranch[], { context, homeContext }: Pick<Player
   if (running) return { context: running.name, homeContext: homeContext ?? context };
   return homeContext === null ? { context, homeContext } : { context: homeContext, homeContext: null };
 }
+
+/**
+ * What the player says it plays from. A run through the whole library has a name in every app's own words:
+ * the computer sends none along with it, and another phone the one of its language.
+ */
+export const listName = ({ context, homeContext, run }: Pick<PlayerState, "context" | "homeContext" | "run">): string => (run && homeContext === null ? T("Your whole library") : context);
 
 /** The queue with a branch taken back: what it took out of what was coming goes back to where it was, unless it was heard meanwhile. */
 function withoutBranch(branch: QueueBranch): Partial<PlayerState> {
@@ -147,6 +158,10 @@ interface PlayerState {
   /** where the songs asked for by hand end in the queue, branches included: the next one goes here */
   lineEnd: number;
   branches: QueueBranch[];
+  /** the songs put in by themselves once the list was through, by id: Autoplay's, or the run's (src/lib/queueAhead.ts) */
+  drawn: string[];
+  /** the whole library, shuffled, without an end: where it stands; null while something else was asked for */
+  run: LibraryRun | null;
   /** this phone plays its own music next to another device's, by request */
   secondStream: boolean;
   /** the volume of the device being followed */
@@ -174,10 +189,14 @@ interface PlayerState {
   playTracks(tracks: Track[], start: number, context: string, shuffle?: boolean, source?: string | null): void;
   /** A whole list from its Play or Shuffle button: nothing in it is asked for by name, so nothing muted plays. Play goes by the shuffle that's on, as on the computer. */
   playAll(tracks: Track[], context: string, shuffle?: boolean, source?: string | null): void;
+  /** The whole library, shuffled and without an end: every song once before any comes again (src/lib/queueAhead.ts). */
+  shuffleEverything(): void;
   /** The music of the device being followed comes here and plays on. */
   takeHere(): void;
   /** This device's music goes to another one and plays on there. */
   sendTo(deviceId: string): Promise<boolean>;
+  /** A list to play on another device (a Home Assistant room): it plays there, and this phone shows it from then on. */
+  playOn(deviceId: string, tracks: Track[], start: number): boolean;
   toggle(): void;
   next(): void;
   previous(): void;
@@ -195,6 +214,8 @@ interface PlayerState {
   flowUpcoming(): boolean;
   /** Right after the playing song and everything asked for before it: first come, first played. Answers how many are in that line now. */
   addToQueue(tracks: Track[]): number;
+  /** A whole album or playlist goes there, from its menu: what's muted stays out, and what can't play without the server. */
+  addAllToQueue(tracks: Track[], title: string): void;
   /** A song of a list and the rest of that list behind what was asked for before, what was coming behind them. Answers how many songs that is. */
   branchOff(list: Track[], from: number, name: string): number;
   /** The branch into this list that starts from this song, if there is one. */
@@ -348,6 +369,8 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   unshuffled: null,
   lineEnd: 0,
   branches: [],
+  drawn: [],
+  run: null,
   secondStream: false,
   remoteVolume: null,
   sleepAt: null,
@@ -407,7 +430,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
       // Its entries come with that device's next word too: till then an edit goes the old way.
       remoteSession = null;
       steeringTo = { id: asked.id, until: Date.now() + STEER_PATIENCE_MS };
-      set({ queue: [asked], index: 0, context, source, homeContext: null, shuffle, unshuffled: null, lineEnd: 0, branches: [], durationMs: asked.duration * 1000, error: null });
+      set({ queue: [asked], index: 0, context, source, homeContext: null, shuffle, unshuffled: null, lineEnd: 0, branches: [], drawn: [], run: null, durationMs: asked.duration * 1000, error: null });
       hold(0, true);
       return;
     }
@@ -416,7 +439,8 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     // Shuffled, each entry one of a kind: shuffle going off finds the very one that plays (lib/queueCore.ts).
     const own = shuffle ? rules.oneOfAKind(tracks, index) : tracks;
     if (shuffle) {
-      queue = [own[index], ...shuffled(own.filter((_, i) => i !== index))];
+      // Shuffled with variety: artists spread over the list, an artist's albums taking turns (src/lib/variety.ts).
+      queue = [own[index], ...shuffleAfter(own[index], own.filter((_, i) => i !== index))];
       index = 0;
     }
     book.seed(queue.map((track) => track.id), index, []);
@@ -431,6 +455,31 @@ export const usePlayer = create<PlayerState>((set, get) => ({
       return;
     }
     get().playTracks(open, shuffle ? Math.floor(Math.random() * open.length) : 0, context, shuffle, source);
+  },
+
+  shuffleEverything() {
+    const pool = playsByItself();
+    if (!pool.length) {
+      const offline = useConnection.getState().reach === "offline";
+      toast(offline ? T("Your server is out of reach, and this isn't downloaded") : T("Everything here is muted"));
+      return;
+    }
+    const { remote, shuffle } = get();
+    // Another device goes on with the run itself; one that knows no runs has this many songs to play.
+    const { songs, run } = drawFromRun(pool, { seed: randomId(), after: -1 }, { queue: [], index: -1 }, remote || playHook ? SENT_AHEAD : AHEAD + 1);
+    if (playHook?.(songs, 0, false)) return;
+    const context = T("Your whole library");
+    if (remote) {
+      afterHandingOut(songs, (link) => link.sendList(remote.id, songs.map(wireOf), context, { action: "playList", start: 0, context, keepOrder: true, run }));
+      queueId = "";
+      remoteSession = null;
+      steeringTo = { id: songs[0].id, until: Date.now() + STEER_PATIENCE_MS };
+      set({ queue: [songs[0]], index: 0, context, source: null, homeContext: null, unshuffled: null, lineEnd: 0, branches: [], drawn: [songs[0].id], run, durationMs: songs[0].duration * 1000, error: null });
+      hold(0, true);
+      return;
+    }
+    book.seed(songs.map((t) => t.id), 0, []);
+    load(songs, 0, context, { shuffle, unshuffled: null }, null, run);
   },
 
   takeHere() {
@@ -458,6 +507,16 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     return true;
   },
 
+  playOn(deviceId, tracks, start) {
+    if (!rawLink || !tracks.length) return false;
+    sendSongs(deviceId, tracks, { action: "playList", start: Math.max(0, start), keepOrder: true });
+    // One stream: it's there now, and this phone shows it once it plays.
+    followNext = deviceId;
+    set({ secondStream: false });
+    if (!get().remote) void output.pause();
+    return true;
+  },
+
   toggle() {
     const { remote } = get();
     if (remote) {
@@ -479,11 +538,11 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     jumpedAt = Date.now();
     const { queue, index, repeat } = get();
     // On repeat-one the player itself doesn't go anywhere from the last song.
-    if (index >= queue.length - 1 && repeat !== "all") {
+    if (index >= queue.length - 1 && (repeat !== "all" || get().run)) {
       if (repeat === "one") leaveRepeatOne();
-      if (get().repeat === "all") void output.next();
       // Nothing after it: what the queue's end does, or round to its start, as on the computer.
-      else if (useSettings.getState().autoplay) keepGoing();
+      if (goesOnNow()) keepGoing();
+      else if (get().repeat === "all") void output.next();
       else void output.skipTo(0, true);
     } else {
       void output.next();
@@ -511,6 +570,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
       return;
     }
     jumpedAt = Date.now();
+    lastPosition = ms; // A seek is not time heard, even when it moves by less than one tick.
     set({ positionMs: ms });
     void output.seekTo(ms);
     activity();
@@ -561,6 +621,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     }
     void output.setRepeat(repeat);
     deviceLink?.presence();
+    tendAhead();
   },
 
   toggleShuffle() {
@@ -574,9 +635,10 @@ export const usePlayer = create<PlayerState>((set, get) => ({
       set({ shuffle: !shuffle });
       return;
     }
-    // What was asked to come next stays next; off, the list's own order again from the song playing on.
+    // What was asked to come next stays next, and what comes by itself after the list stays after it; off, the
+    // list's own order again from the song playing on.
     const { muted } = useLibrary.getState();
-    set(shuffle ? { shuffle: false, ...rules.shuffleOff(get(), (id) => muted.has(id)) } : { shuffle: true, ...rules.shuffleOn(get(), shuffled) });
+    set(shuffle ? { shuffle: false, ...rules.shuffleOff(get(), (id) => muted.has(id)) } : { shuffle: true, ...shuffleList(get(), get().drawn, (songs) => spreadTracks(songs)) });
     const now = get();
     void output.replaceUpcoming(now.queue.slice(now.index + 1).map(toItem));
     queueChanged();
@@ -587,17 +649,19 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     const { queue, index, remote } = get();
     const current = queue[index];
     if (remote || !current) return false;
-    // What was asked to come next stays next; the rest flows.
+    // What was asked to come next stays next; the rest flows, and what comes by itself after the list stays after it.
     const end = lineAt(queue, index);
     const line = queue.slice(index + 1, end);
-    const rest = queue.slice(end);
+    const drawnAt = drawnFrom(get(), get().drawn);
+    const rest = queue.slice(end, drawnAt > end ? drawnAt : queue.length);
+    const after = queue.slice(end + rest.length);
     if (rest.length < 3 || !rest.some((t) => sharedSoundOf(t))) return false;
     const flowing = flowOrder(
       rest.map((t) => ({ item: t, facts: sharedSoundOf(t), artist: t.artist })),
       { arc: true }
     );
-    set({ shuffle: false, unshuffled: null, queue: [...queue.slice(0, index + 1), ...line, ...flowing] });
-    void output.replaceUpcoming([...line, ...flowing].map(toItem));
+    set({ shuffle: false, unshuffled: null, queue: [...queue.slice(0, index + 1), ...line, ...flowing, ...after] });
+    void output.replaceUpcoming([...line, ...flowing, ...after].map(toItem));
     queueChanged();
     save(true);
     return true;
@@ -624,6 +688,20 @@ export const usePlayer = create<PlayerState>((set, get) => ({
       save(true);
     }
     return state.lineEnd - index - 1;
+  },
+
+  addAllToQueue(all, title) {
+    const { muted } = useLibrary.getState();
+    const { kept } = useDownloads.getState();
+    const offline = useConnection.getState().reach === "offline";
+    const open = all.filter((t) => !muted.has(t.id));
+    const songs = open.filter((t) => !offline || playsWithoutServer(t, kept));
+    if (!songs.length) {
+      if (all.length) toast(open.length ? T("Your server is out of reach, and this isn't downloaded") : T("Everything here is muted"));
+      return;
+    }
+    get().addToQueue(songs);
+    toast(T("Added “{title}” to the queue", { title }));
   },
 
   branchOff(list, from, name) {
@@ -722,13 +800,15 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   clearUpcoming() {
     const { remote } = get();
     branchUndo.clear();
-    // Out of the list's own order too: shuffle going off doesn't bring any of it back.
-    set({ ...rules.clearComing(get()), ...namesNow([], get()) });
+    // Out of the list's own order too: shuffle going off doesn't bring any of it back. What comes by itself
+    // after it isn't asked for, so it stays.
+    set({ ...rules.clearComing(get(), drawnFrom(get(), get().drawn)), ...namesNow([], get()) });
     if (remote) {
       sendUpcoming("all");
       return;
     }
-    void output.replaceUpcoming([]);
+    const now = get();
+    void output.replaceUpcoming(now.queue.slice(now.index + 1).map(toItem));
     queueChanged();
     save(true);
   },
@@ -785,11 +865,12 @@ export const usePlayer = create<PlayerState>((set, get) => ({
       book.seed(now.map((t) => t.id), at, known, kept.session);
       idSession = book.session();
     };
+    const byItself = { drawn: Array.isArray(kept?.drawn) ? kept.drawn : [], run: readRun(kept?.run) };
     const state = await Player.getState().catch(() => null);
     if (state && state.count > 0) {
       // The service played on while the app was away: the list is the saved one.
       if (queue.length === state.count) {
-        set({ queue, index: state.index, context: kept?.context ?? "", lineEnd: kept?.line ?? 0, branches: kept?.branches ?? [], homeContext: kept?.home ?? null });
+        set({ queue, index: state.index, context: kept?.context ?? "", lineEnd: kept?.line ?? 0, branches: kept?.branches ?? [], homeContext: kept?.home ?? null, ...byItself });
         entriesBack();
       }
       onState(state);
@@ -802,7 +883,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     const positionMs = same ? saved?.positionMs ?? 0 : 0;
     const repeat = saved?.repeat ?? "off";
     lastIndex = index;
-    set({ queue, index, context: kept.context ?? "", positionMs, repeat, lineEnd: kept.line ?? 0, branches: kept.branches ?? [], homeContext: kept.home ?? null });
+    set({ queue, index, context: kept.context ?? "", positionMs, repeat, lineEnd: kept.line ?? 0, branches: kept.branches ?? [], homeContext: kept.home ?? null, ...byItself });
     entriesBack();
     await output.setQueue(queue.map(toItem), index, positionMs, false);
     showStream();
@@ -814,7 +895,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     void output.pause();
     void output.setQueue([], 0, 0, false);
     branchUndo.clear();
-    set({ queue: [], index: 0, context: "", source: null, homeContext: null, positionMs: 0, durationMs: 0, unshuffled: null, lineEnd: 0, branches: [], sleepAt: null });
+    set({ queue: [], index: 0, context: "", source: null, homeContext: null, positionMs: 0, durationMs: 0, unshuffled: null, lineEnd: 0, branches: [], drawn: [], run: null, sleepAt: null });
     activityAt = 0;
     queueId = "";
     queueWritten = null;
@@ -834,13 +915,19 @@ function leaveRepeatOne(): boolean {
   return true;
 }
 
-/** A list from the top, whatever came before it. */
-function load(queue: Track[], index: number, context: string, order: { shuffle: boolean; unshuffled: Track[] | null }, source: string | null = null): void {
+/** A list from the top, whatever came before it. `run`: it's the start of a run through the whole library. */
+function load(queue: Track[], index: number, context: string, order: { shuffle: boolean; unshuffled: Track[] | null }, source: string | null = null, run: LibraryRun | null = null): void {
   const before = usePlayer.getState();
+  if (run && before.repeat === "one") {
+    // It goes on and on: one song over and over isn't that.
+    usePlayer.setState({ repeat: "off" });
+    void output.setRepeat("off");
+  }
   // Listening to another song. With nothing on, repeat-one may well be meant for this one.
-  if (before.repeat === "one" && before.playWhenReady && before.queue[before.index] && before.queue[before.index].id !== queue[index]?.id) leaveRepeatOne();
+  else if (before.repeat === "one" && before.playWhenReady && before.queue[before.index] && before.queue[before.index].id !== queue[index]?.id) leaveRepeatOne();
   branchUndo.clear();
-  usePlayer.setState({ queue, index, context, source, homeContext: null, ...order, lineEnd: 0, branches: [], positionMs: 0, error: null });
+  keptGoingAt = 0;
+  usePlayer.setState({ queue, index, context, source, homeContext: null, ...order, lineEnd: 0, branches: [], drawn: run ? queue.map((t) => t.id) : [], run, positionMs: 0, error: null });
   void output.setQueue(queue.map(toItem), index, 0, true);
   showStream();
   queueChanged();
@@ -882,13 +969,13 @@ let queueWritten: { queue: Track[]; lineEnd: number; branches: QueueBranch[]; co
 function save(now = false): void {
   if (!now && Date.now() - lastSave < SAVE_EVERY_MS) return;
   lastSave = Date.now();
-  const { queue, index, context, positionMs, repeat, lineEnd, branches, homeContext } = usePlayer.getState();
+  const { queue, index, context, positionMs, repeat, lineEnd, branches, homeContext, drawn, run } = usePlayer.getState();
   // The queue only when it changed: while a song plays it's where it stands that changes, and the whole
   // queue, its entries too, went out with it every few seconds (2026-11-21).
   const was = queueWritten;
   if (!was || was.queue !== queue || was.lineEnd !== lineEnd || was.branches !== branches || was.context !== context || was.home !== homeContext || was.queueId !== queueId || was.session !== book.session()) {
     const entries = book.ids();
-    const kept: SavedQueue = { queueId, context, ids: queue.map((t) => t.id), line: lineEnd, branches, home: homeContext, ...(entries.length === queue.length ? { entries: [...entries], session: book.session() } : {}) };
+    const kept: SavedQueue = { queueId, context, ids: queue.map((t) => t.id), line: lineEnd, branches, home: homeContext, ...(drawn.length ? { drawn } : {}), ...(run ? { run } : {}), ...(entries.length === queue.length ? { entries: [...entries], session: book.session() } : {}) };
     writeJson(QUEUE_FILE, kept);
     queueWritten = { queue, lineEnd, branches, context, home: homeContext, queueId, session: book.session() };
   }
@@ -899,7 +986,10 @@ function save(now = false): void {
 /** One play per listen, by the rule the desktop's statistics use: time heard, not where the scrubber went. */
 let counted = false;
 let heardMs = 0;
+let keptCounted = false;
+let keptHeardMs = 0;
 let lastIndex = -1;
+let lastTrackId: string | undefined;
 let lastPosition = 0;
 const LONGEST_TICK_MS = 2000;
 
@@ -908,12 +998,17 @@ let skipTarget: number | null = null;
 let skipUntil = 0;
 const SKIP_PATIENCE_MS = 1500;
 
+/** Songs heard long ago just left the queue's front: what the player said before it heard of that names places the queue doesn't have any more. */
+let cutAt = 0;
+const CUT_PATIENCE_MS = 5000;
+
 function onState(s: PlaybackState): void {
   // While another device is followed this one has nothing to say, unless somebody starts it here all the same.
   if (usePlayer.getState().remote) {
     if (!s.isPlaying) return;
     stopFollowing(false, false);
   }
+  if (s.index >= usePlayer.getState().queue.length && Date.now() - cutAt < CUT_PATIENCE_MS) return;
   if (skipTarget !== null) {
     if (s.index !== skipTarget && Date.now() < skipUntil) return;
     skipTarget = null;
@@ -942,12 +1037,20 @@ function onState(s: PlaybackState): void {
     audio: s.audio,
   });
   const step = s.positionMs - lastPosition;
+  const track = prev.queue[s.index];
+  const keeping = useSettings.getState().recordListening;
   // A new song, or this one over from its start (repeat, or scrubbed back there): a new listen.
-  if (s.index !== lastIndex || (step < 0 && s.positionMs < LONGEST_TICK_MS)) {
+  if (s.index !== lastIndex || track?.id !== lastTrackId || (step < 0 && s.positionMs < LONGEST_TICK_MS)) {
     counted = false;
     heardMs = 0;
-  } else if (s.isPlaying && step > 0 && step < LONGEST_TICK_MS) {
-    heardMs += step;
+    keptCounted = false;
+    keptHeardMs = 0;
+  } else if (prev.isPlaying && !s.isBuffering && step > 0 && step <= LONGEST_TICK_MS * useSettings.getState().speed) {
+    const elapsed = step / Math.max(0.1, useSettings.getState().speed);
+    heardMs += elapsed;
+    if (keeping) keptHeardMs += elapsed;
+    const heard = prev.queue[s.index];
+    if (heard) useReplay.getState().record(heard, elapsed, 0);
   }
   if (s.index !== lastIndex) {
     showStream();
@@ -956,13 +1059,23 @@ function onState(s: PlaybackState): void {
     refreshStreams(false);
   }
   lastIndex = s.index;
+  lastTrackId = track?.id;
   lastPosition = s.positionMs;
-  const track = prev.queue[s.index];
-  if (track && !counted && heardMs / 1000 >= playCreditSeconds(track.duration)) {
-    counted = true;
-    useLibrary.getState().notePlayed(track);
+  if (track) {
+    const threshold = playCreditSeconds(track.duration) * 1000;
+    const serverCredit = !counted && heardMs >= threshold;
+    const localCredit = keeping && !keptCounted && keptHeardMs >= threshold;
+    if (serverCredit || localCredit) {
+      if (serverCredit) counted = true;
+      if (localCredit) { keptCounted = true; useReplay.getState().record(track, 0, 1); }
+      useLibrary.getState().notePlayed(track, serverCredit && localCredit ? "all" : serverCredit ? "server" : "local");
+    }
   }
-  if (s.isEnded && !prev.remote && s.repeat === "off") keepGoing();
+  // With few songs left ahead more are drawn here: the player's news arrive with the screen off too, where timers
+  // stand still. While a song still loads as well: skipped faster than that, the queue would be at its end.
+  if (s.isEnded) keepGoing();
+  else if (s.isPlaying || s.playWhenReady) tendAhead();
+  if (!s.isPlaying || prev.index !== s.index) flushReplay(true);
   if (prev.sleepAt && Date.now() >= prev.sleepAt) {
     usePlayer.setState({ sleepAt: null });
     void output.pause();
@@ -976,30 +1089,72 @@ function onState(s: PlaybackState): void {
 const HEARD_LATELY_MS = 7 * 24 * 60 * 60_000;
 let keptGoingAt = 0;
 
-/** Autoplay: something else from the library, what the queue doesn't hold yet first. */
-function keepGoing(): void {
-  const { autoplay, dontRepeat } = useSettings.getState();
-  // One end, one song: the player says it's at the end more than once.
-  if (!autoplay || Date.now() - keptGoingAt < 2000) return;
-  const { queue } = usePlayer.getState();
-  const { data, tracks, muted } = useLibrary.getState();
+/** What may play by itself: nothing muted, and without a way to the server only what's on the phone. */
+function playsByItself(): Track[] {
+  const { tracks, muted } = useLibrary.getState();
   const { kept } = useDownloads.getState();
   const offline = useConnection.getState().reach === "offline";
-  const pool = tracks.filter((t) => !muted.has(t.id) && (!offline || playsWithoutServer(t, kept)));
-  const heard = new Set(queue.map((t) => t.id));
+  return tracks.filter((t) => !muted.has(t.id) && (!offline || playsWithoutServer(t, kept)));
+}
+
+/** Whether the music goes on by itself when the queue is through: Autoplay, or a run through the library (src/lib/queueAhead.ts). */
+function goesOnNow(): boolean {
+  const { run, repeat } = usePlayer.getState();
+  const { autoplay, skipEndsRepeatOne } = useSettings.getState();
+  return goesOn({ run, autoplay, repeat, skipEndsRepeatOne });
+}
+
+/** The next songs behind the queue as it stands, here and in the player; answers whether there were any. */
+function drawAhead(): boolean {
+  const s = usePlayer.getState();
+  const pool = playsByItself();
+  const count = Math.max(1, AHEAD - (s.queue.length - s.index - 1));
+  const { dontRepeat } = useSettings.getState();
+  const { counts } = useLibrary.getState().data;
   const now = Date.now();
-  if (dontRepeat) for (const [id, count] of Object.entries(data.counts)) if (now - (count.lastAt ?? 0) < HEARD_LATELY_MS) heard.add(id);
-  const fresh = pool.filter((t) => !heard.has(t.id));
-  const from = fresh.length ? fresh : pool;
-  const pick = from[Math.floor(Math.random() * from.length)];
-  if (!pick) return;
-  keptGoingAt = now;
-  const at = queue.length;
-  usePlayer.setState({ queue: [...queue, pick] });
-  void output.addItems([toItem(pick)]);
-  void output.skipTo(at, true);
+  const drew = s.run ? drawFromRun(pool, s.run, s, count) : { songs: drawAtRandom(pool, s, count, (t) => dontRepeat && now - (counts[t.id]?.lastAt ?? 0) < HEARD_LATELY_MS), run: null };
+  if (!drew.songs.length) return false;
+  const { gone, state } = putAhead(s, drew.songs, s.drawn);
+  // Songs heard long ago leave the front: it's the same song, further up, and no new listen.
+  if (gone) {
+    cutAt = now;
+    lastIndex = state.index;
+  }
+  usePlayer.setState({ ...state, run: drew.run });
+  if (gone) void output.removeFront(gone);
+  void output.addItems(drew.songs.map(toItem));
   queueChanged();
   save(true);
+  return true;
+}
+
+/**
+ * Once the list is through, songs stand behind it before it ends, so there's always something to see in
+ * the queue and something to put a song before (the user, 2026-12-11: after an album there was no queue).
+ * Only while this phone plays: paused, a changed queue would tell the others that the music was here last.
+ */
+function tendAhead(): void {
+  const s = usePlayer.getState();
+  if (s.remote || !s.queue[s.index]) return;
+  if (!goesOnNow()) {
+    const left = takeAhead(s, s.drawn);
+    if (!left) return;
+    usePlayer.setState(left);
+    void output.replaceUpcoming(left.queue.slice(s.index + 1).map(toItem));
+    queueChanged();
+    save(true);
+    return;
+  }
+  if (s.playWhenReady && runsLow(s, s.drawn)) drawAhead();
+}
+
+/** The queue ended before anything was put behind it (the library had only just loaded): drawn now, and on to the first of them. */
+function keepGoing(): void {
+  // One end, one song: the player says it's at the end more than once.
+  if (!goesOnNow() || usePlayer.getState().remote || Date.now() - keptGoingAt < 2000) return;
+  if (!drawAhead()) return;
+  keptGoingAt = Date.now();
+  void output.skipTo(usePlayer.getState().index + 1, true);
 }
 
 /* ------------------------------------------------------------- which copy of a song plays */
@@ -1363,6 +1518,11 @@ let idleLook: ReturnType<typeof setTimeout> | null = null;
 /** The link as the sync made it; inside a turn its own calls are used, so nothing waits for itself. */
 let rawLink: DeviceLink | null = null;
 
+/** A word for another device, from its own buttons on the Devices page (a room playing that this phone doesn't show). */
+export function tellDevice(id: string, command: DeviceCommand): void {
+  void deviceLink?.send(id, command);
+}
+
 export function linkDevices(link: DeviceLink | null): void {
   rawLink = link;
   linkTurn += 1;
@@ -1382,7 +1542,12 @@ export function linkDevices(link: DeviceLink | null): void {
       }),
     handOver: (id) => inTurn(() => onLinkOf(turn)?.handOver(id) ?? false),
   };
-  if (!link) dropVolume();
+  if (!link) {
+    dropVolume();
+    // The last presence ages only while sync runs. After unlinking it must not
+    // remain an available device or a frozen remote player indefinitely.
+    hearDevices([]);
+  }
 }
 
 /** Paused this long on the computer, it isn't waiting for this phone's songs any more. */
@@ -1503,6 +1668,8 @@ function follow(device: RemoteDevice): void {
       changes.homeContext = null;
       changes.lineEnd = 0;
       changes.branches = [];
+      changes.drawn = [];
+      changes.run = null;
       queueId = "";
       deviceLink?.look();
     }
@@ -1663,7 +1830,7 @@ export function runCommand(command: DeviceCommand): void | string {
       // A list started from another device is a new list here, whatever songs it shares with the last one.
       if (command.keepOrder) {
         book.seed(songs.map((t) => t.id), start, []);
-        load(songs, start, command.context ?? usePlayer.getState().context, { shuffle: usePlayer.getState().shuffle, unshuffled: null });
+        load(songs, start, command.context ?? usePlayer.getState().context, { shuffle: usePlayer.getState().shuffle, unshuffled: null }, null, readRun(command.run));
       }
       else usePlayer.getState().playTracks(songs, start, command.context ?? "", command.shuffle ?? usePlayer.getState().shuffle);
       break;
@@ -1690,9 +1857,10 @@ export function runCommand(command: DeviceCommand): void | string {
         cut = keptFrom(queue, index, keepAfter, (t) => !!anchor && t.id === anchor.id, sent, (t) => t.id);
       }
       // What was taken out there stays out, also when shuffle goes off; cleared there, as if cleared here (lib/queueCore.ts).
-      const { cleared, state } = rules.replaceComing(usePlayer.getState(), sent, command.line ?? 0, cut);
+      const before = usePlayer.getState();
+      const { cleared, state } = rules.replaceComing(before, sent, command.line ?? 0, cut);
       if (cleared) branchUndo.clear();
-      usePlayer.setState({ ...state, ...(cleared ? namesNow([], usePlayer.getState()) : {}) });
+      usePlayer.setState(cleared ? { ...rules.clearComing(before, drawnFrom(before, before.drawn)), ...namesNow([], before) } : state);
       const now = usePlayer.getState();
       void output.replaceUpcoming(now.queue.slice(now.index + 1).map(toItem));
       queueChanged();
@@ -1801,7 +1969,7 @@ let shownUpTo: KeepAfter | null = null;
 
 /** Where this phone stands, for the others. Nothing until it has done something itself. */
 export function playbackNote(device: PlaybackNote["device"]): { note: PlaybackNote; queue: () => QueueDoc } | null {
-  const { queue, index, positionMs, isPlaying, context, remote, lineEnd, branches, homeContext, shuffle, repeat, unshuffled } = usePlayer.getState();
+  const { queue, index, positionMs, isPlaying, context, remote, lineEnd, branches, homeContext, shuffle, repeat, unshuffled, drawn, run } = usePlayer.getState();
   const track = queue[index];
   // What another device plays is that device's to tell; and where the music just went, that it's paused here is no news that should overwrite its word.
   if (!track || !activityAt || remote || followNext) return null;
@@ -1819,6 +1987,7 @@ export function playbackNote(device: PlaybackNote["device"]): { note: PlaybackNo
     queue: () => {
       const from = Math.max(0, index - QUEUE_NOTE_BEHIND);
       const end = Math.min(queue.length, index + QUEUE_NOTE_AHEAD);
+      const drawnAt = drawnSince(queue, drawn);
       book.follow(queue.map((t) => t.id), index);
       shownUpTo = end < queue.length && end > index + 1 ? { track: toWireTrack(queue[end - 1]), ahead: end - 1 - index } : null;
       // Linked to a computer: what's coming of this phone's own goes out to it, for the next note.
@@ -1835,6 +2004,8 @@ export function playbackNote(device: PlaybackNote["device"]): { note: PlaybackNo
         unshuffled: unshuffled ? listAround(unshuffled, track.id, QUEUE_NOTE_BEHIND, QUEUE_NOTE_AHEAD).map(toWireTrack) : undefined,
         entries: book.ids().slice(from, index + QUEUE_NOTE_AHEAD),
         session: book.session(),
+        ...(drawnAt < queue.length ? { drawnFrom: Math.max(0, drawnAt - from) } : {}),
+        ...(run ? { run } : {}),
       };
     },
   };
@@ -1908,6 +2079,9 @@ export function adoptPlayback(given: PlaybackNote, queue: QueueDoc | null, hande
     homeContext: whole ? queue?.home ?? null : null,
     lineEnd: whole ? songs.slice(0, queue?.lineEnd ?? 0).filter(plays).length : 0,
     branches: whole ? queue?.branches ?? [] : [],
+    // What came by itself there, and the run through the library: the music coming here goes on with it.
+    drawn: whole && queue?.drawnFrom !== undefined ? songs.slice(queue.drawnFrom).filter(plays).map((t) => t.id) : [],
+    run: whole ? readRun(queue?.run) : null,
     positionMs: going >= 0 ? positionMs : note.positionMs,
     durationMs: going >= 0 ? durationMs : current.duration * 1000,
     // It goes on the way it did there; an older device doesn't say. Then, followed, what it shows counts, and picked up, the list is in the order it was.
@@ -1969,6 +2143,10 @@ export function watchPlayer(): void {
   });
   useConnection.subscribe((s, prev) => {
     if (s.metered !== prev.metered) refreshStreams(false);
+  });
+  // Autoplay turned off: what came by itself goes; on again, it comes with the player's next word.
+  useSettings.subscribe((s, prev) => {
+    if (s.autoplay !== prev.autoplay || s.skipEndsRepeatOne !== prev.skipEndsRepeatOne) tendAhead();
   });
   // Muted just now, here or on another device: it's not coming up any more, and if it's on, it goes.
   useLibrary.subscribe((s, prev) => {

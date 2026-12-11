@@ -17,6 +17,9 @@ import { replayHeadline } from "../../../src/lib/replayVariants";
 import { periodId, type Comeback, type NewFace } from "../../../src/lib/replayStories";
 import { albumRunOf, replayChange, replayFacts, replayHas, replayLine, replayLineOf, replayLinesSpoken, type ReplayCategory, type ReplayLine } from "../../../src/lib/replayLines";
 import { countText, unitCount } from "../../../src/lib/counts";
+import { replayArtworkIndex } from "../../../src/lib/replayArtwork";
+import { measuredPhoneStory } from "../replayMeasured";
+import { phoneReplayBuckets, useReplay } from "../stores/replay";
 import { LinearGradient } from "expo-linear-gradient";
 import { StatusBar } from "expo-status-bar";
 import { Play, X } from "lucide-react-native";
@@ -122,6 +125,7 @@ function rowLabel(r: PulseRow): string {
 const longestWord = (text: string): number => Math.max(4, replayWordLength(text));
 
 interface CoverIndex {
+  art: ReturnType<typeof replayArtworkIndex>;
   byId: Map<string, string>;
   bySong: Map<string, string>;
   byAlbum: Map<string, string>;
@@ -130,12 +134,15 @@ interface CoverIndex {
 
 /** This phone's covers by song, album and artist: the computer's songs are shown with the phone's own pictures where it has them. */
 function coverIndex(tracks: { id: string; title: string; artist: string; album?: string; albumArtist?: string; thumb?: string }[]): CoverIndex {
-  const index: CoverIndex = { byId: new Map(), bySong: new Map(), byAlbum: new Map(), byArtist: new Map() };
+  const index: CoverIndex = { art: replayArtworkIndex(tracks), byId: new Map(), bySong: new Map(), byAlbum: new Map(), byArtist: new Map() };
   for (const t of tracks) {
     if (!t.thumb) continue;
     index.byId.set(t.id, t.thumb);
     index.bySong.set(`${t.title}|${t.artist}`.toLowerCase(), t.thumb);
-    if (t.album) index.byAlbum.set(`${t.album}|${t.albumArtist || t.artist}`.toLowerCase(), t.thumb);
+    if (t.album) {
+      index.byAlbum.set(`${t.album}|${t.albumArtist || t.artist}`.toLowerCase(), t.thumb);
+      index.byAlbum.set(`${t.album}|${t.artist}`.toLowerCase(), t.thumb);
+    }
     if (!index.byArtist.has(t.artist.toLowerCase())) index.byArtist.set(t.artist.toLowerCase(), t.thumb);
   }
   return index;
@@ -143,13 +150,13 @@ function coverIndex(tracks: { id: string; title: string; artist: string; album?:
 
 /** The phone's own picture first (the computer's addresses lead to the server its own way), the computer's where the phone has none. */
 const songCover = (t: { id?: string; name: string; sub: string; thumb: string }, index: CoverIndex): string =>
-  (t.id && index.byId.get(t.id)) || index.bySong.get(`${t.name}|${t.sub}`.toLowerCase()) || t.thumb;
+  index.art.song({ id: t.id, title: t.name, artist: t.sub, thumb: t.thumb })[0] || "";
 
 function withCovers(summary: ReplaySummary, index: CoverIndex): ReplaySummary {
   return {
     ...summary,
-    tracks: summary.tracks.map((t) => ({ ...t, thumb: songCover(t, index) })),
-    albums: summary.albums.map((a) => ({ ...a, thumb: index.byAlbum.get(`${a.name}|${a.sub}`.toLowerCase()) || a.thumb })),
+    tracks: summary.tracks.map((t) => ({ ...t, thumb: songCover(t, index), coverFallbacks: index.art.song({ id: t.id, title: t.name, artist: t.sub, thumb: t.thumb }) })),
+    albums: summary.albums.map((a) => ({ ...a, thumb: index.art.album({ name: a.name, artist: a.sub, thumb: a.thumb })[0] || "", coverFallbacks: index.art.album({ name: a.name, artist: a.sub, thumb: a.thumb }) })),
     artists: summary.artists.map((a) => ({ ...a, thumb: index.byArtist.get(a.name.toLowerCase()) || a.thumb })),
   };
 }
@@ -407,7 +414,7 @@ function FirstSlide({ k, W, eyebrow, album, favs, onPlay, run, runSay }: { k: nu
         {side > 64 && (
           <Rise delay={120} style={{ width: side, height: side + Math.round(badge * 0.4) }}>
             <View style={[styles.lifted, { borderRadius: 14, backgroundColor: look.back, transform: [{ rotate: "-3deg" }] }]}>
-              <Cover uri={album.thumb} size={side} radius={14} />
+              <Cover uri={album.thumb} fallbacks={album.coverFallbacks} size={side} radius={14} />
             </View>
             <View style={[styles.badge, { width: badge, height: badge, borderRadius: badge / 2, left: Math.round(side * 0.92 - badge / 2), top: Math.round(side * 0.97 - badge / 2), backgroundColor: look.ink }]}>
               <Text style={[styles.badgeText, { color: look.back, fontSize: Math.round(badge * 0.37), letterSpacing: -badge * 0.02 }]}>N°1</Text>
@@ -447,7 +454,7 @@ function FirstSlide({ k, W, eyebrow, album, favs, onPlay, run, runSay }: { k: nu
           <Text style={[styles.label, { color: look.ink, opacity: 0.6 }]}>{T("Most played from it")}</Text>
           {favs.map((t) => (
             <View key={t.id ?? t.name} style={styles.favRow}>
-              <Cover uri={t.thumb} size={36} radius={6} />
+              <Cover uri={t.thumb} fallbacks={t.coverFallbacks} size={36} radius={6} />
               <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.favTitle, { color: look.ink }]}>
                 {t.name}
               </Text>
@@ -484,7 +491,7 @@ function FiveSlide({ k, W, five, onPlay, pid, say }: { k: number; W: number; fiv
                 >
                   <Outline n={i + 1} size={Math.round((first ? 132 : 70) * r)} width={Math.round((first ? 56 : 52) * r)} ink={look.ink} />
                   <View style={first ? [styles.lifted, { borderRadius: 12, backgroundColor: look.back }] : undefined}>
-                    <Cover uri={t.thumb} size={Math.round((first ? 100 : 70) * r)} radius={first ? 12 : 9} />
+                    <Cover uri={t.thumb} fallbacks={t.coverFallbacks} size={Math.round((first ? 100 : 70) * r)} radius={first ? 12 : 9} />
                   </View>
                   <View style={styles.fiveText}>
                     <Text numberOfLines={first ? 3 : 2} adjustsFontSizeToFit style={[styles.fiveTitle, { color: look.ink, fontSize: Math.max(15, Math.round((first ? 23 : 17) * r)) }]}>
@@ -715,7 +722,7 @@ function FreshSlide({ k, W, total, fresh, onPlay, say }: { k: number; W: number;
         {shown.map((t, i) => (
           <Rise key={t.id ?? i} delay={160 + i * 50}>
             <Pressable onPress={() => onPlay(i)} accessibilityLabel={T("Play {title}", { title: t.name })} style={[styles.freshRow, { height: rowH, marginTop: i ? 6 : 0 }]}>
-              <Cover uri={t.thumb} size={rowH - 4} radius={7} />
+              <Cover uri={t.thumb} fallbacks={t.coverFallbacks} size={rowH - 4} radius={7} />
               <View style={styles.freshText}>
                 <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.freshTitle, { color: look.ink }]}>
                   {t.name}
@@ -1035,26 +1042,28 @@ export function ReplayScreen() {
   useEffect(() => void readListensNow(), []);
   const all = useMemo<PhoneListen[]>(() => (shared.length ? [...listens, ...shared] : listens), [listens, shared]);
   const covers = useMemo(() => coverIndex(libraryTracks), [libraryTracks]);
-  const data = useMemo(() => withCovers(summarize(all, period), covers), [all, period, covers]);
-  const facts = useMemo<StoryFacts>(() => {
+  const ownStats = useReplay((s) => s.own);
+  const remoteStats = useReplay((s) => s.remote);
+  const measured = useMemo(() => {
     const byId = new Map(libraryTracks.map((t) => [t.id, t]));
-    const [from, to] = periodRange(period, new Date());
-    return storyFacts(all, from, to, (id) => byId.get(id));
-  }, [all, period, libraryTracks]);
-  const pulse = useMemo(() => pulseRows(all, period, new Date()), [all, period]);
+    return measuredPhoneStory(phoneReplayBuckets(shared), period, (id) => byId.get(id));
+  }, [ownStats, remoteStats, shared, period, libraryTracks]);
+  const data = useMemo(() => withCovers(measured.data, covers), [measured, covers]);
+  const facts = measured.facts;
+  const pulse = measured.pulse;
   // The period's facts for Codex's lines (src/lib/replayLines.ts).
   const story = useMemo(() => {
     const byId = new Map(libraryTracks.map((t) => [t.id, t]));
     const lookup = (id: string) => byId.get(id);
     const [from, to] = periodRange(period, new Date());
-    const input = phoneReplayInput(all, from, to, lookup, facts, phoneBefore(all, period, new Date(), lookup));
+    const input = measured.input;
     // The top album's run (Codex's "Ein Album am Stück"): the library's album of that name and artist, its
     // songs played in the period.
     const top = data.albums[0];
     const albumHere = top ? albums.find((a) => a.title.toLowerCase() === top.name.toLowerCase() && (!top.sub || a.artist.toLowerCase() === top.sub.toLowerCase())) : undefined;
-    const played = new Set(all.filter((l) => l.at >= from && l.at < to).map((l) => l.id));
+    const played = new Set(measured.summary.every.filter((t) => t.plays > 0).map((t) => t.id));
     return replayFacts({ ...input, albumRun: albumRunOf(albumHere, played) });
-  }, [all, period, libraryTracks, facts, data, albums]);
+  }, [all, period, libraryTracks, facts, data, albums, measured]);
   const names = useMemo(weekdayNames, []);
   // The other devices that played something in this period (the computer, mostly), and their latest play.
   const others = useMemo(() => {
@@ -1063,11 +1072,12 @@ export function ReplayScreen() {
     for (const l of shared) if (l.at >= from && l.at < to) latest.set(l.deviceName || "?", Math.max(latest.get(l.deviceName || "?") ?? 0, l.at));
     return latest;
   }, [shared, period]);
-  const source = others.size
+  const sharedSource = others.size
     ? T("This phone and {devices} · as of {time}", { devices: [...others.keys()].join(", "), time: whenSaid(Math.max(...others.values())) })
     : missing
       ? T("The computer's listening shows here once your sync service is updated.")
       : "";
+  const source = [sharedSource, data.estimatedMs ? T("Some plays include estimated time from song lengths.") : ""].filter(Boolean).join(" · ");
   const has = data.totalMs > 0 || data.plays > 0;
 
   const now = new Date();

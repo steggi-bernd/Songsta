@@ -16,6 +16,8 @@
  * keeps answering while it runs.
  */
 
+import { combineKeys, SOUND_ANALYSIS_VERSION, TonalAnalysis } from "./key-analysis";
+
 export interface SoundFacts {
   /** beats per minute; 0 = no steady beat */
   bpm: number;
@@ -34,14 +36,26 @@ export interface SoundFacts {
   tailDb: number;
   /** measured from a stretch in the middle (a server song): tempo, key and energy hold, its two ends are not known */
   excerpt?: boolean;
+  analysisVersion?: number;
+  keyConfidence?: number;
+  keyAgreement?: number;
+  keyWindows?: number;
+  keyStatus?: "known" | "ambiguous" | "changing" | "insufficient";
   /** the key was set by hand (src/stores/keyEdits.ts): what the analysis measured */
   measuredKey?: { key: number; minor: boolean };
 }
 
+/** Complete cached worker output, checked before it can suppress a fresh analysis. */
+export function validCompleteSound(value: unknown): value is SoundFacts {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const f = value as SoundFacts;
+  const finite = (n: unknown, min: number, max: number): n is number => typeof n === "number" && Number.isFinite(n) && n >= min && n <= max;
+  return f.excerpt !== true && f.analysisVersion === SOUND_ANALYSIS_VERSION && finite(f.bpm, 0, 400) && finite(f.key, -1, 11) && Number.isInteger(f.key) && typeof f.minor === "boolean" &&
+    finite(f.energy, 0, 1) && finite(f.loudness, -200, 20) && finite(f.headDb, -200, 20) && finite(f.tailDb, -200, 20) && finite(f.introSilence, 0, 604800) && finite(f.outroSilence, 0, 604800);
+}
+
 /** Onset strength (spectral flux per unit of spectrum) below which nothing beats. */
 const ATTACK_MIN = 0.04;
-/** Profile correlation below which no key is clear enough to name. */
-const KEY_MIN = 0.5;
 
 const KK_MAJOR = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
 const KK_MINOR = [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
@@ -145,6 +159,11 @@ export function keyOfChroma(chroma: readonly number[]): { key: number; minor: bo
   return best;
 }
 
+export function keyStrength(chroma: readonly number[], key: number, minor: boolean): number {
+  const profile = minor ? KK_MINOR : KK_MAJOR;
+  return correlate(chroma, Array.from({ length: 12 }, (_, pc) => profile[(pc - key + 12) % 12]));
+}
+
 /**
  * The tempo of an onset envelope sampled `fps` times a second: the lag with
  * the strongest self-similarity between 60 and 200 BPM, weighted towards
@@ -186,7 +205,7 @@ export function tempoOfOnsets(onsets: Float64Array, fps: number): number {
 }
 
 /** Facts of a mono signal at `rate` Hz. */
-export async function analyseSamples(samples: Float32Array, rate: number, breathe: () => Promise<void> = async () => undefined): Promise<SoundFacts> {
+export async function analyseSamples(samples: Float32Array, rate: number, breathe: () => Promise<void> = async () => undefined, includeKey = true): Promise<SoundFacts> {
   const n = samples.length;
   const block = 1024;
   const blocks = Math.floor(n / block);
@@ -204,20 +223,25 @@ export async function analyseSamples(samples: Float32Array, rate: number, breath
     return round(dbOf(sum / Math.max(1, Math.min(n, to) - Math.max(0, from))), 1);
   };
   const half = Math.round(rate / 2);
-  const silentFacts: SoundFacts = { bpm: 0, key: -1, minor: false, energy: 0, loudness: -120, introSilence: n / rate, outroSilence: n / rate, headDb: edge(0, half), tailDb: edge(n - half, n) };
+  const silentFacts: SoundFacts = { bpm: 0, key: -1, minor: false, energy: 0, loudness: -120, introSilence: n / rate, outroSilence: n / rate, headDb: edge(0, half), tailDb: edge(n - half, n), analysisVersion: SOUND_ANALYSIS_VERSION, keyConfidence: 0, keyAgreement: 0, keyWindows: 0, keyStatus: "insufficient" };
   if (!blocks || peak < -70) return silentFacts;
 
   // Near-silence: 45 dB under the loudest moment, and never louder than -60 dBFS counts as sound.
   const floor = Math.max(-60, peak - 45);
   let first = 0;
   while (first < blocks && levels[first] < floor) first++;
+  // Nothing reaches the floor when the loudest block lies between -70 and -60 dBFS: a quiet fade-out cut into
+  // its own piece by full-sound-analysis.ts. That piece is silence; measured on, its loudness was 0/0, the
+  // song's energy NaN, and the whole analysis was thrown away and read again on every pass (44 songs on the
+  // user's server, 2026-12-05).
+  if (first >= blocks) return silentFacts;
   let last = blocks - 1;
   while (last > first && levels[last] < floor) last--;
   let power = 0;
   for (let b = first; b <= last; b++) power += 10 ** (levels[b] / 10);
   const loudness = round(dbOf(power / (last - first + 1)), 1);
 
-  // The middle of the sounding part, up to two minutes, carries tempo, key and energy.
+  // Tempo and attack use at most two minutes; tonality below covers the whole supplied signal.
   const from = first * block;
   const to = (last + 1) * block;
   const span = Math.min(to - from, 120 * rate);
@@ -237,10 +261,12 @@ export async function analyseSamples(samples: Float32Array, rate: number, breath
   const frames = Math.max(0, Math.floor((end - start - size) / hop));
   const flux = new Float64Array(frames);
   let level = 0;
+  let spectralPower = 0, spectralMoment = 0;
   for (let f = 0; f < frames; f++) {
     frameMagnitudes(samples, start + f * hop, window, re, im, mags);
     let sum = 0;
     for (let k = 1; k < topBin; k++) {
+      spectralPower += mags[k]; spectralMoment += mags[k] * k * rate / size;
       cur[k] = Math.log1p(10 * mags[k]);
       level += cur[k];
       if (f > 0 && cur[k] > prev[k]) sum += cur[k] - prev[k];
@@ -269,41 +295,11 @@ export async function analyseSamples(samples: Float32Array, rate: number, breath
   const attack = level > 0 ? fluxSum / level : 0;
   const bpm = attack >= ATTACK_MIN ? tempoOfOnsets(onsets, fps) : 0;
 
-  // Key and brightness: a chromagram of 80 Hz – 2.1 kHz, and the spectral centre of gravity.
-  const kSize = 4096;
-  const kHop = 2048;
-  const kWindow = hann(kSize);
-  const kRe = new Float64Array(kSize);
-  const kIm = new Float64Array(kSize);
-  const kMags = new Float64Array(kSize / 2);
-  const chroma = new Array<number>(12).fill(0);
-  const pcOfBin = new Int8Array(kSize / 2).fill(-1);
-  for (let k = 1; k < kSize / 2; k++) {
-    const hz = (k * rate) / kSize;
-    // Kick drums live below 80 Hz: their thud would pull every song towards their pitch.
-    if (hz < 80 || hz > 2100) continue;
-    pcOfBin[k] = (((Math.round(69 + 12 * Math.log2(hz / 440)) % 12) + 12) % 12) as number;
-  }
-  let centroidSum = 0;
-  let centroidWeight = 0;
-  const frameChroma = new Array<number>(12);
-  const kFrames = Math.max(0, Math.floor((end - start - kSize) / kHop));
-  for (let f = 0; f < kFrames; f++) {
-    frameMagnitudes(samples, start + f * kHop, kWindow, kRe, kIm, kMags);
-    frameChroma.fill(0);
-    for (let k = 1; k < kSize / 2; k++) {
-      const m = kMags[k];
-      if (pcOfBin[k] >= 0) frameChroma[pcOfBin[k]] += Math.sqrt(m);
-      centroidSum += m * ((k * rate) / kSize);
-      centroidWeight += m;
-    }
-    // Every moment counts the same — a loud drum hit doesn't outvote the harmony around it.
-    const total = frameChroma.reduce((s, v) => s + v, 0);
-    if (total > 0) for (let pc = 0; pc < 12; pc++) chroma[pc] += frameChroma[pc] / total;
-    if (f % 16 === 15) await breathe();
-  }
-  const tonal = keyOfChroma(chroma);
-  const centroid = centroidWeight ? centroidSum / centroidWeight : 0;
+  // Tonality uses the whole supplied recording, rather than only its middle two minutes.
+  const keyAnalysis = includeKey ? new TonalAnalysis(rate) : null;
+  if (keyAnalysis) for (let at = 0; at < n; at += 65536) { keyAnalysis.push(samples.subarray(at, at + 65536)); await breathe(); }
+  const tonal = keyAnalysis?.finish() ?? combineKeys([]);
+  const centroid = keyAnalysis?.centroidWeight ? keyAnalysis.centroidSum / keyAnalysis.centroidWeight : spectralPower ? spectralMoment / spectralPower : 0;
 
   // Energy: how loud, how hard it keeps starting, how fast, how bright.
   const energy =
@@ -314,8 +310,8 @@ export async function analyseSamples(samples: Float32Array, rate: number, breath
 
   return {
     bpm,
-    key: tonal.strength >= KEY_MIN ? tonal.key : -1,
-    minor: tonal.strength >= KEY_MIN && tonal.minor,
+    ...tonal,
+    analysisVersion: SOUND_ANALYSIS_VERSION,
     energy: round(energy, 2),
     loudness,
     introSilence: round((first * block) / rate, 2),

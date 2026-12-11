@@ -4,14 +4,17 @@
  * "PLAYLIST • N TRACKS • ABOUT 3:2X" metadata line, circular glass controls,
  * then the playlist's own numbered track rows.
  */
-import { useCallback } from "react";
-import { AudioWaveform, FileDown, ListMusic, ListPlus } from "lucide-react";
+import { useCallback, useState } from "react";
+import { AudioWaveform, FileDown, ListMusic, ListPlus, Pencil } from "lucide-react";
 import { exportM3uPlaylist } from "../lib/playlistFiles";
-import { HERO_PILL, PlaylistHero } from "../components/PlaylistHero";
+import { HERO_ICON, HERO_PILL, PlaylistHero } from "../components/PlaylistHero";
+import { ListDownloadButton } from "../components/ListDownloadButton";
+import { PlaylistEditor } from "../components/PlaylistEditor";
 import { TrackList } from "../components/TrackList";
 import { useCollectionPlayback } from "../components/LibraryCards";
 import { EmptyState } from "../components/primitives";
-import { playlistHeaderItems, playlistMenuItems } from "../lib/trackActions";
+import { playlistDeleteItem, playlistMenuItems } from "../lib/trackActions";
+import { playlistListKey } from "../lib/keptLists";
 import type { TrackSource } from "../lib/dnd";
 import { useListDates } from "../lib/listDates";
 import { fmtMinutes, plural } from "../lib/format";
@@ -26,6 +29,7 @@ import { soundOf, useSound } from "../stores/sound";
 import { useUI } from "../stores/ui";
 import type { Track } from "../types";
 import { T } from "../lib/i18n";
+import { drawnSince } from "../lib/queueAhead";
 
 /**
  * While the playlist plays (the queue is its songs): which song of how many, a thin band of how far
@@ -33,10 +37,13 @@ import { T } from "../lib/i18n";
  */
 function ListProgress({ tracks }: { tracks: Track[] }) {
   const { active } = useCollectionPlayback(tracks, true);
-  const queue = usePlayer((s) => s.queue);
+  const whole = usePlayer((s) => s.queue);
+  const drawn = usePlayer((s) => s.drawn);
   const index = usePlayer((s) => s.index);
   const position = usePlayer((s) => s.position);
-  if (!active || index < 0 || !queue.length) return null;
+  // The list's own songs, without what comes by itself after them.
+  const queue = whole.slice(0, drawnSince(whole, drawn));
+  if (!active || index < 0 || index >= queue.length) return null;
   const current = queue[index]?.duration || 0;
   const before = queue.slice(0, index).reduce((n, t) => n + (t.duration || 0), 0);
   const after = queue.slice(index + 1).reduce((n, t) => n + (t.duration || 0), 0);
@@ -64,6 +71,8 @@ export function PlaylistView({ playlistId }: { playlistId: string }) {
   // When each song joined: seen here, or the day it was added on Spotify for a recovered list.
   const dates = useListDates(playlistId);
   const menuFor = useCallback((track: Track, from?: TrackSource) => (playlist ? playlistMenuItems(playlist, track, from) : []), [playlist]);
+  // Name and picture (components/PlaylistEditor.tsx), from the pencil in the row.
+  const [editing, setEditing] = useState(false);
 
   // The picture chosen for it, else: artist-imported playlists wear the
   // artist's photo, not a song cover — the page tint and the hero read from
@@ -118,8 +127,8 @@ export function PlaylistView({ playlistId }: { playlistId: string }) {
     }
   };
 
+  // Rename, picture and download are buttons in the row now (the user, 2026-12-05); the menu keeps the rest.
   const openHeaderMenu = (x: number, y: number): void => {
-    const [renameItem, ...moreItems] = playlistHeaderItems(playlist);
     openContextMenu(x, y, [
       {
         label: T("Add all to queue"),
@@ -134,13 +143,12 @@ export function PlaylistView({ playlistId }: { playlistId: string }) {
             { label: T("Export as M3U…"), icon: FileDown, action: () => void exportM3uPlaylist(playlist.name, tracks) },
           ]
         : []),
-      { ...renameItem, separatorBefore: true },
-      ...moreItems,
+      { ...playlistDeleteItem(playlist), separatorBefore: true },
     ]);
   };
 
   return (
-    <div className="page-tint page-bleed -mt-5">
+    <div className="page-tint page-bleed -mt-5" data-drop-playlist={playlist.id}>
       <PlaylistHero
         art={
           coverThumb ? (
@@ -187,19 +195,26 @@ export function PlaylistView({ playlistId }: { playlistId: string }) {
         onPlay={() => (active ? usePlayer.getState().toggle() : play(false))}
         onMore={openHeaderMenu}
         actions={
-          measured && tracks.length > 2 ? (
-            <button
-              onClick={() => useSettings.getState().setListSort(playlist.id, flowing ? null : { key: "flow", desc: false })}
-              aria-pressed={flowing}
-              title={flowing ? T("Back to your own order") : T("Order the songs so each leads into the next: close in key and tempo, the energy rising and easing off")}
-              className={`${HERO_PILL} ${flowing ? "bg-accent/25 text-accent border-accent/40" : "bg-black/30 text-white hover:bg-black/50"}`}
-            >
-              <AudioWaveform className="w-4 h-4" />
-              {T("Sort flowing")}
+          <>
+            <button onClick={() => setEditing(true)} title={T("Edit playlist")} aria-label={T("Edit playlist")} className={HERO_ICON}>
+              <Pencil className="w-5 h-5" />
             </button>
-          ) : undefined
+            <ListDownloadButton listKey={playlistListKey(playlist.id)} tracks={tracks} />
+            {measured && tracks.length > 2 && (
+              <button
+                onClick={() => useSettings.getState().setListSort(playlist.id, flowing ? null : { key: "flow", desc: false })}
+                aria-pressed={flowing}
+                title={flowing ? T("Back to your own order") : T("Order the songs so each leads into the next: close in key and tempo, the energy rising and easing off")}
+                className={`${HERO_PILL} ${flowing ? "bg-accent/25 text-accent border-accent/40" : "bg-black/30 text-white hover:bg-black/50"}`}
+              >
+                <AudioWaveform className="w-4 h-4" />
+                {T("Sort flowing")}
+              </button>
+            )}
+          </>
         }
       />
+      {editing && <PlaylistEditor list={{ kind: "playlist", id: playlist.id }} onClose={() => setEditing(false)} />}
 
       <div className="page-pad pb-12 pt-2">
         {tracks.length > 0 && <ListProgress tracks={tracks} />}

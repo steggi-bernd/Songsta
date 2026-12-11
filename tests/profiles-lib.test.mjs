@@ -20,7 +20,8 @@ const P = await import(`data:text/javascript;base64,${Buffer.from(out.outputFile
 const song = (id, title, artist = "Lumen Harbor", album = "Night Ferry") => ({ id, title, artist, album, duration: 200 });
 
 test("a profile: read safely, a colour of its own, the initial of its name", () => {
-  assert.deepEqual(P.readProfileDoc({ name: "  Lea ", color: "#2DD4BF", updatedAt: 5 }), { name: "Lea", color: "#2dd4bf", updatedAt: 5 });
+  // The loud teal of before reads as the calmer one of 2026-12-04.
+  assert.deepEqual(P.readProfileDoc({ name: "  Lea ", color: "#2DD4BF", updatedAt: 5 }), { name: "Lea", color: "#7fb8ae", updatedAt: 5 });
   assert.equal(P.readProfileDoc({ name: "" }), null);
   assert.equal(P.readProfileDoc(null), null);
   // A colour that isn't one: the name's own, the same each time.
@@ -194,4 +195,35 @@ test("lists shut to this device now (a read lock, or access taken back): what wa
   assert.equal(others[lea].playlists.length, 1);
   // Open again: nothing to take away.
   assert.equal(P.withoutShut(home(false), others)[lea], others[lea]);
+});
+
+// A profile's own picture and calmer colours (the user's pick A of 2026-12-04).
+test("the colours are calmer: the loud ones of before map to their calm ones, the default is the lavender", () => {
+  assert.equal(P.DEFAULT_PROFILE_COLOR, "#9d8fd6");
+  assert.equal(P.calmer("#F472B6"), "#b597cf", "the pink that stood out");
+  assert.equal(P.calmer("#a78bfa"), "#9d8fd6");
+  assert.equal(P.calmer("#123ABC"), "#123abc", "a colour of its own stays");
+  assert.equal(P.readProfileDoc({ name: "Sam", color: "#fb7185" }).color, "#cf8f8f");
+  for (const color of P.PROFILE_COLORS) assert.equal(P.calmer(color), color, `${color} is calm already`);
+});
+
+test("a profile's picture: a small image travels with it, anything else stays out", () => {
+  const picture = `data:image/jpeg;base64,${"A".repeat(400)}==`;
+  assert.deepEqual(P.readProfileDoc({ name: "Lea", color: "#9d8fd6", picture }), { name: "Lea", color: "#9d8fd6", picture });
+  for (const odd of ["javascript:alert(1)", "data:text/html;base64,AAAA", "https://example.com/me.jpg", `data:image/jpeg;base64,${"A".repeat(P.MAX_PICTURE_CHARS)}`, "data:image/png;base64,AA AA", 5, null])
+    assert.equal("picture" in P.readProfileDoc({ name: "Lea", picture: odd }), false, String(odd).slice(0, 40));
+});
+
+test("a square cut for a round picture: covering the circle, held inside the photo", () => {
+  // A wide photo, 400 × 200, in a 200 px circle: the middle square, and a move that stops at the edges.
+  assert.deepEqual(P.cropSquare(400, 200, 200, 1, 0, 0), { left: 100, top: 0, side: 200, dx: 0, dy: 0 });
+  assert.deepEqual(P.cropSquare(400, 200, 200, 1, 500, 40), { left: 0, top: 0, side: 200, dx: 100, dy: 0 });
+  assert.deepEqual(P.cropSquare(400, 200, 200, 1, -500, 0), { left: 200, top: 0, side: 200, dx: -100, dy: 0 });
+  // Twice as close: half the square, still in the middle; then moved up as far as it goes.
+  assert.deepEqual(P.cropSquare(400, 200, 200, 2, 0, 0), { left: 150, top: 50, side: 100, dx: 0, dy: 0 });
+  assert.deepEqual(P.cropSquare(400, 200, 200, 2, 0, -999), { left: 150, top: 100, side: 100, dx: 0, dy: -100 });
+  // Less than covering isn't offered; an empty photo doesn't divide by nothing.
+  assert.deepEqual(P.cropSquare(300, 300, 150, 0.5, 0, 0), { left: 0, top: 0, side: 300, dx: 0, dy: 0 });
+  const empty = P.cropSquare(0, 0, 150, 1, 0, 0);
+  assert.ok(Object.values(empty).every(Number.isFinite));
 });

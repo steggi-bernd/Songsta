@@ -1,5 +1,6 @@
 /** The small parts every screen is built from: covers, chips, shelves, song rows. */
 import { Image } from "expo-image";
+import { LinearGradient } from "expo-linear-gradient";
 import { CircleArrowDown, EllipsisVertical, Heart, Music2, Search, Split, VolumeX, X } from "lucide-react-native";
 import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from "react";
 import { Animated, Easing, PixelRatio, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ImageStyle, type StyleProp, type ViewStyle } from "react-native";
@@ -33,21 +34,26 @@ export const picture = (uri: string): { uri: string; cacheKey?: string } => (uri
 export function Cover({
   uri,
   fallback,
+  fallbacks = [],
   size,
   radius = 4,
   style,
 }: {
   uri?: string | null;
   fallback?: string;
+  fallbacks?: readonly string[];
   size: number;
   radius?: number;
   style?: ImageStyle;
 }) {
-  const [failed, setFailed] = useState<string | null>(null);
+  const [failed, setFailed] = useState<Set<string>>(() => new Set());
   // Without a connection the big one may never have been seen, the small one in a list mostly has.
   const [noBig, setNoBig] = useState<string | null>(null);
   const box = { width: size, height: size, borderRadius: radius };
-  const shown = uri && uri !== failed ? uri : fallback;
+  const candidates = [...new Set([uri, ...fallbacks, fallback].filter((v): v is string => !!v))];
+  const candidateKey = JSON.stringify(candidates);
+  useEffect(() => { setFailed(new Set()); setNoBig(null); }, [candidateKey]);
+  const shown = candidates.find((candidate) => !failed.has(candidate));
   // The same pictures from wherever the server answers now.
   useSession((s) => s.session?.server);
   const kept = useDownloads((s) => (shown ? s.covers[withoutServer(shown)] : undefined));
@@ -68,7 +74,7 @@ export function Cover({
       transition={100}
       onError={() => {
         if (noBig !== shown && sized(shown, size) !== sized(shown, SMALL_PICTURE)) setNoBig(shown);
-        else if (shown === uri) setFailed(uri);
+        else setFailed((prev) => new Set(prev).add(shown));
       }}
     />
   );
@@ -117,6 +123,20 @@ export function CoverGrid({ tracks, size, radius = 4, cover }: { tracks: Track[]
         <Cover key={c} uri={c} size={size / 2} radius={0} />
       ))}
     </View>
+  );
+}
+
+/** Liked Songs' picture: the heart on the accent running into the dark, as its row in Your Library has it. */
+export function LikedArt({ size, radius = 4 }: { size: number; radius?: number }) {
+  return (
+    <LinearGradient
+      colors={[colors.accent, "#3F3463"]}
+      start={{ x: 0, y: 0 }}
+      end={{ x: 1, y: 1 }}
+      style={{ width: size, height: size, borderRadius: radius, alignItems: "center", justifyContent: "center" }}
+    >
+      <Heart size={Math.round(size * 0.43)} color={colors.ink} fill={colors.ink} />
+    </LinearGradient>
   );
 }
 
