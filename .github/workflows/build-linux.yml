@@ -42,6 +42,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Install FFmpeg
+        # The analysis tests decode real audio with it. It is Ubuntu's own
+        # package, the one the .deb asks for on a listener's computer.
+        continue-on-error: true
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: Tests on Linux (informational)
         id: tests
         # The suite is written and run on Windows before every release; here

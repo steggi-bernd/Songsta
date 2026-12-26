@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
 import fs from "node:fs";
 import os from "node:os";
@@ -7,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { vmBundle, plain } from "./qa-analysis-harness.mjs";
 const api = await vmBundle('export * from "./electron/sound-analysis";export * from "./electron/key-analysis";export * from "./electron/full-sound-analysis";export * from "./electron/passage-worker";export * from "./src/lib/soundShare";', {});
 const rate = 11025;
+const withFfmpeg = { skip: spawnSync("ffmpeg", ["-version"], { windowsHide: true }).status !== 0 && "FFmpeg isn't installed" };
 function progression(tonic = 0, minor = false, hold = 4) {
   const samples = new Float32Array(Math.round(hold * 4 * rate));
   [0, 5, 7, 0].forEach((step, part) => {
@@ -89,7 +91,7 @@ test("unified full stream: a long song uses its real end and harmonic regions ov
   await analysis.push(phrase); for (let n = 0; n < 8; n++) await analysis.push(new Float32Array(rate * 30)); await analysis.push(phrase); await analysis.push(new Float32Array(rate * 4));
   const f = await analysis.finish(); assert.equal(f.key, 0, JSON.stringify(f)); assert.ok(Math.abs(f.outroSilence - 4) < .3); assert.ok(f.tailDb < -70); assert.equal(f.analysisVersion, api.SOUND_ANALYSIS_VERSION);
 });
-test("unified index: one FFmpeg read commits DNA and complete sound facts together and reuses them after restart", async () => {
+test("unified index: one FFmpeg read commits DNA and complete sound facts together and reuses them after restart", withFfmpeg, async () => {
   const h = fixture(); try {
     const file = path.join(h.dir, "audio.wav"); wav(file, progression()); const tracks = [{ id: "local:a", sig: "v1", path: file }], measured = [];
     const first = await api.runIndex(h.file, tracks, { action: "scan", source: "local", ffmpeg: "ffmpeg" }, () => {}, undefined, value => measured.push(value));
@@ -98,7 +100,7 @@ test("unified index: one FFmpeg read commits DNA and complete sound facts togeth
     measured.length = 0; const again = await api.runIndex(h.file, tracks, { action: "scan", source: "local", ffmpeg: "must-not-be-started" }, () => {}, undefined, value => measured.push(value)); assert.equal(again.failed, 0); assert.equal(measured.length, 1, "the JSON sound cache can be recovered without decoding audio again");
   } finally { h.close(); }
 });
-test("unified index: old DNA remains usable, then a single upgrade fills sound facts", async () => {
+test("unified index: old DNA remains usable, then a single upgrade fills sound facts", withFfmpeg, async () => {
   const h = fixture(); try { const file = path.join(h.dir, "audio.wav"); wav(file, progression()); const db = new DatabaseSync(h.file); db.exec("CREATE TABLE songs(id TEXT PRIMARY KEY,sig TEXT NOT NULL,sections BLOB NOT NULL,prints BLOB NOT NULL)"); db.prepare("INSERT INTO songs VALUES(?,?,?,?)").run("local:a", "v1", new Uint8Array(96), new Uint8Array()); db.close(); const tracks = [{ id: "local:a", sig: "v1", path: file }];
     assert.equal((await api.runIndex(h.file, tracks, { action: "dna", id: "local:a" }, () => {})).indexed, true);
     assert.equal((await api.runIndex(h.file, tracks, { action: "status", source: "local" }, () => {})).pendingSound, 1);
@@ -106,7 +108,7 @@ test("unified index: old DNA remains usable, then a single upgrade fills sound f
   } finally { h.close(); }
 });
 
-test("unified index: corrupt cached sound is rebuilt while valid DNA stays available", async () => {
+test("unified index: corrupt cached sound is rebuilt while valid DNA stays available", withFfmpeg, async () => {
   const h = fixture(); try {
     const file = path.join(h.dir, "audio.wav"); wav(file, progression()); const tracks = [{ id: "local:a", sig: "v1", path: file }];
     await api.runIndex(h.file, tracks, { action: "scan", source: "local", ffmpeg: "ffmpeg" }, () => {});

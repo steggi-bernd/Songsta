@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
 import fs from "node:fs";
 import os from "node:os";
@@ -27,6 +28,7 @@ function wav(file) {
   header.write("RIFF"); header.writeUInt32LE(36 + data.length, 4); header.write("WAVEfmt ", 8); header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22); header.writeUInt32LE(rate, 24); header.writeUInt32LE(rate * 2, 28); header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34); header.write("data", 36); header.writeUInt32LE(data.length, 40); fs.writeFileSync(file, Buffer.concat([header, data]));
 }
 const clip = samples.slice(7 * rate, 16 * rate);
+const withFfmpeg = { skip: spawnSync("ffmpeg", ["-version"], { windowsHide: true }).status !== 0 && "FFmpeg isn't installed" };
 
 test("passage index: truncated descriptors are unindexed and cannot permanently masquerade as finished", async () => {
   const h = fixture(); try { const tracks = [{ id: "local:a", sig: "v1" }, { id: "local:b", sig: "v1" }]; h.seed([{ ...tracks[0], sections: new Uint8Array(STRIDE - 1) }, { ...tracks[1], prints: new Uint8Array(3) }]); assert.equal((await h.run(tracks, { action: "status" })).indexed, 0); } finally { h.close(); }
@@ -40,7 +42,7 @@ test("passage index: merged copies of one recording are one recognition candidat
 test("passage index: similar-passage search excludes other copies of its own seed", async () => {
   const h = fixture(); try { const tracks = [{ id: "local:a", sig: "v1", group: "same" }, { id: "ss:copy", sig: "v1", group: "same" }, { id: "ss:other", sig: "v1", group: "other" }]; h.seed(tracks); const answer = await h.run(tracks, { action: "similar", id: "local:a", seconds: 4, mode: "harmony" }); assert.ok(answer.hits.length); assert.ok(answer.hits.every(hit => hit.id === "ss:other")); } finally { h.close(); }
 });
-test("passage index: damaged descriptors are rebuilt even with an unchanged audio signature", async () => {
+test("passage index: damaged descriptors are rebuilt even with an unchanged audio signature", withFfmpeg, async () => {
   const h = fixture(); try { const file = path.join(h.dir, "audio.wav"); wav(file); const track = { id: "local:a", sig: "v1", path: file }; h.seed([{ ...track, sections: new Uint8Array(3) }]); const answer = await h.run([track], { action: "scan", ffmpeg: "ffmpeg", source: "local" }); assert.equal(answer.failed, 0); assert.equal((await h.run([track], { action: "dna", id: track.id })).indexed, true); const db = new DatabaseSync(h.file); try { assert.equal(db.prepare("SELECT length(sections) AS n FROM songs").get().n % STRIDE, 0); } finally { db.close(); } } finally { h.close(); }
 });
 test("passage index: cancellation preserves committed songs and never writes an unfinished one", async () => {
@@ -52,6 +54,6 @@ test("passage index: source cleanup cannot erase a different library's analysis"
 test("passage index: replacing audio invalidates DNA, similarity and recognition until reanalysis", async () => {
   const h = fixture(); try { const old = { id: "local:a", sig: "v1" }; h.seed([old]); const changed = [{ ...old, sig: "v2" }]; assert.equal((await h.run(changed, { action: "dna", id: old.id })).indexed, false); assert.equal((await h.run(changed, { action: "similar", id: old.id, seconds: 0, mode: "harmony" })).indexed, false); assert.equal((await h.run(changed, { action: "recognize", audio: clip })).hits.length, 0); } finally { h.close(); }
 });
-test("passage index: an unreadable song does not block the rest and progress stays consistent", async () => {
+test("passage index: an unreadable song does not block the rest and progress stays consistent", withFfmpeg, async () => {
   const h = fixture(); try { const file = path.join(h.dir, "audio.wav"); wav(file); const tracks = [{ id: "local:bad", sig: "v1", path: path.join(h.dir, "absent.wav") }, { id: "local:good", sig: "v1", path: file }], progress = []; const answer = await h.run(tracks, { action: "scan", source: "local", ffmpeg: "ffmpeg" }, s => progress.push(s)); assert.equal(answer.indexed, 1); assert.equal(answer.failed, 1); assert.equal(answer.running, false); for (const s of progress) { assert.ok(s.indexed >= 0 && s.indexed <= s.total); assert.ok(s.bytes >= 0); } assert.equal((await h.run(tracks.slice(1), { action: "scan", source: "local", ffmpeg: "missing-program" })).failed, 0); } finally { h.close(); }
 });
