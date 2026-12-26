@@ -539,7 +539,7 @@ export function NewOnTheWall() {
     navigate({ name: "explore" });
   };
   return (
-    // As far under the head's tiles as the sections further down stand apart, the head's own foot counted in (the user, 2026-12-26).
+    // Close under the head's tiles: the head already has a foot of its own below them (the user, 2026-12-26).
     <section className="mt-2">
       {/* The heading leads on to all albums in Explore, the newest first (the user's wish, 2026-11-23). */}
       <h2 className="text-[30px] font-black tracking-[-0.03em] text-ink-hi mb-5">
