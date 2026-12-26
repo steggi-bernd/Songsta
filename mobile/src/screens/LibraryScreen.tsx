@@ -6,23 +6,27 @@
  * group stand folded in it, as Discord folds servers, until a tap opens it; a
  * group plays all of it, in its own order or shuffled (lib/libraryGroups.ts).
  * Pins, their order, the sort and the groups are the same on every device
- * (stores/librarySync.ts).
+ * (stores/librarySync.ts). While the albums run by name, the A–Z bar goes
+ * through them, as in Explore (components/AzBar.tsx).
  */
 import { ProfileButton } from "../components/ProfileParts";
 import { useNavigation } from "@react-navigation/native";
-import { ArrowDownAZ, ArrowUpDown, CalendarPlus, ChevronDown, ChevronRight, CircleArrowDown, FolderMinus, FolderOpen, FolderPlus, History, ListStart, Pencil, Pin, PinOff, Play, Plus, Shuffle, Ungroup, User, type LucideIcon } from "lucide-react-native";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowDownAZ, ArrowUpDown, CalendarPlus, ChevronDown, ChevronRight, CircleArrowDown, FolderMinus, FolderOpen, FolderPlus, History, Pencil, Pin, PinOff, Play, Plus, Shuffle, Ungroup, User, type LucideIcon } from "lucide-react-native";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Animated, Easing, FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { AzBar, AzSlides, BAR_FROM, BAR_ROOM, useAzList, type BarStop } from "../components/AzBar";
 import { GroupOrderSheet } from "../components/GroupOrderSheet";
 import { useHoldDrag, type Over } from "../components/HoldDrag";
 import { NameDialog } from "../components/PlaylistSheets";
 import { MenuSheet, type SheetRow } from "../components/Sheet";
 import { glideList, PullRow } from "../components/SwipeRow";
+import { SubjectMenu, type Subject } from "../components/TileMenu";
 import { Chip, Cover, CoverGrid, EqBars, LikedArt } from "../components/ui";
 import {
   albumListKey,
   arrangeGroups,
+  azStops,
   filedByName,
   groupOf,
   LIBRARY_SORTS,
@@ -37,7 +41,6 @@ import {
   withItemMoved,
   withItemOut,
   withNewGroup,
-  withoutGroup,
   type Group,
   type LibAlbum,
   type LibrarySort,
@@ -52,7 +55,8 @@ import { usePlayer } from "../stores/player";
 import { playlistTracks, usePlaylists, type PlaylistTrack } from "../stores/playlists";
 import { toast } from "../stores/popups";
 import { feel, useSettings } from "../stores/settings";
-import { colors, PAGE_END } from "../theme";
+import { colors, MINI_PLAYER_HEIGHT, PAGE_END, TAB_BAR_HEIGHT } from "../theme";
+import { dissolveGroup } from "../undo";
 import { T } from "../shared";
 
 /** Every row's height (styles.row): a held row finds the one under the finger by it. */
@@ -121,6 +125,10 @@ const rowKeyOf = (r: Row): string => `${r.kind}:${"inGroup" in r && r.inGroup ? 
 
 const nameOf = (r: Row): string | undefined =>
   r.kind === "playlist" || r.kind === "mix" ? r.title : r.kind === "album" ? r.album.title : r.kind === "group" ? r.group.name : r.kind === "artist" ? r.name : undefined;
+
+/** What a held row is to its menu; a group has one of its own. */
+const subjectOf = (r: Row): Subject | null =>
+  r.kind === "album" ? { kind: "album", key: r.album.key } : r.kind === "playlist" ? { kind: "playlist", id: r.key } : r.kind === "mix" ? { kind: "mix", id: r.id } : r.kind === "artist" ? { kind: "artist", name: r.name } : r.kind === "liked" ? { kind: "liked" } : null;
 
 /* ------------------------------------------------------------ groups */
 
@@ -312,7 +320,7 @@ export function LibraryScreen() {
             {
               kind: "downloads",
               key: "downloads",
-              line: wifiCount ? T("{count} for Wi-Fi", { count: plural(wifiCount, T("song waits"), T("songs wait")) }) : loadingCount ? T("Downloading {count}…", { count: plural(loadingCount, T("song"), T("songs")) }) : `${plural(keptSongs.length, "song", "songs")} · ${sizeLine(keptSongs.reduce((sum, k) => sum + k.bytes, 0))}`,
+              line: wifiCount ? T("{count} for Wi-Fi", { count: plural(wifiCount, T("song waits"), T("songs wait")) }) : loadingCount ? T("Downloading {count}…", { count: plural(loadingCount, T("song"), T("songs")) }) : `${plural(keptSongs.length, T("song"), T("songs"))} · ${sizeLine(keptSongs.reduce((sum, k) => sum + k.bytes, 0))}`,
             },
           ]
         : [];
@@ -360,6 +368,29 @@ export function LibraryScreen() {
     },
     onHold: hold,
   });
+
+  /** What the A–Z bar goes through: the albums while they run by name (or by artist), or the artists with their chip on. */
+  const az = useAzList("library", (y) => drag.listProps.ref.current?.scrollToOffset({ offset: y, animated: false }));
+  const stops = useMemo<BarStop[] | null>(() => {
+    if (sort !== "alpha" && sort !== "artist") return null;
+    const nameIn = (r: Row): string | null => {
+      if (isPinned(r)) return null;
+      if (filter === "artists") return r.kind === "artist" ? r.name : null;
+      if (r.kind === "album") return r.inGroup ? null : sort === "artist" ? r.album.artist : r.album.title;
+      // A group of albums stands among them under its own name.
+      return r.kind === "group" && r.members.every((m) => m.kind === "album") ? r.group.name : null;
+    };
+    const named = rows.flatMap((r, i) => {
+      const name = nameIn(r);
+      return name === null ? [] : [{ name, i }];
+    });
+    if (named.length < BAR_FROM) return null;
+    const found = azStops(named.map((n) => n.name));
+    if (found.filter((s) => s.at !== null).length < 4) return null;
+    return found.map((s) => ({ letter: s.letter, at: s.at === null ? null : named[s.at].i * ROW_H }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, sort, filter, pins, playlists]);
+
   /** What the held row's copy says it would do. */
   const hintOf = (over: Over | null): string => {
     if (!over) return T("Onto an album or a playlist to make a group");
@@ -395,7 +426,7 @@ export function LibraryScreen() {
     toast(T("Put in “{name}”", { name: group.name }));
   };
 
-  /** A held row's menu: its pin; an album's or a playlist's way into the queue and into a group or out of it; a group's own. */
+  /** A held group's menu. */
   const menuRows = (row: Row): SheetRow[] => {
     if (row.kind === "group") {
       const whole = { ...row, members: wholeGroup(row.group) };
@@ -407,20 +438,18 @@ export function LibraryScreen() {
         {
           label: T("Dissolve group"),
           Icon: Ungroup,
-          run: () => {
-            glideList();
-            setGroups(withoutGroup(groupsNow(), row.group.id));
-            toast(T("What was in “{name}” stands on its own again", { name: row.group.name }));
-          },
+          run: () =>
+            dissolveGroup(row.group, groupsNow, (groups) => {
+              glideList();
+              setGroups(groups);
+            }),
         },
       ];
     }
-    const pin: SheetRow = { label: isPinned(row) ? T("Unpin") : T("Pin to the top"), Icon: isPinned(row) ? PinOff : Pin, run: () => togglePin(row) };
-    if (row.kind !== "album" && row.kind !== "playlist") return [pin];
+    // An album's or a playlist's way into a group or out of it; the rest of its menu is the one it has everywhere (components/TileMenu.tsx).
+    if (!isMember(row)) return [];
     const mine = groupOf(libraryGroups, itemKey(row));
-    const songs = songsOf([row]);
-    const queue: SheetRow = { label: T("Add to queue"), Icon: ListStart, run: () => usePlayer.getState().addAllToQueue(songs, row.kind === "album" ? row.album.title : row.title) };
-    const items: SheetRow[] = [...(songs.length ? [queue] : []), ...(mine ? [] : [pin]), { label: T("Add to group"), Icon: FolderPlus, run: () => setGrouping(row) }];
+    const items: SheetRow[] = [{ label: T("Add to group"), Icon: FolderPlus, run: () => setGrouping(row) }];
     if (mine) {
       items.push({
         label: T("Take out of “{name}”", { name: mine.name }),
@@ -462,11 +491,13 @@ export function LibraryScreen() {
 
   const orderingGroup = ordering ? libraryGroups.find((g) => g.id === ordering) : undefined;
 
+  /** While the A–Z bar is there, the rows leave it room, and the same margin again as at the left. */
+  const row = [styles.row, stops && { paddingRight: 16 + BAR_ROOM }];
   const renderRow = ({ item }: { item: Row }) => {
     switch (item.kind) {
       case "liked":
         return (
-          <Pressable style={styles.row} onPress={() => nav.navigate("Collection", { kind: "liked" })}>
+          <Pressable style={row} onLongPress={() => hold(item)} onPress={() => nav.navigate("Collection", { kind: "liked" })}>
             <LikedArt size={56} />
             <View style={styles.rowText}>
               <Text style={styles.rowTitle}>{T("Liked Songs")}</Text>
@@ -479,7 +510,7 @@ export function LibraryScreen() {
         );
       case "downloads":
         return (
-          <Pressable style={styles.row} onPress={() => nav.navigate("Collection", { kind: "downloads" })}>
+          <Pressable style={row} onPress={() => nav.navigate("Collection", { kind: "downloads" })}>
             <View style={styles.downloads}>
               <CircleArrowDown size={26} color={colors.accent} />
             </View>
@@ -491,7 +522,7 @@ export function LibraryScreen() {
         );
       case "local":
         return (
-          <Pressable style={styles.row} onPress={() => nav.navigate("Collection", { kind: "local" })}>
+          <Pressable style={row} onPress={() => nav.navigate("Collection", { kind: "local" })}>
             <View style={styles.downloads}>
               <FolderOpen size={26} color={colors.accent} />
             </View>
@@ -503,7 +534,7 @@ export function LibraryScreen() {
         );
       case "playlist": {
         const content = (
-          <Pressable style={[styles.row, !!item.inGroup && styles.inGroup, dragLook(item)]} delayLongPress={400} onLongPress={(e) => drag.lift(item, e.nativeEvent.pageY)} onPressOut={drag.pressOut} onPress={() => nav.navigate("Collection", { kind: "playlist", id: item.key })}>
+          <Pressable style={[row, !!item.inGroup && styles.inGroup, dragLook(item)]} delayLongPress={400} onLongPress={(e) => drag.lift(item, e.nativeEvent.pageY)} onPressOut={drag.pressOut} onPress={() => nav.navigate("Collection", { kind: "playlist", id: item.key })}>
             {placeLine(item)}
             <CoverGrid tracks={item.tracks} size={56} cover={item.cover} />
             <View style={styles.rowText}>
@@ -520,7 +551,7 @@ export function LibraryScreen() {
       case "mix":
         return pulled(
           item,
-          <Pressable style={styles.row} onLongPress={() => hold(item)} onPress={() => nav.navigate("Collection", { kind: "mix", id: item.id })}>
+          <Pressable style={row} onLongPress={() => hold(item)} onPress={() => nav.navigate("Collection", { kind: "mix", id: item.id })}>
             <CoverGrid tracks={item.tracks} size={56} />
             <View style={styles.rowText}>
               <Text numberOfLines={1} style={styles.rowTitle}>
@@ -535,7 +566,7 @@ export function LibraryScreen() {
         const isOpen = open.has(item.key);
         const whole = { ...item, members: wholeGroup(item.group) };
         return (
-          <Pressable style={[styles.row, isOpen && styles.openGroup, dragLook(item)]} onLongPress={() => hold(item)} onPress={() => toggleGroup(item.key)} accessibilityState={{ expanded: isOpen }}>
+          <Pressable style={[row, isOpen && styles.openGroup, dragLook(item)]} onLongPress={() => hold(item)} onPress={() => toggleGroup(item.key)} accessibilityState={{ expanded: isOpen }}>
             {placeLine(item)}
             <GroupTile covers={item.members.map(coverOf)} />
             <View style={styles.rowText}>
@@ -560,7 +591,7 @@ export function LibraryScreen() {
       case "album": {
         const playing = playingAlbum === item.album.route;
         const content = (
-          <Pressable style={[styles.row, !!item.inGroup && styles.inGroup, dragLook(item)]} delayLongPress={400} onLongPress={(e) => drag.lift(item, e.nativeEvent.pageY)} onPressOut={drag.pressOut} onPress={() => nav.navigate("Album", { albumKey: item.album.key })}>
+          <Pressable style={[row, !!item.inGroup && styles.inGroup, dragLook(item)]} delayLongPress={400} onLongPress={(e) => drag.lift(item, e.nativeEvent.pageY)} onPressOut={drag.pressOut} onPress={() => nav.navigate("Album", { albumKey: item.album.key })}>
             {placeLine(item)}
             <Cover uri={item.album.thumb} size={56} />
             <View style={styles.rowText}>
@@ -577,7 +608,7 @@ export function LibraryScreen() {
       case "artist":
         return pulled(
           item,
-          <Pressable style={styles.row} onLongPress={() => hold(item)} onPress={() => nav.navigate("Artist", { name: item.name })}>
+          <Pressable style={row} onLongPress={() => hold(item)} onPress={() => nav.navigate("Artist", { name: item.name })}>
             <ArtistArt name={item.name} thumb={item.thumb} />
             <View style={styles.rowText}>
               <Text numberOfLines={1} style={styles.rowTitle}>
@@ -636,12 +667,30 @@ export function LibraryScreen() {
       <View style={styles.listWrap} {...drag.wrapProps}>
         <FlatList
           {...drag.listProps}
+          onScroll={(e) => {
+            drag.listProps.onScroll(e);
+            az.listProps.onScroll(e);
+          }}
+          onContentSizeChange={(w, h) => {
+            drag.listProps.onContentSizeChange(w, h);
+            az.listProps.onContentSizeChange(w, h);
+          }}
+          onLayout={az.listProps.onLayout}
+          onScrollBeginDrag={az.listProps.onScrollBeginDrag}
+          showsVerticalScrollIndicator={!stops}
           data={rows}
           keyExtractor={rowKeyOf}
           renderItem={renderRow}
           initialNumToRender={12}
           contentContainerStyle={{ paddingBottom: PAGE_END + insets.bottom }}
         />
+        {stops && !drag.held && (
+          // Other rows with another chip or order: what's drawn of the last ones goes at once.
+          <Fragment key={`${filter}:${sort}`}>
+            <AzSlides {...az.slides} lines={{ count: rows.length, top: (i) => i * ROW_H, draw: (i) => renderRow({ item: rows[i] }) }} />
+            <AzBar ref={az.bar} stops={stops} top={4} bottom={TAB_BAR_HEIGHT + MINI_PLAYER_HEIGHT + insets.bottom + 14} place={az.place} onAim={az.aim} onLetGo={az.letGo} />
+          </Fragment>
+        )}
         {drag.held && isMember(drag.held) && (
           <Animated.View pointerEvents="none" style={[styles.float, { transform: [{ translateY: drag.floatY }, { scale: 1.03 }] }]}>
             {drag.held.kind === "album" ? <Cover uri={drag.held.album.thumb} size={56} /> : <CoverGrid tracks={drag.held.tracks} size={56} cover={drag.held.cover} />}
@@ -656,7 +705,8 @@ export function LibraryScreen() {
           </Animated.View>
         )}
       </View>
-      <MenuSheet visible={!!holding} title={holding ? nameOf(holding) : undefined} onClose={() => setHolding(null)} rows={holding ? menuRows(holding) : []} />
+      <MenuSheet visible={holding?.kind === "group"} title={holding ? nameOf(holding) : undefined} onClose={() => setHolding(null)} rows={holding ? menuRows(holding) : []} />
+      <SubjectMenu subject={holding ? subjectOf(holding) : null} between={holding ? menuRows(holding) : []} onClose={() => setHolding(null)} />
       <MenuSheet
         visible={!!grouping}
         title={T("Add to group")}

@@ -7,7 +7,7 @@ import { create } from "zustand";
 import { blurhashColor, type Rgb } from "../color";
 import { artistPhotoUrl, fetchLibrary, isUnsure, markPlayed, playedSince, setFavorite, type ServerLibrary, type Session } from "../jellyfin";
 import { forgetLikes, keptOnFailure, owedAfter, owedLikes, oweLike, owePlay, restoreOutbox, sendOutbox, type OutboxActions } from "../outbox";
-import { applyChosenGenres, buildGenreProfiles, classifyGenre, profileNames } from "../shared";
+import { applyChosenGenres, bringBack, buildGenreProfiles, classifyGenre, profileNames } from "../shared";
 import { allMixes, applyAlbumLooks, applyAlbumMerges, applyArtistAliases, applySongEdits, buildAlbums, buildArtists, buildGenres, likedInOrder, oneCopyEach, sameSong, songFinder, songIdentity, toWireTrack, type LibAlbum, type LibArtist, type LibGenre, type Mix, type Track, type WireTrack } from "../shared";
 import { readJson, removeJson, writeJson } from "../storage";
 import { useListens } from "./listens";
@@ -19,11 +19,12 @@ import { useSession } from "./session";
 import { useSettings } from "./settings";
 import { sharedEnergyOf, sharedSoundOf, useSoundShare } from "./soundShare";
 import { useDnaShare } from "./dnaShare";
-import { T } from "../shared";
+import { errorWords, T } from "../shared";
 
 const FILE = "library.json";
 const LIKED_ORDER_FILE = "liked-order.json";
 const MUTED_FILE = "muted.json";
+const BELIEVED_EMPTY_AFTER_MS = 24 * 60 * 60_000;
 
 interface LibraryState {
   loaded: boolean;
@@ -56,6 +57,8 @@ interface LibraryState {
   applyLocal(): void;
   setLikedOrder(order: WireTrack[]): void;
   toggleFavorite(track: Track): void;
+  /** Several at once; `before`: the favorites as they stood, for likes taken back to their places ("Undo"). */
+  setLiked(tracks: Track[], liked: boolean, before?: readonly string[]): void;
   notePlayed(track: Track, scope?: "all" | "local" | "server"): void;
   clear(): void;
 }
@@ -160,6 +163,8 @@ async function sendOwed(s: Session, byId: ReadonlyMap<string, Track>, final: boo
 /** The newest wish for each song's like: the answer to an older one doesn't undo it (plan section 5). */
 const likeWishes = new Map<string, number>();
 let likeWish = 0;
+/** So many likes on their way to the server at a time, when many songs are liked in one go. */
+const LIKES_AT_ONCE = 4;
 
 /** The server lists its favorites by artist and album: what stood here keeps its place, what's new comes on top. */
 function keepPlaces(before: string[], listed: string[]): string[] {
@@ -182,8 +187,16 @@ function copiesOf(track: Track, tracks: Track[]): Track[] {
   return copies.length ? copies : [track];
 }
 
-/** Liked Songs as a list: two copies of one song show once. */
-export const likedSongIds = (favorites: string[], byId: Map<string, Track>): string[] => oneCopyEach(favorites, (id) => byId.get(id));
+let likedOnce: { favorites: string[]; byId: Map<string, Track>; ids: readonly string[] } | null = null;
+
+/**
+ * Liked Songs as a list: two copies of one song show once. Worked out once for all who ask, until something is
+ * liked or the library changes: every song has to be compared, and each visit to Explore's playlists did it anew.
+ */
+export function likedSongIds(favorites: string[], byId: Map<string, Track>): readonly string[] {
+  if (likedOnce?.favorites !== favorites || likedOnce.byId !== byId) likedOnce = { favorites, byId, ids: oneCopyEach(favorites, (id) => byId.get(id)) };
+  return likedOnce.ids;
+}
 
 function mutedIds(wires: WireTrack[], tracks: Track[]): Set<string> {
   const find = songFinder(tracks);
@@ -194,6 +207,21 @@ function mutedIds(wires: WireTrack[], tracks: Track[]): Set<string> {
     else ids.add(wire.id);
   }
   return ids;
+}
+
+/**
+ * The server lists no song at all while the phone knows some: its music may be away for the moment (a disk not
+ * there yet). The phone's copy, and with it what's downloaded, stays until the server has said so for a day.
+ */
+function emptiedJustNow(listed: ServerLibrary): boolean {
+  const { data } = useLibrary.getState();
+  if (listed.tracks.length || !data.tracks.some((t) => !t.localPath)) return false;
+  const emptySince = data.emptySince ?? Date.now();
+  if (Date.now() - emptySince >= BELIEVED_EMPTY_AFTER_MS) return false;
+  const next = { ...data, emptySince };
+  writeJson(FILE, forFile(next));
+  useLibrary.setState({ data: next, refreshing: false, loaded: true, error: T("Your server lists no songs right now. What was here stays.") });
+  return true;
 }
 
 export const useLibrary = create<LibraryState>((set, get) => ({
@@ -241,6 +269,7 @@ export const useLibrary = create<LibraryState>((set, get) => ({
       // What's owed goes first; a song the library doesn't know yet waits for the list below.
       await sendOwed(s, get().byId, false);
       const listed = await fetchLibrary(s);
+      if (emptiedJustNow(listed)) return;
       await sendOwed(s, new Map(listed.tracks.map((t) => [t.id, t])), true);
       // Plays of the phone's own files aren't the server's to know.
       const counts = { ...listed.counts };
@@ -249,7 +278,7 @@ export const useLibrary = create<LibraryState>((set, get) => ({
       writeJson(FILE, forFile(data));
       set({ ...derive(data), loaded: true, refreshing: false, muted: mutedIds(get().mutedTracks, data.tracks) });
     } catch (err) {
-      set({ refreshing: false, loaded: true, error: err instanceof Error ? err.message : T("The library did not load") });
+      set({ refreshing: false, loaded: true, error: errorWords(err, T("The library did not load")) });
     }
   },
 
@@ -266,52 +295,67 @@ export const useLibrary = create<LibraryState>((set, get) => ({
   },
 
   toggleFavorite(track) {
+    get().setLiked([track], !get().data.favorites.includes(track.id));
+  },
+
+  setLiked(songs, liked, before) {
     const s = session();
     const { data } = get();
-    const liked = !data.favorites.includes(track.id);
+    const had = new Set(data.favorites);
     // Every copy on the server: the computer counts them as one song.
-    const copies = copiesOf(track, data.tracks);
+    const copies = [...new Map(songs.filter((track) => had.has(track.id) !== liked).flatMap((track) => copiesOf(track, data.tracks)).map((t) => [t.id, t])).values()];
+    if (!copies.length) return;
     const copyIds = new Set(copies.map((t) => t.id));
     const others = data.favorites.filter((id) => !copyIds.has(id));
-    // The latest like comes first, as in Liked Songs on the desktop.
-    const favorites = liked ? [...copyIds, ...others] : others;
+    // The latest like comes first, as in Liked Songs on the desktop; taken back ("Undo"), it stands where it stood.
+    const favorites = !liked ? others : before ? bringBack(others, before.filter((id) => copyIds.has(id) || had.has(id)), (id) => id) : [...copyIds, ...others];
     const next = { ...data, favorites };
     writeJson(FILE, forFile(next));
     set({ data: next, favorites: new Set(favorites) });
     // Changed again before the server heard: the older wish must not come back after a restart.
     if (s) forgetLikes(s, copies.map((t) => t.id));
-    for (const copy of copies) {
-      // The phone's own files have no server to tell.
-      if (!s || copy.localPath) continue;
+    // The phone's own files have no server to tell.
+    const toTell = s ? copies.filter((copy) => !copy.localPath) : [];
+    const wishes = new Map(toTell.map((copy) => [copy.id, ++likeWish] as const));
+    for (const [id, wish] of wishes) likeWishes.set(id, wish);
+    const tell = async (copy: Track): Promise<void> => {
+      if (!s) return;
+      const wish = wishes.get(copy.id);
+      // Changed again while it waited its turn: that wish goes by itself.
+      if (likeWishes.get(copy.id) !== wish) return;
       // A busy server asked to wait: the like goes with what's owed, when the wait is over (Codex, section 17).
       const wait = owedAfter(s) - Date.now();
       if (wait > 0) {
+        likeWishes.delete(copy.id);
         oweLike(s, copy.id, liked);
         owedAgainIn(wait);
-        continue;
+        return;
       }
-      const wish = ++likeWish;
-      likeWishes.set(copy.id, wish);
-      void setFavorite(s, copy, liked)
-        .then(() => {
-          if (likeWishes.get(copy.id) === wish) likeWishes.delete(copy.id);
-          tellLikes?.();
-        })
-        .catch((err) => {
-          // Liked or unliked again since: that wish counts, not this answer.
-          if (likeWishes.get(copy.id) !== wish) return;
-          likeWishes.delete(copy.id);
-          // No answer, a login it doesn't take now, a busy server: it goes later (outbox.ts).
-          if (keptOnFailure(err)) {
-            oweLike(s, copy.id, liked);
-            return;
-          }
-          // The server said no for good: back to what it holds.
-          const now = get().data;
-          const restored = liked ? now.favorites.filter((id) => id !== copy.id) : [copy.id, ...now.favorites];
-          set({ data: { ...now, favorites: restored }, favorites: new Set(restored) });
-        });
-    }
+      try {
+        await setFavorite(s, copy, liked);
+        if (likeWishes.get(copy.id) === wish) likeWishes.delete(copy.id);
+        tellLikes?.();
+      } catch (err) {
+        // Liked or unliked again since: that wish counts, not this answer.
+        if (likeWishes.get(copy.id) !== wish) return;
+        likeWishes.delete(copy.id);
+        // No answer, a login it doesn't take now, a busy server: it goes later (outbox.ts).
+        if (keptOnFailure(err)) {
+          oweLike(s, copy.id, liked);
+          return;
+        }
+        // The server said no for good: back to what it holds.
+        const now = get().data;
+        const restored = liked ? now.favorites.filter((id) => id !== copy.id) : [copy.id, ...now.favorites];
+        set({ data: { ...now, favorites: restored }, favorites: new Set(restored) });
+      }
+    };
+    // A song's copies at once; many songs picked in a list a few at a time, not a hundred questions in one go.
+    const waiting = [...toTell];
+    const teller = async (): Promise<void> => {
+      for (let copy = waiting.shift(); copy; copy = waiting.shift()) await tell(copy);
+    };
+    for (let i = 0; i < Math.min(LIKES_AT_ONCE, toTell.length); i++) void teller();
   },
 
   toggleMuted(track) {

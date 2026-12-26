@@ -1,18 +1,21 @@
 /** The small parts every screen is built from: covers, chips, shelves, song rows. */
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
-import { CircleArrowDown, EllipsisVertical, Heart, Music2, Search, Split, VolumeX, X } from "lucide-react-native";
+import { Check, CircleArrowDown, EllipsisVertical, Heart, Music2, Search, Split, VolumeX, X } from "lucide-react-native";
 import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from "react";
 import { Animated, Easing, PixelRatio, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ImageStyle, type StyleProp, type ViewStyle } from "react-native";
 import { withoutServer } from "../addresses";
-import type { Track } from "../shared";
+import { coversOf, LIKED_KEY, type Track } from "../shared";
 import { readJson, writeJson } from "../storage";
+import { useAlbumEdits } from "../stores/albumEdits";
 import { useConnection } from "../stores/connection";
 import { downloadOf, percentOf, useDownloads } from "../stores/downloads";
+import { heardCopy, useHeard } from "../stores/heard";
 import { useLibrary } from "../stores/library";
 import { fileOfSong } from "../stores/localMusic";
 import { usePlayer } from "../stores/player";
 import { here, useSession } from "../stores/session";
+import { rowId, useSelection } from "../stores/selection";
 import { feel } from "../stores/settings";
 import { colors } from "../theme";
 import { useSongMenu } from "./SongMenu";
@@ -67,9 +70,10 @@ export function Cover({
   return (
     <Image
       source={kept ? { uri: kept } : picture(sized(shown, noBig === shown ? SMALL_PICTURE : size))}
-      style={[box, style]}
+      // Dark grey until it's there, not a hole; once seen it stays at hand, so a list scrolled back has it at once.
+      style={[styles.coming, box, style]}
       contentFit="cover"
-      cachePolicy="disk"
+      cachePolicy="memory-disk"
       recyclingKey={shown}
       transition={100}
       onError={() => {
@@ -111,11 +115,7 @@ export function CoverKeeper() {
 /** Four covers of a mix or playlist, or the one it has. */
 export function CoverGrid({ tracks, size, radius = 4, cover }: { tracks: Track[]; size: number; radius?: number; cover?: string }) {
   if (cover) return <Cover uri={cover} size={size} radius={radius} />;
-  const covers: string[] = [];
-  for (const t of tracks) {
-    if (t.thumb && !covers.includes(t.thumb)) covers.push(t.thumb);
-    if (covers.length === 4) break;
-  }
+  const covers = coversOf(tracks);
   if (covers.length < 4) return <Cover uri={covers[0]} size={size} radius={radius} />;
   return (
     <View style={{ width: size, height: size, borderRadius: radius, overflow: "hidden", flexDirection: "row", flexWrap: "wrap" }}>
@@ -127,7 +127,14 @@ export function CoverGrid({ tracks, size, radius = 4, cover }: { tracks: Track[]
 }
 
 /** Liked Songs' picture: the heart on the accent running into the dark, as its row in Your Library has it. */
+/** Liked Songs' picture as chosen on any device (it travels in the album pictures document), else the heart. */
+export function useLikedPicture(): string | null {
+  return useAlbumEdits((s) => s.covers[LIKED_KEY] ?? null);
+}
+
 export function LikedArt({ size, radius = 4 }: { size: number; radius?: number }) {
+  const picture = useLikedPicture();
+  if (picture) return <Cover uri={picture} size={size} radius={radius} />;
   return (
     <LinearGradient
       colors={[colors.accent, "#3F3463"]}
@@ -342,11 +349,16 @@ export function TrackRow({
   // Chosen to branch off from, until it comes on.
   const chosen = usePlayer((s) => s.branches.some((b) => !b.started && b.trackId === track.id));
   // Without a way to the server only what's on the phone can play.
-  const outOfReach = useConnection((s) => s.reach === "offline") && download !== "kept" && !fileOfSong(track);
+  const heard = useHeard((s) => !!heardCopy(track, s.songs));
+  const outOfReach = useConnection((s) => s.reach === "offline") && download !== "kept" && !heard && !fileOfSong(track);
+  // Several being picked in this list (stores/selection.ts): a tap picks the row or lets it go.
+  const picking = useSelection((s) => !!list && s.list?.name === list.name);
+  const picked = useSelection((s) => picking && s.picked.has(rowId(track)));
+  const pickable = picking && (!missing || !!list?.playlistId);
   const openMenu = (): void => {
     feel("press");
     if (onLongPress) onLongPress();
-    else useSongMenu.getState().open(track);
+    else useSongMenu.getState().open(track, { list });
   };
   let line = subtitle ?? track.artist;
   if (missing) line = missingLine ?? T("Not on this server");
@@ -355,10 +367,21 @@ export function TrackRow({
   else if (download === "loading") line = percent === null ? T("Waiting to download") : percent < 0 ? T("Downloading…") : T("Downloading {percent}%", { percent });
   const row = (
     <Pressable
-      disabled={missing && !onLongPress}
-      onPress={missing || outOfReach ? undefined : onPress}
-      onLongPress={openMenu}
-      style={[styles.row, !showCover && styles.rowPlain, (missing || outOfReach) && styles.rowMissing, muted && styles.rowMuted]}
+      disabled={picking ? !pickable : missing && !onLongPress}
+      onPress={
+        picking
+          ? () => {
+              feel("tick");
+              useSelection.getState().toggle(track);
+            }
+          : missing || outOfReach
+            ? undefined
+            : onPress
+      }
+      onLongPress={picking ? undefined : openMenu}
+      accessibilityRole={picking ? "checkbox" : undefined}
+      accessibilityState={picking ? { checked: picked } : undefined}
+      style={[styles.row, !showCover && styles.rowPlain, (missing || outOfReach) && styles.rowMissing, muted && styles.rowMuted, picked && styles.rowPicked]}
     >
       {number !== undefined && (
         <View style={styles.rowNumber}>
@@ -386,8 +409,9 @@ export function TrackRow({
           </View>
         )}
       </View>
-      {!missing && <LikeButton track={track} />}
-      {(!missing || !!onLongPress) && (
+      {pickable && <View style={[styles.rowMark, picked && styles.rowMarkOn]}>{picked && <Check size={15} color={colors.onAccent} strokeWidth={3.4} />}</View>}
+      {!missing && !picking && <LikeButton track={track} />}
+      {(!missing || !!onLongPress) && !picking && (
         <Pressable onPress={openMenu} hitSlop={4} accessibilityLabel={T("More options for {title}", { title: track.title })} style={styles.rowMore}>
           <EllipsisVertical size={20} color={colors.dim} />
         </Pressable>
@@ -395,7 +419,7 @@ export function TrackRow({
     </Pressable>
   );
   return list && !missing && !outOfReach ? (
-    <SwipeRow track={track} list={list}>
+    <SwipeRow track={track} list={list} still={picking}>
       {row}
     </SwipeRow>
   ) : (
@@ -404,6 +428,7 @@ export function TrackRow({
 }
 
 const styles = StyleSheet.create({
+  coming: { backgroundColor: colors.panel },
   noCover: { backgroundColor: colors.panel, alignItems: "center", justifyContent: "center" },
   keeper: { position: "absolute", width: 1, height: 1, opacity: 0 },
   chip: { height: 32, paddingHorizontal: 14, borderRadius: 16, backgroundColor: colors.chip, justifyContent: "center" },
@@ -413,8 +438,9 @@ const styles = StyleSheet.create({
   shelf: { paddingTop: 26 },
   shelfTitle: { color: colors.ink, fontSize: 21, fontWeight: "700", letterSpacing: -0.3, marginLeft: 16, marginBottom: 12 },
   shelfRow: { paddingHorizontal: 16, gap: 12 },
-  cardTitle: { color: colors.ink, fontSize: 13.5, fontWeight: "600", marginTop: 8 },
-  cardSubtitle: { color: colors.dim, fontSize: 12.5, marginTop: 2 },
+  /** lines of a set height: rows of tiles are all as tall as each other, whatever script a name is in (ExploreList's A–Z bar goes by it) */
+  cardTitle: { color: colors.ink, fontSize: 13.5, lineHeight: 18, fontWeight: "600", marginTop: 8 },
+  cardSubtitle: { color: colors.dim, fontSize: 12.5, lineHeight: 17, marginTop: 2 },
   iconButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   search: { flexDirection: "row", alignItems: "center", gap: 10, height: 48, paddingLeft: 14, paddingRight: 6, borderRadius: 8, backgroundColor: colors.chip },
   searchInput: { flex: 1, minWidth: 0, color: colors.ink, fontSize: 15, fontWeight: "500", padding: 0 },
@@ -424,6 +450,10 @@ const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "center", gap: 12, height: 62, paddingLeft: 16, paddingRight: 2 },
   rowPlain: { height: 60 },
   rowMissing: { opacity: 0.45 },
+  rowPicked: { backgroundColor: "rgba(255,255,255,0.09)" },
+  /** where the heart and the dots were */
+  rowMark: { width: 24, height: 24, marginRight: 18, borderRadius: 12, borderWidth: 2, borderColor: "rgba(255,255,255,0.4)", alignItems: "center", justifyContent: "center" },
+  rowMarkOn: { borderColor: colors.accent, backgroundColor: colors.accent },
   rowMuted: { opacity: 0.62 },
   rowTitleMuted: { color: colors.mutedSong },
   rowSubtitleMuted: { color: colors.mutedSong },

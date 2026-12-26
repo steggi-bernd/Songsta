@@ -18,6 +18,9 @@ import { artistRoute, leadArtist } from "./libraryCore";
 import { collectionOf, type Collection, type Shelves } from "./libraryOrder";
 import { drawnSince } from "./queueAhead";
 
+/** Liked Songs among the lists "Playing from" can name; a playlist goes by its id, an album by its route. */
+export const LIKED_ROUTE = "__liked__";
+
 const albumOf = (t: Track): string | null => (t.albumId?.startsWith("lib:album:") ? t.albumId : null);
 
 let sizes: { tracks: Track[]; byAlbum: Map<string, number> } | null = null;
@@ -55,7 +58,7 @@ function shelves(): Shelves {
   const { playlists, liked } = useLibrary.getState();
   const collections: Collection[] = [
     ...playlists.map((p) => ({ id: p.id, keys: keysOf(p.tracks) })),
-    { id: "__liked__", keys: keysOf(liked) },
+    { id: LIKED_ROUTE, keys: keysOf(liked) },
   ];
   return { keyOf: (t) => songKey(t.id), albumOf, albumSize, collections, artistOf: (t) => (t.artist ? artistRoute(leadArtist(t.artist)) : null) };
 }
@@ -79,9 +82,16 @@ function sharesMost(before: readonly Track[] | null, now: readonly Track[]): boo
 /** Subscribe once from App — returns an unsubscribe fn. */
 export function watchRecentlyPlayed(): () => void {
   let fromQueue: Track[] | null = null;
+  /**
+   * Matched while the library didn't hold the queue's album: at the start the queue is back before the library,
+   * which comes in parts (folders, then servers), and an album not known yet passes for a playlist with its songs.
+   */
+  let unsure = false;
   const lookFrom = (): void => {
     const { queue, drawn } = usePlayer.getState();
-    if (queue === fromQueue && usePlayingFrom.getState().from) return;
+    if (queue === fromQueue && !unsure && usePlayingFrom.getState().from) return;
+    const album = queue.length ? albumOf(queue[0]) : null;
+    unsure = !!album && albumSize(album) === 0;
     // What came by itself after the list isn't of it.
     const found = collectionOf(queue.slice(0, drawnSince(queue, drawn)), shelves());
     if (found) usePlayingFrom.setState({ from: found });
@@ -93,7 +103,7 @@ export function watchRecentlyPlayed(): () => void {
   });
   // A queue from before the library had loaded is matched once it has.
   const offFromCatalog = useCatalog.subscribe(() => {
-    if (!usePlayingFrom.getState().from) lookFrom();
+    if (unsure || !usePlayingFrom.getState().from) lookFrom();
   });
   lookFrom();
   let seen: Track[] | null = null;

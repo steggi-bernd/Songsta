@@ -10,8 +10,8 @@ import { build } from "esbuild";
 
 const require = createRequire(import.meta.url);
 const root = fileURLToPath(new URL("../", import.meta.url));
-const built = await build({ stdin: { contents: `export * from "./src/lib/replayStats"; export * from "./src/lib/replaySummary"; export * from "./mobile/src/replayMeasured"; export * from "./src/lib/replayArtwork";`, resolveDir: root, loader: "ts" }, bundle: true, platform: "node", format: "esm", write: false });
-const { addReplaySpan, bucketsWithSnapshots, combineBuckets, readReplayDoc, mergeReplayDocs, retainReplay, retainedReplay, summarizeBuckets, measuredPhoneStory, replayArtworkIndex } = await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString("base64")}`);
+const built = await build({ stdin: { contents: `export * from "./src/lib/replayStats"; export * from "./src/lib/replaySummary"; export * from "./src/lib/replayWindow"; export * from "./mobile/src/replayMeasured"; export * from "./src/lib/replayArtwork";`, resolveDir: root, loader: "ts" }, bundle: true, platform: "node", format: "esm", write: false });
+const { addReplaySpan, bucketsWithSnapshots, combineBuckets, readReplayDoc, mergeReplayDocs, retainReplay, retainedReplay, summarizeBuckets, rollingSummary, phoneStory, replayArtworkIndex } = await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString("base64")}`);
 const at = new Date(2026, 10, 15, 12).getTime();
 const track = { id: "jf:one", title: "One", artist: "Band", album: "Album", duration: 200, thumb: "jfart://current/cover" };
 const bucketsOf = (ms, plays = 1, song = track) => { const out = []; addReplaySpan(out, song, ms, plays, at); return out; };
@@ -22,7 +22,7 @@ test("the 34h desktop album replaces its 28h journal estimate on the phone", () 
   const doc = readReplayDoc({ devices: { pc: { at, name: "PC", buckets: actual } } });
   const phone = bucketsWithSnapshots([], journal, doc);
   const desktop = summarizeBuckets(actual, "all");
-  const slides = measuredPhoneStory(phone, "all", () => ({ codec: "FLAC", genre: "Rock" }), new Date(at));
+  const slides = phoneStory(rollingSummary(phone, journal, "all", 0, new Date(at)), () => ({ codec: "FLAC", genre: "Rock" }), new Date(at));
   assert.equal(slides.data.albums[0].ms, 123_090_041);
   assert.equal(slides.data.albums[0].plays, 605);
   assert.equal(slides.input.totalMs, desktop.totalMs);

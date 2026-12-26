@@ -9,11 +9,13 @@ import { app } from "electron";
 import * as fs from "fs";
 import * as path from "path";
 import { readLocalLibrary, type LocalTrack } from "./local-library";
+import { knownAway } from "./reach";
 import * as persist from "./persist";
 import { ffmpegStatus } from "./transcode";
 import type { SoundFacts } from "./sound-analysis";
 import { SOUND_ANALYSIS_VERSION } from "./key-analysis";
 import { cancelPassageScan, configurePassageAnalysis, scanPassages } from "./passage-library";
+import { songsById } from "./song-index";
 import type { AnalysedSound, IndexTrack } from "./passage-worker";
 
 /** JSON format version; the measurement algorithm has its own analysisVersion. */
@@ -302,7 +304,7 @@ function installAnalysisHooks(): void {
       const clean = readFacts(facts);
       if (!clean || clean.excerpt || clean.analysisVersion !== SOUND_ANALYSIS_VERSION) return;
       if (id.startsWith("local:")) {
-        const track = readLocalLibrary().tracks.find(t => t.id === id);
+        const track = songsById(readLocalLibrary().tracks).get(id);
         if (!track || sigOf(track) !== sig) return;
       } else if (!SERVER_ID.test(id)) return;
       const entry = { sig, ...clean };
@@ -312,7 +314,7 @@ function installAnalysisHooks(): void {
       onUpdate();
     },
     failed: (track: IndexTrack) => {
-      if (track.id.startsWith("local:") && track.path && fs.existsSync(track.path)) { skipped.set(track.id, `${track.sig}@${Date.now()}|unreadable`); dirty = true; void save(); }
+      if (track.id.startsWith("local:") && track.path && !knownAway(track.path) && fs.existsSync(track.path)) { skipped.set(track.id, `${track.sig}@${Date.now()}|unreadable`); dirty = true; void save(); }
       else failed.add(track.id);
       onUpdate();
     },

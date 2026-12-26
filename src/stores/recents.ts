@@ -2,6 +2,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { storage } from "../lib/persist";
+import { takeBack } from "../lib/savedState";
 import { recordDeletionChanges, searchKey } from "../lib/deletion-sync";
 import type { DeletionChange, DeletionSync } from "../lib/deletion-sync";
 import { useSettings } from "./settings";
@@ -54,6 +55,7 @@ export const useRecents = create<RecentsState>()(
     {
       name: "recent-searches",
       storage: createJSONStorage(() => storage),
+      merge: takeBack,
       onRehydrateStorage: () => {
         const buffer = hydrationSearches ?? [];
         hydrationSearches = buffer;

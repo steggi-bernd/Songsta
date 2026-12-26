@@ -99,7 +99,7 @@ interface Config {
 }
 
 function readConfig(): Config | null {
-  const raw = persist.readData(CONFIG_STORE) as Config | null;
+  const raw = persist.readKept(CONFIG_STORE) as Config | null;
   return raw && typeof raw.server === "string" && raw.auth ? raw : null;
 }
 
@@ -144,13 +144,13 @@ async function call(
     if (!reply) throw new Error("That address is not a Subsonic or Navidrome server");
     if (reply.status !== "ok") {
       const code = reply.error?.code;
-      if (code === 40 || code === 41) throw new Error("The server rejected the login — check the user name and password");
+      if (code === 40 || code === 41) throw new Error("The server rejected the login: check the user name and password");
       throw new Error(reply.error?.message || "The server reported an error");
     }
     return reply;
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") throw new Error("The server did not answer in time");
-    if (err instanceof TypeError) throw new Error("Can't reach the server — check the address");
+    if (err instanceof TypeError) throw new Error("Can't reach the server: check the address");
     throw err;
   } finally {
     clearTimeout(timer);
@@ -163,8 +163,9 @@ function session(): { cfg: Config; auth: { user: string; salt: string; token: st
   return cfg && creds ? { cfg, auth: { user: cfg.userName, ...creds } } : null;
 }
 
+/** The songs as last listed; shared, so nobody changes them. */
 export function readLibrary(): SubsonicLibrary {
-  const raw = persist.readData(LIBRARY_STORE) as SubsonicLibrary | null;
+  const raw = persist.readKept(LIBRARY_STORE) as SubsonicLibrary | null;
   return raw && Array.isArray(raw.tracks) ? raw : { fetchedAt: 0, tracks: [] };
 }
 
@@ -402,19 +403,29 @@ export async function scrobble(songId: string, submission: boolean, at?: Date): 
   await call(s.cfg.server, "scrobble", s.auth, params);
 }
 
-/** Upstream audio for one song, honouring the media element's Range header. */
-export async function fetchStream(songId: string, range: string | undefined, scope?: string, signal?: AbortSignal): Promise<Response> {
+/** Upstream audio for one song, honouring the media element's Range header; `kbps`: a smaller copy of that rate. */
+export async function fetchStream(songId: string, range: string | undefined, scope?: string, signal?: AbortSignal, kbps = 0): Promise<Response> {
   const s = session();
   if (!s || !SONG_ID.test(songId)) return new Response(null, { status: 404 });
   if (scope && scope !== analysisScope()) return new Response(null, { status: 409 });
   const suffix = scope ? "" : readLibrary().tracks.find((t) => t.songId === songId)?.suffix ?? "";
-  const params: Record<string, string> = SERVER_TRANSCODE.has(suffix)
+  const params: Record<string, string> = kbps
+    ? { id: songId, format: "mp3", maxBitRate: String(kbps) }
+    : SERVER_TRANSCODE.has(suffix)
     ? { id: songId, format: "mp3", maxBitRate: "320", estimateContentLength: "true" }
     : { id: songId, format: "raw" };
   const headers: Record<string, string> = {};
   if (range) headers.Range = range;
   if (!scope) noteListening(); // the passage scan gives way for a moment (server-line.ts)
   return fetch(`${s.cfg.server}/rest/stream.view?${query(s.auth.user, s.auth.salt, s.auth.token, params)}`, { headers, signal });
+}
+
+/** The whole song written anew by the server, as MP3 (every such server can): for a file the player can't read (repaired.ts). */
+export async function fetchRewritten(songId: string, signal: AbortSignal): Promise<Response | null> {
+  const s = session();
+  if (!s || !SONG_ID.test(songId)) return null;
+  noteListening();
+  return fetch(`${s.cfg.server}/rest/stream.view?${query(s.auth.user, s.auth.salt, s.auth.token, { id: songId, format: "mp3", maxBitRate: "320" })}`, { signal });
 }
 
 /**

@@ -123,7 +123,16 @@ async function request(
   // A tunnel or proxy answering for a server that's down.
   if (res.status >= 500) throw noAnswer(T("The server answered HTTP {status}", { status: res.status }));
   if (!res.ok) throw refusal(T("The server answered HTTP {status}", { status: res.status }), res.status, res.status === 429 ? retryAfter(res.headers.get("Retry-After")) : undefined);
-  return text ? JSON.parse(text) : null;
+  // Expo's fetch calls an answer finished when its connection broke off on the way: what came until then,
+  // often nothing at all, and no error. Whatever was asked for isn't there then; a change is taken once it says OK.
+  const asks = (init.method ?? "GET") === "GET" || init.body !== undefined;
+  if (!text && (!asks || res.status === 204)) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    if (!asks) return null;
+    throw noAnswer(T("The connection broke off before the whole answer was here"), true);
+  }
 }
 
 export async function signIn(serverInput: string, username: string, password: string): Promise<Session> {
@@ -230,6 +239,8 @@ export interface ServerLibrary {
   counts: PlayCounts;
   /** an artist's item on the server, by lower-case name */
   artistIds: Record<string, string>;
+  /** since when the server has listed no song at all, while the phone still has its copy (stores/library.ts) */
+  emptySince?: number;
 }
 
 /** Every song on the server with what this user has done with it. */
@@ -250,7 +261,9 @@ export async function fetchLibrary(s: Session): Promise<ServerLibrary> {
       Limit: PAGE_SIZE,
     });
     const page = await request(s.server, `/Items?${params}`, s.deviceId, { token: s.token });
-    const items: any[] = Array.isArray(page?.Items) ? page.Items : [];
+    // Not a list is no answer, never "no more songs": the phone's copy would be lost with it.
+    if (!Array.isArray(page?.Items)) throw noAnswer(T("The connection broke off before the whole answer was here"), true);
+    const items: any[] = page.Items;
     for (const item of items) {
       const raw = jellyfinItemToTrack(item, artUrl);
       if (!raw) continue;

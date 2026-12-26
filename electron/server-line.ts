@@ -25,8 +25,6 @@ export const PACED_DEFAULT = 64 * 1024;
 export const LINE_SHARE = 0.1;
 /** A full-speed stretch is measured once it has run this long. */
 export const MEASURE_MS = 3_000;
-/** @deprecated the paced rate follows the line now (pacedRate); kept for callers passing a fixed rate. */
-export const PACED_RATE = PACED_MAX;
 
 let lastListen = Number.NEGATIVE_INFINITY;
 /** Bytes a second a scan read got at full speed lately; 0 while nothing was measured. */

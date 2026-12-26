@@ -2,21 +2,26 @@
  * The queue, as on Spotify: a sheet over the dimmed player with the playing song on
  * top, a small area of its own for what was asked for by hand, then what comes next
  * from the list. Every song can go by its cross or a pull to the right, and moves by
- * its handle. Shuffle, Repeat and the sleep Timer are three big buttons below. Its
+ * its handle; saved as a playlist, it stays. Shuffle, Repeat and the sleep Timer are big buttons below. Its
  * grip and its head drag it: all the way up, or down and away.
  */
 import { useNavigation } from "@react-navigation/native";
-import { AudioWaveform, ChevronDown, ChevronUp, Menu, Pause, Play, Repeat, Repeat1, Shuffle, Split, Timer, Trash2, X } from "lucide-react-native";
+import { AudioWaveform, ChevronDown, ListPlus, Menu, Pause, Play, Repeat, Repeat1, Shuffle, Timer, Trash2, X } from "lucide-react-native";
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import { Animated, FlatList, PanResponder, PixelRatio, Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from "react-native";
 import { useSafeAreaFrame, useSafeAreaInsets } from "react-native-safe-area-context";
+import { BranchLine } from "../components/BranchLine";
+import { NameDialog } from "../components/PlaylistSheets";
+import { SleepSheet, useSleepLeft } from "../components/SleepSheet";
 import { glideList, PullRow } from "../components/SwipeRow";
 import { Cover, EqBars } from "../components/ui";
-import { drawnFrom, handRows, type Track } from "../shared";
+import { drawnFrom, handRows, listRows, plural, queueToKeep, textLocale, type BranchRow, type Track } from "../shared";
 import { listName, usePlayer } from "../stores/player";
+import { usePlaylists } from "../stores/playlists";
 import { toast, useOverBottomBar } from "../stores/popups";
 import { feel } from "../stores/settings";
 import { colors } from "../theme";
+import { clearAskedFor, clearQueue, takeOutOfQueue } from "../undo";
 import { T } from "../shared";
 
 /** A row's height: the list knows where everything is by these. On whole pixels, or the area shows hairlines between its rows. */
@@ -30,6 +35,8 @@ const AREA_MARGIN = 8;
 /** At rest the sheet covers this much of the screen. */
 const AT_REST = 0.66;
 const SHEET_GAP_ON_TOP = 8;
+/** A button's word stays on one line, smaller where it's long or the phone's type is large. */
+const ONE_LINE = { numberOfLines: 1, adjustsFontSizeToFit: true, minimumFontScale: 0.6 } as const;
 const BUTTON_HEIGHT = 58;
 const BUTTONS_ABOVE = 8;
 const BUTTONS_BELOW = 12;
@@ -39,7 +46,7 @@ const SPRING = { stiffness: 300, damping: 34, mass: 1, overshootClamping: true, 
 
 type Row =
   | { kind: "hand"; key: string }
-  | { kind: "branch"; key: string; name: string; count: number; folds: boolean }
+  | { kind: "branch"; key: string; row: BranchRow; inHand: boolean }
   | { kind: "song"; key: string; track: Track; at: number; inHand: boolean }
   | { kind: "more"; key: string; name: string; count: number }
   | { kind: "handEnd"; key: string }
@@ -75,7 +82,7 @@ function UpcomingRow({
   /** Dragged this far from there: the place in the queue it would take. */
   placeFor: (at: number, dy: number) => number;
 }) {
-  const { skipTo, removeAt, moveItem } = usePlayer.getState();
+  const { skipTo, moveItem } = usePlayer.getState();
   const y = useRef(new Animated.Value(0)).current;
   const [held, setHeld] = useState(false);
   const place = useRef(at);
@@ -121,7 +128,7 @@ function UpcomingRow({
 
   const remove = (): void => {
     glideList();
-    removeAt(place.current);
+    takeOutOfQueue(place.current);
   };
   const rowColor = inHand ? AREA : colors.sheet;
 
@@ -173,8 +180,7 @@ export function QueueScreen() {
   const playWhenReady = usePlayer((s) => s.playWhenReady);
   const shuffle = usePlayer((s) => s.shuffle);
   const repeat = usePlayer((s) => s.repeat);
-  const sleepAt = usePlayer((s) => s.sleepAt);
-  const { toggle, toggleShuffle, cycleRepeat, clearUpcoming, clearLine, cancelBranch, cycleSleepTimer } = usePlayer.getState();
+  const { toggle, toggleShuffle, cycleRepeat } = usePlayer.getState();
   const [heldRow, setHeldRow] = useState<string | null>(null);
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const current = queue[index];
@@ -204,7 +210,7 @@ export function QueueScreen() {
       out.push({ kind: "hand", key: "hand" });
       for (const row of hand) {
         if (row.kind === "song") out.push({ kind: "song", key: once(`song:${row.track.id}`), track: row.track, at: row.at, inHand: true });
-        else if (row.kind === "branch") out.push({ kind: "branch", key: once(`branch:${row.branch}`), name: row.branch, count: row.count, folds: row.folds });
+        else if (row.kind === "branch") out.push({ kind: "branch", key: once(`branch:${row.branch}`), row, inHand: true });
         else out.push({ kind: "more", key: once(`more:${row.branch}`), name: row.branch, count: row.count });
       }
       out.push({ kind: "handEnd", key: "handEnd" });
@@ -212,9 +218,16 @@ export function QueueScreen() {
     const from = Math.min(queue.length, Math.max(index + 1, lineEnd));
     const list = homeContext ?? context;
     if (from < drawnAt) out.push({ kind: "list", key: "list", title: list ? T("Next from {name}", { name: list }) : T("Next up") });
-    for (let at = from; at < queue.length; at++) {
-      if (at === drawnAt) out.push({ kind: "list", key: "byItself", title: source, byItself: true });
-      out.push({ kind: "song", key: once(`song:${queue[at].id}`), track: queue[at], at, inHand: false });
+    let byItself = false;
+    // A branch dropped further down has its line here as well.
+    for (const row of listRows(queue, index, lineEnd, branches)) {
+      if (row.kind === "more") continue;
+      if (!byItself && row.at >= drawnAt) {
+        byItself = true;
+        out.push({ kind: "list", key: "byItself", title: source, byItself: true });
+      }
+      if (row.kind === "branch") out.push({ kind: "branch", key: once(`branch:${row.branch}`), row, inHand: false });
+      else out.push({ kind: "song", key: once(`song:${row.track.id}`), track: row.track, at: row.at, inHand: false });
     }
     let y = 0;
     const places = out.map((row) => {
@@ -246,7 +259,16 @@ export function QueueScreen() {
     },
     [rows, tops]
   );
-  const minutesLeft = sleepAt ? Math.max(1, Math.round((sleepAt - Date.now()) / 60000)) : 0;
+  const sleepLeft = useSleepLeft();
+  const [timing, setTiming] = useState(false);
+  // Saved as a playlist: the song playing and what comes next.
+  const [naming, setNaming] = useState(false);
+  const toKeep = useMemo(() => queueToKeep({ queue, index, lineEnd, drawn }), [queue, index, lineEnd, drawn]);
+  const keep = (name: string): void => {
+    setNaming(false);
+    usePlaylists.getState().create(name, toKeep);
+    toast(T("Saved as “{name}”", { name }));
+  };
 
   // The sheet is always its full height and slides: 0 is all the way up.
   const { height } = useSafeAreaFrame();
@@ -308,9 +330,22 @@ export function QueueScreen() {
               <Text style={styles.heading}>{T("Queue")}</Text>
               <Text numberOfLines={1} style={styles.from}>{current && drawn.includes(current.id) ? source : context ? T("Playing from '{context}'", { context }) : ""}</Text>
             </View>
+            {toKeep.length > 1 && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={T("Save the queue as a playlist")}
+                onPress={() => {
+                  feel("press");
+                  setNaming(true);
+                }}
+                style={styles.keep}
+              >
+                <ListPlus size={19} color={colors.ink} />
+              </Pressable>
+            )}
             {/* Only what was asked for can be cleared: what comes by itself goes with Autoplay. */}
             {drawnAt > index + 1 && (
-              <Pressable onPress={clearUpcoming} style={styles.pill}>
+              <Pressable onPress={clearQueue} style={styles.pill}>
                 <Text style={styles.pillText}>{T("Clear")}</Text>
               </Pressable>
             )}
@@ -366,7 +401,7 @@ export function QueueScreen() {
                       onPress={() => {
                         feel("press");
                         glideList();
-                        clearLine();
+                        clearAskedFor();
                       }}
                       hitSlop={6}
                       style={styles.areaClear}
@@ -375,38 +410,16 @@ export function QueueScreen() {
                     </Pressable>
                   </View>
                 );
-              case "branch": {
-                const open = opened.has(item.name);
+              case "branch":
                 return (
-                  <View style={[styles.inArea, styles.branchRow]}>
-                    <Pressable
-                      disabled={!item.folds}
-                      onPress={() => openOrClose(item.name)}
-                      accessibilityLabel={item.folds ? (open ? T("Show less") : T("Show all")) : undefined}
-                      style={styles.branchName}
-                    >
-                      <Split size={14} color={colors.accent} strokeWidth={2.4} />
-                      <Text numberOfLines={1} style={styles.branchText}>
-                        {item.name}
-                      </Text>
-                      <Text style={styles.branchCount}>{item.count}</Text>
-                      {item.folds && (open ? <ChevronUp size={15} color={colors.dim} /> : <ChevronDown size={15} color={colors.dim} />)}
-                    </Pressable>
-                    <Pressable
-                      onPress={() => {
-                        feel("press");
-                        glideList();
-                        cancelBranch(item.name);
-                      }}
-                      hitSlop={6}
-                      accessibilityLabel={T("Undo branch")}
-                      style={styles.remove}
-                    >
-                      <X size={17} color={colors.dim} />
-                    </Pressable>
-                  </View>
+                  <BranchLine
+                    row={item.row}
+                    open={opened.has(item.row.branch)}
+                    onFold={() => openOrClose(item.row.branch)}
+                    beforeChange={glideList}
+                    style={item.inHand ? [styles.inArea, styles.branchRow] : styles.branchInList}
+                  />
                 );
-              }
               case "more":
                 return (
                   <Pressable onPress={() => openOrClose(item.name)} style={[styles.inArea, styles.moreRow]}>
@@ -433,11 +446,11 @@ export function QueueScreen() {
         <Animated.View style={[styles.buttons, { paddingBottom: insets.bottom + BUTTONS_BELOW, transform: [{ translateY: buttonsY }] }]}>
           <Pressable onPress={toggleShuffle} style={styles.bigButton}>
             <Shuffle size={22} color={shuffle ? colors.accent : colors.ink} />
-            <Text style={[styles.bigLabel, shuffle && { color: colors.accent }]}>{T("Shuffle")}</Text>
+            <Text {...ONE_LINE} style={[styles.bigLabel, shuffle && { color: colors.accent }]}>{T("Shuffle")}</Text>
           </Pressable>
           <Pressable onPress={cycleRepeat} style={styles.bigButton}>
             {repeat === "one" ? <Repeat1 size={22} color={colors.accent} /> : <Repeat size={22} color={repeat === "all" ? colors.accent : colors.ink} />}
-            <Text style={[styles.bigLabel, repeat !== "off" && { color: colors.accent }]}>{T("Repeat")}</Text>
+            <Text {...ONE_LINE} style={[styles.bigLabel, repeat !== "off" && { color: colors.accent }]}>{T("Repeat")}</Text>
           </Pressable>
           {/* What comes next, ordered to flow into each other by key and tempo (the mockup's new button). */}
           <Pressable
@@ -450,14 +463,32 @@ export function QueueScreen() {
             style={styles.bigButton}
           >
             <AudioWaveform size={22} color={colors.ink} />
-            <Text style={styles.bigLabel}>{T("Flowing")}</Text>
+            <Text {...ONE_LINE} style={styles.bigLabel}>{T("Flowing")}</Text>
           </Pressable>
-          <Pressable onPress={() => cycleSleepTimer()} style={styles.bigButton}>
-            <Timer size={22} color={sleepAt ? colors.accent : colors.ink} />
-            <Text style={[styles.bigLabel, !!sleepAt && { color: colors.accent }]}>{sleepAt ? `${minutesLeft} min` : T("Timer")}</Text>
+          <Pressable
+            accessibilityLabel={T("Sleep timer")}
+            onPress={() => {
+              feel("press");
+              setTiming(true);
+            }}
+            style={styles.bigButton}
+          >
+            <Timer size={22} color={sleepLeft ? colors.accent : colors.ink} />
+            <Text {...ONE_LINE} style={[styles.bigLabel, !!sleepLeft && { color: colors.accent }]}>{sleepLeft ? T("{minutes} min", { minutes: sleepLeft }) : T("Timer")}</Text>
           </Pressable>
         </Animated.View>
       </Animated.View>
+      <SleepSheet visible={timing} onClose={() => setTiming(false)} />
+      <NameDialog
+        visible={naming}
+        title={T("Save the queue as a playlist")}
+        message={T("{songs}: the one playing and what comes next.", { songs: plural(toKeep.length, T("song"), T("songs")) })}
+        placeholder={T("Playlist name")}
+        initial={T("Queue of {date}", { date: new Date().toLocaleDateString(textLocale(), { day: "numeric", month: "long" }) })}
+        action={T("Save")}
+        onCancel={() => setNaming(false)}
+        onDone={keep}
+      />
     </View>
   );
 }
@@ -473,6 +504,7 @@ const styles = StyleSheet.create({
   heading: { color: colors.ink, fontSize: 20, fontWeight: "700", letterSpacing: -0.3 },
   from: { color: "#B3B3B8", fontSize: 13, marginTop: 4 },
   pill: { height: 34, paddingHorizontal: 14, borderRadius: 17, backgroundColor: colors.button, justifyContent: "center" },
+  keep: { width: 34, height: 34, borderRadius: 17, backgroundColor: colors.button, alignItems: "center", justifyContent: "center" },
   pillText: { color: colors.ink, fontSize: 13.5, fontWeight: "700" },
   row: { flexDirection: "row", alignItems: "center", height: HEIGHT.song, paddingLeft: 15, paddingRight: AREA_MARGIN },
   rowInArea: { paddingLeft: 15 - AREA_MARGIN, paddingRight: 0 },
@@ -485,10 +517,8 @@ const styles = StyleSheet.create({
   areaClear: { height: 34, paddingHorizontal: 10, justifyContent: "center" },
   areaClearText: { color: colors.soft, fontSize: 13, fontWeight: "600" },
   areaEnd: { height: HEIGHT.handEnd - 8, marginBottom: 8, backgroundColor: AREA, borderBottomLeftRadius: 14, borderBottomRightRadius: 14 },
-  branchRow: { height: HEIGHT.branch, flexDirection: "row", alignItems: "center", paddingLeft: 15 - AREA_MARGIN, paddingRight: 4, backgroundColor: AREA },
-  branchName: { flex: 1, minWidth: 0, height: "100%", flexDirection: "row", alignItems: "center", gap: 7 },
-  branchText: { flexShrink: 1, color: colors.ink, fontSize: 13, fontWeight: "600" },
-  branchCount: { color: colors.dim, fontSize: 12.5 },
+  branchRow: { height: HEIGHT.branch, paddingLeft: 15 - AREA_MARGIN, paddingRight: 4, backgroundColor: AREA },
+  branchInList: { height: HEIGHT.branch, paddingLeft: 15, paddingRight: 4 + AREA_MARGIN },
   moreRow: { height: HEIGHT.more, flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 15 - AREA_MARGIN + 46 + 12, backgroundColor: AREA },
   moreText: { color: colors.soft, fontSize: 13.5, fontWeight: "600" },
   listHead: { height: HEIGHT.list, flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 15 },

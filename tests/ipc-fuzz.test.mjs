@@ -85,7 +85,7 @@ async function loadIpcHandlers() {
         setLibraryFolders: async () => ({}),
         addLibraryFolders: async (paths) => { return { added: [], lib: { folders: [] } }; },
         renameLibraryFolder: async () => ({}), removeLibraryFolder: async () => ({}),
-        folderStatuses: () => [], localStreamPath: () => null,
+        folderStatuses: async () => [], lookForSong: async () => undefined, localStreamPath: () => null,
         readLocalArtThumb: () => null, readArtFile: () => null, resetLocalLibrary: async () => {},
       };
       if (name === "./canvas") return { canvasFor: async () => null };
@@ -104,7 +104,7 @@ async function loadIpcHandlers() {
         invalidateResetDocuments() {}, drainData: async () => {},
       };
       if (name === "./persist") return {
-        readData: () => null, writeData: async () => {}, writeDataSync() {},
+        readData: () => null, readKept: () => null, writeData: async () => {}, writeDataSync() {},
         drainWrites: async () => {}, resetAppData: async () => {}, migrateLegacyData() {},
       };
       if (name === "./album-genres") return { albumGenresKnown: () => ({}), askAlbumGenres: () => 0, stopAlbumGenres() {}, onAlbumGenres() {} };
@@ -113,6 +113,8 @@ async function loadIpcHandlers() {
       if (name === "./data-location") return { askMove: () => "Choose a whole folder", cancelMove() {}, clearCachesAtStart() {}, dataPlace: () => ({}), forgetLeftover: () => false, networkCaches: () => [] };
       if (name === "./data-place") return { sizeOf: async () => 0 };
       if (name.startsWith("../src/")) return sharedModule(name);
+      if (name === "./plugins") return { registerPluginIpc() {}, startAllPlugins() {}, stopAllPlugins() {}, reloadAllPlugins() {}, forgetAllPlugins() {} };
+      if (name === "./plugin-host") return { PLUGIN_SCHEME: { scheme: "songsta-plugin", privileges: {} } };
       if (name.startsWith("./")) return {};
       return require(name);
     },

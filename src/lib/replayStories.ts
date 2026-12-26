@@ -85,13 +85,15 @@ export function newFacesOf(
 /**
  * Which of a card's `count` headlines a period gets: they take turns from one period to the next, so a
  * month never says what the last one said, and opening it again says the same. `period` is the calendar
- * period itself ("2026-11", "2026"); all of it ("all") keeps the first.
+ * period itself ("2026-11", "2026"), or the last day of a rolling stretch ("2026-12-22"), which turns every
+ * day; all of it ("all") keeps the first.
  */
 export function variantIndex(category: string, period: string, count: number): number {
   if (count <= 1) return 0;
   const month = /^(\d{4})-(\d{2})$/.exec(period);
   const year = /^(\d{4})$/.exec(period);
-  const turn = month ? Number(month[1]) * 12 + Number(month[2]) - 1 : year ? Number(year[1]) : null;
+  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(period);
+  const turn = day ? Math.round(Date.UTC(Number(day[1]), Number(day[2]) - 1, Number(day[3])) / DAY) : month ? Number(month[1]) * 12 + Number(month[2]) - 1 : year ? Number(year[1]) : null;
   if (turn === null) return 0;
   let offset = 0;
   for (const ch of category) offset += ch.charCodeAt(0);

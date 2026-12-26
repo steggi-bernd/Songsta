@@ -4,7 +4,7 @@ from __future__ import annotations
 
 DOMAIN = "songsta"
 # Kept in step with manifest.json: the sync service shows it on Songsta's Home Assistant page.
-VERSION = "1.0.0"
+VERSION = "1.2.1"
 
 CONF_URL = "url"
 CONF_KEY = "key"

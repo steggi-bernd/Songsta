@@ -28,6 +28,8 @@ export type ViewName =
   | "settings"
   /** Settings → Extensions → Home Assistant (param "connect": linking it with a code) */
   | "homeassistant"
+  /** Settings → Extensions: a plugin's page (param: its id, or "offer:<id>" before it's installed) */
+  | "plugin"
   /** another person at home: their page while visiting (param: their profile's id) */
   | "profile"
   /** listening together with another person (param: their profile's id) */

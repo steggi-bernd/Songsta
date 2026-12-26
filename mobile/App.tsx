@@ -1,40 +1,25 @@
 import { StatusBar } from "expo-status-bar";
 import { LinearGradient } from "expo-linear-gradient";
-import { useEffect, useRef } from "react";
-import { Platform, StyleSheet, View } from "react-native";
+import { useRef } from "react";
+import { StyleSheet, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { PutOnAlbumSheet } from "./src/components/AlbumEditSheets";
 import { AddToPlaylistSheet } from "./src/components/PlaylistSheets";
 import { PopupHost } from "./src/components/PopupHost";
 import { SongMenu } from "./src/components/SongMenu";
+import { TileMenu } from "./src/components/TileMenu";
 import { CoverKeeper } from "./src/components/ui";
 import { AppNavigation } from "./src/navigation";
-import { watchNewVersion } from "./src/newVersion";
 import { ConnectScreen } from "./src/screens/ConnectScreen";
 import { SetupScreen } from "./src/screens/SetupScreen";
-import { watchConnection } from "./src/stores/connection";
-import { useDownloads } from "./src/stores/downloads";
-import { useLibrary } from "./src/stores/library";
+import { startApp } from "./src/start";
 import { useLocalMusic } from "./src/stores/localMusic";
-import { usePlayer, watchPlayer } from "./src/stores/player";
-import { watchZones } from "./src/stores/zones";
-import { usePlaylists } from "./src/stores/playlists";
-import { watchKeptLists } from "./src/stores/keptLists";
-import { watchPlayed } from "./src/stores/played";
 import { useSession } from "./src/stores/session";
 import { useSettings } from "./src/stores/settings";
 import { useStatusScrim } from "./src/stores/statusScrim";
-import { startSync, stopSync } from "./src/sync";
-import { homeLink } from "./src/homeLink";
-import { watchProfiles } from "./src/stores/profiles";
 import { colors } from "./src/theme";
 
-watchPlayer();
-watchZones();
-watchConnection();
-watchNewVersion();
-watchKeptLists();
-watchPlayed();
+startApp();
 
 /** Keeps the clock and icons readable while a page scrolls under them; away while a screen with its own colour up there shows. */
 function StatusScrim() {
@@ -66,40 +51,6 @@ export default function App() {
     checked.current = true;
     if (inside && !setupDone) useSettings.getState().change({ setupDone: true });
   }
-  const loaded = useLibrary((s) => s.loaded);
-  const queueRestored = useRef(false);
-
-  useEffect(() => {
-    void useSession.getState().restore();
-    void useLocalMusic.getState().restore();
-  }, []);
-
-  // Everything the phone remembers comes first; the server tells what's new when it can.
-  useEffect(() => {
-    if (inside) {
-      void useLibrary.getState().restore();
-      void usePlaylists.getState().restore();
-      void useDownloads.getState().restore();
-    }
-    if (signedIn) useLocalMusic.getState().setAddingServer(false);
-    queueRestored.current = false;
-  }, [inside, signedIn]);
-
-  // Where playback stopped comes back once the library can say what the songs are.
-  useEffect(() => {
-    if (!inside || !loaded || queueRestored.current) return;
-    queueRestored.current = true;
-    // The sync comes after: it decides from what the phone remembers whether another device is newer.
-    void usePlayer.getState().restore().then(startSync);
-  }, [inside, loaded]);
-
-  // This phone's person, and the others at home once the sync service keeps profiles (stores/profiles.ts).
-  useEffect(() => watchProfiles(String((Platform.constants as { Model?: string }).Model ?? "")), []);
-
-  useEffect(() => {
-    // Signed out: the sync with that server ends; one with a computer at home goes on.
-    if (!signedIn && !homeLink()) stopSync();
-  }, [signedIn]);
 
   return (
     <SafeAreaProvider>
@@ -109,6 +60,7 @@ export default function App() {
         <AddToPlaylistSheet />
         <PutOnAlbumSheet />
         <SongMenu />
+        <TileMenu />
         {!!inside && <CoverKeeper />}
         <StatusScrim />
         <PopupHost />

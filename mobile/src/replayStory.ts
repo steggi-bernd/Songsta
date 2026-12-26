@@ -166,62 +166,6 @@ export function phoneBefore(listens: readonly PhoneListen[], period: "month" | "
   };
 }
 
-/** The period in the shape Codex's lines read (src/lib/replayLines.ts), from every listen kept. */
-export function phoneReplayInput(listens: readonly PhoneListen[], from: number, to: number, lookup: (id: string) => SongFacts | undefined, story: StoryFacts, before?: ReplayBefore): ReplayInput {
-  const tracks = new Map<string, { id: string; ms: number; plays: number; year?: number }>();
-  const artists = new Map<string, { name: string; ms: number }>();
-  const albums = new Map<string, { name: string; ms: number }>();
-  const hours = new Array(24).fill(0);
-  const days = new Map<string, number>();
-  let totalMs = 0;
-  let plays = 0;
-  for (const l of listens) {
-    if (l.at < from || l.at >= to) continue;
-    totalMs += l.ms;
-    plays += l.plays ?? 1;
-    const t = tracks.get(l.id) ?? { id: l.id, ms: 0, plays: 0, year: lookup(l.id)?.year };
-    t.ms += l.ms;
-    t.plays += l.plays ?? 1;
-    tracks.set(l.id, t);
-    const key = (l.artist ?? "").trim().toLowerCase();
-    if (key) {
-      const a = artists.get(key) ?? { name: l.artist, ms: 0 };
-      a.ms += l.ms;
-      artists.set(key, a);
-    }
-    if (l.album) {
-      const b = albums.get(`${l.album}|${key}`) ?? { name: l.album, ms: 0 };
-      b.ms += l.ms;
-      albums.set(`${l.album}|${key}`, b);
-    }
-    const d = new Date(l.at);
-    hours[d.getHours()] += l.ms;
-    const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-    days.set(day, (days.get(day) ?? 0) + l.ms);
-  }
-  return {
-    totalMs,
-    plays,
-    tracks: [...tracks.values()],
-    artists: [...artists.values()],
-    albums: [...albums.values()],
-    hours,
-    days: [...days].map(([date, ms]) => ({ date, ms })),
-    freshCount: story.freshCount,
-    genres: story.genres,
-    genreTotal: story.genreTotal,
-    formats: story.formats,
-    sources: story.sources,
-    comebacks: story.comebacks,
-    comebackCount: story.comebackCount,
-    newFaces: story.newFaces,
-    newFaceCount: story.newFaceCount,
-    from: Math.max(from, listens.reduce((m, l) => Math.min(m, l.at), Date.now())),
-    to: Math.min(to - 1, Date.now()),
-    before,
-  };
-}
-
 /** One row of the pulse: a day of a month, or a month of a longer period. */
 export interface PulseRow {
   /** where the day or month starts */

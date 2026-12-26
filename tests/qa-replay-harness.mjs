@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 export const root = fileURLToPath(new URL("../", import.meta.url));
 export const plain = (value) => JSON.parse(JSON.stringify(value));
 export async function pureReplay() {
-  const built = await build({ stdin: { contents: `export * from "./src/lib/replayStats"; export * from "./src/lib/replaySummary"; export * from "./mobile/src/replayMeasured";`, resolveDir: root, loader: "ts" }, bundle: true, platform: "node", format: "cjs", write: false });
+  const built = await build({ stdin: { contents: `export * from "./src/lib/replayStats"; export * from "./src/lib/replaySummary"; export * from "./src/lib/replayWindow"; export * from "./mobile/src/replayMeasured";`, resolveDir: root, loader: "ts" }, bundle: true, platform: "node", format: "cjs", write: false });
   const module = { exports: {} };
   const context = vm.createContext({ module, exports: module.exports, require, console });
   vm.runInContext(built.outputFiles[0].text, context, { filename: "qa-replay.cjs" });

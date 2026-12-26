@@ -9,7 +9,7 @@ import { albumRoute, libraryAlbumKey, type Track } from "../shared";
 import { readJson, writeJson } from "../storage";
 import { toast } from "./popups";
 import { useSettings } from "./settings";
-import { T } from "../shared";
+import { errorWords, T } from "../shared";
 
 const FILE = "local-music.json";
 
@@ -122,7 +122,7 @@ export const useLocalMusic = create<LocalMusicState>((set, get) => ({
         }
       } while (scanAgain);
     } catch (err) {
-      toast(err instanceof Error && err.message ? err.message : T("A folder couldn't be read"));
+      toast(errorWords(err, T("A folder couldn't be read")));
     } finally {
       progress.remove();
       set({ scanning: null });

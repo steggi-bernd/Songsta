@@ -26,7 +26,7 @@ const out = await build({
           loader: "js",
           contents: {
             electron: `export const app = { getPath: () => ${JSON.stringify(os.tmpdir())}, getLocale: () => "de", getVersion: () => "0.0.0" };`,
-            persist: "export const readData = (n) => globalThis.__store.get(n) ?? null; export const writeData = async (n, v) => { globalThis.__store.set(n, v); };",
+            persist: "export const readData = (n) => globalThis.__store.get(n) ?? null; export const readKept = (n) => readData(n); export const writeData = async (n, v) => { globalThis.__store.set(n, v); };",
             "local-library": "export const storeFetchedArt = () => undefined;",
           }[a.path],
         }));

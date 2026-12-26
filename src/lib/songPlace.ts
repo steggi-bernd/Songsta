@@ -4,7 +4,8 @@
  * file in the phone's. What a list says about one, and the list's filters: all, what plays now, what's
  * only there. Pure, one copy for the desktop and the phone.
  */
-import { T, textLocale } from "./i18n";
+import { T } from "./i18n";
+import { dateText } from "./formats";
 
 /** The other device as the sync says it: its name, whether it's around, when it was last heard of. */
 export interface OtherDevice {
@@ -20,7 +21,7 @@ export function elsewhereLine(device: OtherDevice | null, playable: boolean, now
   if (device.around) return T("Only on {device}", { device: device.name });
   const seen = new Date(device.seenAt);
   const sameDay = seen.toDateString() === new Date(now).toDateString();
-  const time = sameDay ? seen.toLocaleTimeString(textLocale(), { hour: "2-digit", minute: "2-digit" }) : seen.toLocaleDateString(textLocale(), { day: "numeric", month: "short" });
+  const time = sameDay ? dateText(seen, { hour: "2-digit", minute: "2-digit" }) : dateText(seen, { day: "numeric", month: "short" });
   return T("{device} · away since {time}", { device: device.name, time });
 }
 

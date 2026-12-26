@@ -72,12 +72,49 @@ function identify(t: Track): { kind: Kind; name: string; lossless: boolean } | n
   return null;
 }
 
+/** What a song's file is, whatever of it gets played: its format by name, and what its quality goes by. */
+export interface FileFormat {
+  name: string;
+  lossless: boolean;
+  bits?: number;
+  /** Hz */
+  rate?: number;
+  /** lossy files */
+  kbps?: number;
+}
+
+/** Null when nothing says what the file is. */
+export function fileFormat(t: Track): FileFormat | null {
+  const id = identify(t);
+  if (!id) return null;
+  const lossless = t.lossless ?? id.lossless;
+  if (lossless) return { name: id.name, lossless, bits: t.bitsPerSample || undefined, rate: t.sampleRate || undefined };
+  return { name: id.name, lossless, kbps: t.bitrate ? Math.round(t.bitrate / 1000) : undefined };
+}
+
+/** "FLAC 24/96", "MP3 320", "AAC": as short as a column needs it. */
+export function fileFormatText(f: FileFormat): string {
+  if (f.lossless) return f.bits && f.rate && f.bits > 1 ? `${f.name} ${f.bits}/${Math.round(f.rate / 100) / 10}` : f.name;
+  return f.kbps ? `${f.name} ${f.kbps}` : f.name;
+}
+
+/** Every lossless file is above this, and every lossy one below: those go by their bitrate. */
+const LOSSLESS_RANK = 1e6;
+
+/** A file's quality as one number: lossless above lossy, then more bits and a higher rate, or a higher bitrate. */
+export function fileFormatRank(f: FileFormat): number {
+  if (!f.lossless) return Math.min(f.kbps ?? 0, LOSSLESS_RANK - 1);
+  // DSD's one bit runs at megahertz: as good as the 24 bits it's played as.
+  const bits = f.bits === 1 || f.name === "DSD" ? 24 : (f.bits ?? 16);
+  return LOSSLESS_RANK + bits * 1e6 + (f.rate ?? 44_100) / 1000;
+}
+
 /** File types the local player hands to FFmpeg first (electron/transcode.ts). */
 const LOCAL_CONVERTED = new Set(["aiff", "aif", "aifc", "wma", "wv", "ape", "dsf", "dff"]);
 /** Navidrome suffixes the server transcodes to MP3 (electron/subsonic.ts). */
 const SUBSONIC_TRANSCODED = new Set(["aif", "aiff", "aifc", "wma", "wv", "ape", "dsf", "dff", "alac"]);
 
-const isHiRes = (lossless: boolean, bits?: number, rate?: number): boolean =>
+export const isHiRes = (lossless: boolean, bits?: number, rate?: number): boolean =>
   lossless && ((bits ?? 0) >= 24 || (rate ?? 0) > 48000);
 
 export function describePlayback(t: Track): PlaybackFormat | null {
@@ -85,6 +122,11 @@ export function describePlayback(t: Track): PlaybackFormat | null {
   if (!id) return null;
   const source = t.source ?? (t.localPath ? "local" : null);
   if (!source) return null;
+
+  // The quality chosen in the settings: a smaller copy than the server's file.
+  if (t.streamKbps) {
+    return { codec: "MP3", lossless: false, hiRes: false, kbps: t.streamKbps, note: T("{name} sent smaller by your server, as chosen under Streaming quality", { name: id.name }) };
+  }
 
   if (source === "jellyfin") {
     const plan = jellyfinStreamPlan(t);

@@ -14,7 +14,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Laptop, Smartphone, X } from "lucide-react";
 import type { HomeLinkStatus } from "../../electron/home-link";
-import { T } from "../lib/i18n";
+import { T, textLocale } from "../lib/i18n";
 import { useHomeSync } from "../lib/homeSync";
 import { SYNC_UPDATE_COMMAND } from "../lib/syncService";
 import { useCatalog } from "../stores/catalog";
@@ -153,7 +153,7 @@ export function PairDialog({ onClose }: { onClose: () => void }) {
   const until = mode === "service" ? invite?.until : link?.pairing?.until;
   const left = until ? Math.max(0, Math.round((until - Date.now()) / 1000)) : 0;
 
-  const n = (x: number): string => x.toLocaleString();
+  const n = (x: number): string => x.toLocaleString(textLocale());
   const primary =
     mode === "service" ? (choice === "same" ? T("Got it") : T("Show the code")) : mode === "old-service" ? T("Got it") : mode === "none" ? T("Switch on and show the code") : T("On to the code");
 

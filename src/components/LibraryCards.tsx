@@ -4,21 +4,25 @@
  * title/subtitle, the translucent tile fading in on hover, a play button over
  * the cover.
  */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import { resolveArtistAbout } from "../lib/artistAbout";
+import { coversOf } from "../lib/coversOf";
 import { resolveArtistImages } from "../lib/songInfo";
-import type { LibAlbum, LibGenre } from "../lib/catalogIndex";
+import { artistTracks, type LibAlbum, type LibGenre } from "../lib/catalogIndex";
+import { albumMenuItems, menuAt, songsMenuItems } from "../lib/collectionMenu";
 import type { PlaylistEntry } from "../lib/exploreRows";
 import { LikedListCover } from "./LikedCover";
 import { trackAvailable } from "../stores/availability";
-import { sameSong, songKey } from "../stores/catalog";
+import { sameSong, songKey, useCatalog } from "../stores/catalog";
 import { usePlayer } from "../stores/player";
-import { tintHoverHandlers, useUI } from "../stores/ui";
+import { tintHoverHandlers, useUI, type MenuItem } from "../stores/ui";
 import type { Track } from "../types";
 import { Artwork, PlayOverlay } from "./primitives";
 import { PauseGlyph, PlayGlyph } from "./PlayGlyph";
 import { useDrag } from "../lib/dnd";
 import { drawnSince } from "../lib/queueAhead";
+import { LIKED_ROUTE, usePlayingFrom } from "../lib/recentlyPlayed";
+import { countText } from "../lib/counts";
 import { T } from "../lib/i18n";
 
 const NO_TRACKS: Track[] = [];
@@ -28,21 +32,29 @@ const NO_TRACKS: Track[] = [];
  * button then pauses and resumes it in place instead of starting over.
  * `exact`: only while the queue is these tracks — a few songs picked out of
  * an album (the artist page's liked songs) still start as their own list
- * while the album plays one of them.
+ * while the album plays one of them. `from`: the list's own name in "Playing
+ * from" (lib/recentlyPlayed.ts), which stays while songs asked for by hand or
+ * a branch play in between.
  */
-export function useCollectionPlayback(tracks: Track[], exact = false): { active: boolean; playing: boolean } {
+export function useCollectionPlayback(tracks: Track[], exact = false, from?: string): { active: boolean; playing: boolean } {
   const currentId = usePlayer((s) => s.queue[s.index]?.id ?? null);
   const queue = usePlayer((s) => (exact ? s.queue : null));
+  const line = usePlayer((s) => (exact ? Math.max(s.index, s.lineEnd) : 0));
+  const started = usePlayingFrom((s) => (from ? s.from : null));
   const drawn = usePlayer((s) => s.drawn);
   const playing = usePlayer((s) => s.playing);
   const active = useMemo(() => {
-    if (!currentId || !tracks.some((t) => sameSong(t.id, currentId))) return false;
+    if (!currentId) return false;
+    if (started) return started === from;
+    if (!tracks.some((t) => sameSong(t.id, currentId))) return false;
     if (!queue) return true;
     const keys = new Set(tracks.map((t) => songKey(t.id)));
     // What comes by itself after the list isn't of it.
     const own = queue.slice(0, drawnSince(queue, drawn));
-    return own.length > 0 && own.every((q) => keys.has(songKey(q.id)));
-  }, [tracks, currentId, queue, drawn]);
+    // Songs asked for by hand may stand in between: what comes after them is the list's.
+    const rest = own.slice(line + 1);
+    return (rest.length ? rest : own).every((q) => keys.has(songKey(q.id)));
+  }, [tracks, currentId, queue, drawn, line, started, from]);
   return { active, playing: active && playing };
 }
 
@@ -90,6 +102,7 @@ function Tile({
   rootRef,
   fluid,
   dragProps,
+  onMenu,
 }: {
   thumb: string;
   round?: boolean;
@@ -106,6 +119,8 @@ function Tile({
   fluid?: boolean;
   /** from useDrag: the tile drags as a whole album or mix, into the queue */
   dragProps?: ReturnType<typeof useDrag>["props"];
+  /** right-clicked; without it the click goes on to what holds the tile (Explore's rows add their groups) */
+  onMenu?: (e: ReactMouseEvent) => void;
 }) {
   const shape = round ? "rounded-full" : "rounded-xl";
   return (
@@ -115,6 +130,7 @@ function Tile({
       role="button"
       tabIndex={0}
       onClick={onOpen}
+      onContextMenu={onMenu}
       onKeyDown={activateOnKey(onOpen)}
       {...tintHoverHandlers(thumb)}
       className={`${fluid ? CARD_FLUID : CARD} select-none`}
@@ -140,7 +156,8 @@ function Tile({
   );
 }
 
-export function AlbumTile({ album, subtitle, fluid }: { album: LibAlbum; subtitle?: string; fluid?: boolean }) {
+/** `plain`: what holds it has the menu (Explore's tiles, with their groups in it). */
+export function AlbumTile({ album, subtitle, fluid, plain }: { album: LibAlbum; subtitle?: string; fluid?: boolean; plain?: boolean }) {
   const navigate = useUI((s) => s.navigate);
   const { active, playing } = useCollectionPlayback(album.tracks);
   const drag = useDrag({ collection: { title: album.title, sub: T("Album"), thumb: album.thumb, tracks: album.tracks } });
@@ -154,6 +171,7 @@ export function AlbumTile({ album, subtitle, fluid }: { album: LibAlbum; subtitl
       onOpen={() => navigate({ name: "album", param: album.route })}
       onPlay={playOrToggle(active, () => playCollection(album.tracks))}
       playing={playing}
+      onMenu={plain ? undefined : menuAt(() => albumMenuItems(album))}
     />
   );
 }
@@ -212,17 +230,30 @@ export function ArtistTile({
   subtitle,
   fallbackThumb,
   fluid,
+  plain,
 }: {
   name: string;
   route: string;
   subtitle: string;
   fallbackThumb: string;
   fluid?: boolean;
+  plain?: boolean;
 }) {
   const navigate = useUI((s) => s.navigate);
   const [ref, seen] = useSeen<HTMLDivElement>();
   const photo = useArtistPhoto(seen ? name : "", fallbackThumb);
-  return <Tile rootRef={ref} round fluid={fluid} thumb={photo} title={name} subtitle={subtitle} onOpen={() => navigate({ name: "artist", param: route })} />;
+  return (
+    <Tile
+      rootRef={ref}
+      round
+      fluid={fluid}
+      thumb={photo}
+      title={name}
+      subtitle={subtitle}
+      onOpen={() => navigate({ name: "artist", param: route })}
+      onMenu={plain ? undefined : menuAt(() => songsMenuItems(artistTracks(useCatalog.getState().tracks, name), name))}
+    />
+  );
 }
 
 /** A genre of the library: a collage of its covers, opening the genre's page (all its songs). */
@@ -234,7 +265,7 @@ export function GenreTile({ genre, fluid }: { genre: LibGenre; fluid?: boolean }
       fluid={fluid}
       thumb={genre.tracks.find((t) => t.thumb)?.thumb ?? ""}
       title={genre.name}
-      subtitle={`${genre.tracks.length} ${genre.tracks.length === 1 ? T("song") : T("songs")} · ${genre.artistCount} ${genre.artistCount === 1 ? T("artist") : T("artists")}`}
+      subtitle={`${countText(genre.tracks.length, "song")} · ${countText(genre.artistCount, "artist")}`}
       onOpen={() => navigate({ name: "genre", param: genre.route })}
       onPlay={playOrToggle(active, () => playCollection(genre.tracks, true))}
       playing={playing}
@@ -255,11 +286,10 @@ const TILE_ART = "rounded-xl transition-transform duration-300 ease-out origin-t
 
 /** A playlist of Explore's: the picture chosen for it, the heart for Liked Songs, else a collage of its covers, as its page shows it. */
 export function PlaylistTile({ list, fluid }: { list: PlaylistEntry; fluid?: boolean }) {
-  const { active, playing } = useCollectionPlayback(list.tracks);
+  const { active, playing } = useCollectionPlayback(list.tracks, true, list.kind === "liked" ? LIKED_ROUTE : list.id);
   const thumb = list.cover ?? list.tracks.find((t) => t.thumb)?.thumb ?? "";
   const drag = useDrag({ collection: { title: list.name, sub: list.kind === "smart" ? T("Smart playlist") : T("Playlist"), thumb, tracks: list.tracks } });
-  const n = list.tracks.length;
-  const songs = `${n} ${n === 1 ? T("song") : T("songs")}`;
+  const songs = countText(list.tracks.length, "song");
   return (
     <Tile
       dragProps={drag.props}
@@ -283,11 +313,7 @@ export function PlaylistTile({ list, fluid }: { list: PlaylistEntry; fluid?: boo
 
 /** 2×2 cover collage — mixes and smart playlists. */
 export function CoverCollage({ tracks, className = "" }: { tracks: Track[]; className?: string }) {
-  const covers: string[] = [];
-  for (const t of tracks) {
-    if (t.thumb && !covers.includes(t.thumb)) covers.push(t.thumb);
-    if (covers.length === 4) break;
-  }
+  const covers = coversOf(tracks);
   if (covers.length < 4) {
     return <Artwork src={covers[0]} rounded="rounded-xl" className={`w-full aspect-square ${className}`} iconClassName="w-7 h-7" />;
   }
@@ -302,7 +328,7 @@ export function CoverCollage({ tracks, className = "" }: { tracks: Track[]; clas
 
 export function MixTile({ title, subtitle, tracks, route }: { title: string; subtitle: string; tracks: Track[]; route: string }) {
   const navigate = useUI((s) => s.navigate);
-  const { active, playing } = useCollectionPlayback(tracks);
+  const { active, playing } = useCollectionPlayback(tracks, true);
   const drag = useDrag({ collection: { title, sub: T("Mix"), thumb: tracks[0]?.thumb, tracks } });
   return (
     <Tile
@@ -313,6 +339,7 @@ export function MixTile({ title, subtitle, tracks, route }: { title: string; sub
       onOpen={() => navigate({ name: "mix", param: route })}
       onPlay={playOrToggle(active, () => playCollection(tracks))}
       playing={playing}
+      onMenu={menuAt(() => songsMenuItems(tracks, title))}
       art={<CoverCollage tracks={tracks} className="rounded-xl transition-transform duration-300 ease-out origin-top group-hover:scale-[1.05]" />}
     />
   );
@@ -348,12 +375,13 @@ export function BigPlayButton({
 /** Compact quick-access tile (the home page's top grid, Spotify-style). */
 /** `className`: its own background, as over the cover wall at the head of Home. */
 /** Without `onPlay` the tile only leads somewhere (a page of its own): a chevron stands where Play would. */
-export function QuickTile({ title, thumb, art, onOpen, onPlay, className }: { title: string; thumb?: string; art?: ReactNode; onOpen: () => void; onPlay?: () => void; className?: string }) {
+export function QuickTile({ title, thumb, art, onOpen, onPlay, menu, className }: { title: string; thumb?: string; art?: ReactNode; onOpen: () => void; onPlay?: () => void; /** what a right-click offers (lib/collectionMenu.ts) */ menu?: () => MenuItem[]; className?: string }) {
   return (
     <div
       role="button"
       tabIndex={0}
       onClick={onOpen}
+      onContextMenu={menu && menuAt(menu)}
       onKeyDown={activateOnKey(onOpen)}
       {...tintHoverHandlers(thumb ?? null)}
       className={`group flex items-center gap-3 h-16 rounded-md ${className ?? "bg-ink-hi/[0.07] hover:bg-ink-hi/[0.14]"} transition-colors overflow-hidden pr-3 cursor-pointer select-none`}
@@ -411,7 +439,7 @@ export function CollectionHeader({
           </h1>
           <div className="text-[14px] text-ink-hi/75 mt-2">
             {subtitle ? `${subtitle} · ` : ""}
-            {tracks.length} {tracks.length === 1 ? T("song") : T("songs")}
+            {countText(tracks.length, "song")}
             {length > 0 && `, ${h > 0 ? T("{h} hr {m} min", { h, m }) : `${m} min`}`}
           </div>
         </div>

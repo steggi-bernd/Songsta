@@ -7,6 +7,7 @@ import json
 import re
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import aiohttp
 
@@ -104,6 +105,7 @@ class SongstaApi:
         body: Any = None,
         params: dict[str, Any] | None = None,
         timeout: float = 15,
+        again: bool = True,
     ) -> Any:
         headers = {"Authorization": f"Bearer {self._key}", "Accept": "application/json"}
         try:
@@ -124,7 +126,11 @@ class SongstaApi:
                     raise SongstaError("Invalid response from Songsta", res.status)
                 return read
         except (aiohttp.ClientError, TimeoutError, asyncio.TimeoutError) as err:
-            raise SongstaError(f"No answer from Songsta: {err}") from err
+            hung_up = isinstance(err, (aiohttp.ServerDisconnectedError, aiohttp.ClientOSError, ConnectionResetError))
+            if not again or not hung_up or isinstance(err, aiohttp.ClientConnectorError):
+                raise SongstaError(f"No answer from Songsta: {err}") from err
+        # The service closed a quiet line just as this went out on it, and never read it: once more, on a new one.
+        return await self._call(method, path, body=body, params=params, timeout=timeout, again=False)
 
     # The line itself: what the speakers do, and what to do on them.
     async def stream_content_type(self, address: str) -> str:
@@ -186,11 +192,14 @@ class SongstaApi:
 
     # Playing.
     async def play(
-        self, room: str, what: Any, *, shuffle: bool | None = None, via: dict[str, Any] | None = None
+        self, room: str, what: Any, *, shuffle: bool | None = None, via: dict[str, Any] | None = None, alone: bool = False
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"room": room, "what": what}
         if shuffle is not None:
             body["shuffle"] = shuffle
+        if alone:
+            # Only there: the speakers playing along with it stop.
+            body["alone"] = True
         if via:
             body["via"] = via
         return await self._call("POST", "/play", body=body, timeout=60) or {}
@@ -198,7 +207,8 @@ class SongstaApi:
     async def command(
         self, room: str, command: dict[str, Any], via: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        body: dict[str, Any] = {"room": room, "command": command}
+        # (By its id a word that comes twice is done once.)
+        body: dict[str, Any] = {"id": uuid4().hex, "room": room, "command": command}
         if via:
             body["via"] = via
         return await self._call("POST", "/commands", body=body, timeout=60) or {}

@@ -5,32 +5,28 @@
  * stay dim. It stays where it starts as the page scrolls, and the letter of
  * what's at the top of the page stands out in the accent (the user's wish,
  * 2026-11-27: it moved up as the page scrolled and only did something when used).
+ * The letters run as the list does, "#" where the list has it (lib/azLetters.ts).
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { azStops } from "../lib/azLetters";
 import { T } from "../lib/i18n";
 
-export const AZ_LETTERS = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ", "#"];
-
-/** The letter a name files under: its first letter without accents, "#" for digits and signs. */
-export function azLetter(name: string): string {
-  const first = name.normalize("NFD").replace(/[̀-ͯ]/g, "").trim().charAt(0).toUpperCase();
-  return first >= "A" && first <= "Z" ? first : "#";
+/** What the rail shows, and which entry carries each letter (`data-az`): entry key → letter. */
+export interface AzRailLetters {
+  shown: string[];
+  firsts: Map<string, string>;
 }
 
-/** The first entry of each letter in the order shown, as entry key → letter. */
-export function azFirsts<R>(rows: R[], keyOf: (row: R) => string, nameOf: (row: R) => string): Map<string, string> {
-  const out = new Map<string, string>();
-  const seen = new Set<string>();
-  for (const row of rows) {
-    const letter = azLetter(nameOf(row));
-    if (seen.has(letter)) continue;
-    seen.add(letter);
-    out.set(keyOf(row), letter);
-  }
-  return out;
+/** The letters of a list that runs by name, from its entries in the order shown. */
+export function railLetters<R>(rows: readonly R[], keyOf: (row: R) => string, nameOf: (row: R) => string, desc: boolean): AzRailLetters {
+  const stops = azStops(rows.map(nameOf), desc);
+  // One "#": with names in other scripts after the letters as well as digits before them, the first of the two.
+  const one = stops.filter((s, i) => i === 0 || s.letter !== "#" || stops[0].letter !== "#");
+  return { shown: one.map((s) => s.letter), firsts: new Map(one.flatMap((s) => (s.at === null ? [] : [[keyOf(rows[s.at]), s.letter] as const]))) };
 }
 
-export function AzRail({ letters }: { letters: ReadonlySet<string> }) {
+export function AzRail({ letters: { shown, firsts } }: { letters: AzRailLetters }) {
+  const letters = useMemo(() => new Set(firsts.values()), [firsts]);
   const dragging = useRef(false);
   const last = useRef("");
   const nav = useRef<HTMLElement | null>(null);
@@ -81,9 +77,9 @@ export function AzRail({ letters }: { letters: ReadonlySet<string> }) {
         now = el.dataset.az ?? now;
       }
       // A letter the rail doesn't offer (nothing to jump to there) lights the nearest one before it.
-      let at = now ? AZ_LETTERS.indexOf(now) : -1;
-      while (at >= 0 && !letters.has(AZ_LETTERS[at])) at--;
-      setHere(at >= 0 ? AZ_LETTERS[at] : [...letters][0] ?? null);
+      let at = now ? shown.indexOf(now) : -1;
+      while (at >= 0 && !letters.has(shown[at])) at--;
+      setHere(at >= 0 ? shown[at] : shown.find((l) => letters.has(l)) ?? null);
     };
     const onScroll = (): void => {
       if (!frame) frame = requestAnimationFrame(look);
@@ -94,7 +90,7 @@ export function AzRail({ letters }: { letters: ReadonlySet<string> }) {
       box.removeEventListener("scroll", onScroll);
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [letters]);
+  }, [letters, shown]);
 
   return (
     <nav
@@ -115,7 +111,7 @@ export function AzRail({ letters }: { letters: ReadonlySet<string> }) {
       onPointerUp={stop}
       onPointerCancel={stop}
     >
-      {AZ_LETTERS.map((l) => {
+      {shown.map((l) => {
         const has = letters.has(l);
         const current = has && l === here;
         return (

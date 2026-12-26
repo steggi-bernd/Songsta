@@ -15,13 +15,14 @@ import { withoutOtherCopies } from "../lib/duplicates";
 import { drawnFrom, goesOn as goesOnByItself, putAhead, readRun, shuffleList, type LibraryRun } from "../lib/queueAhead";
 import * as rules from "../lib/queueCore";
 import type { ForeseenChange } from "../lib/queueEntries";
-import { placeOf, tendedBranches, type QueueBranch } from "../lib/queueSections";
+import { placeOf, type QueueBranch } from "../lib/queueSections";
 // Coalescing, lazily serialized storage: the engine bumps `position` ~4Hz and
 // persist saves on every change — that would stringify the whole queue and
 // hit disk/IPC several times a second.
 import { lazyJSONStorage } from "../lib/persist";
+import { onlySongs, savedState, withTexts } from "../lib/savedState";
 import type { Track } from "../types";
-import { shuffleAfter, spreadTracks } from "../lib/variety";
+import { shuffleAfter } from "../lib/variety";
 import { songKey } from "./catalog";
 import { isMuted } from "./muted";
 import { useSettings } from "./settings";
@@ -54,8 +55,14 @@ export interface Steering {
   upcoming(tracks: Track[], all?: boolean, line?: boolean): void;
   add(tracks: Track[]): void;
   jump(track: Track): void;
-  branchOff(tracks: Track[], name: string): void;
+  /**
+   * These songs as a branch, as they're to come; `own`: mixed, where each of them stands in the list's own order;
+   * `ahead`: dropped at a place, so many after the song playing.
+   */
+  branchOff(tracks: Track[], name: string, own?: number[], ahead?: number): void;
   cancelBranch(name: string): void;
+  /** A branch mixed, or in its list's own order. Answers whether that device's app knows the word; if not, it gets the songs as they stand. */
+  mixBranch(name: string, mixed: boolean): boolean;
   shuffle(on: boolean): void;
   repeat(mode: RepeatMode): void;
   next(): void;
@@ -84,11 +91,33 @@ export function setEditAhead(next: typeof editAhead): void {
 /** What a branch changed, by the list it came from, while it can still be taken back. */
 const branchUndo = new Map<string, { before: Track[]; unshuffled: Track[] | null }>();
 
+/** Shuffled with variety (lib/variety.ts), the first one by somebody else than the song before it. */
+const mixed: rules.Mix<Track> = (songs, before) => shuffleAfter(before, songs);
+
 /** The queue with a branch taken back: what it took out of what was coming goes back to where it was, unless it was heard meanwhile. */
 function withoutBranch(s: rules.QueueState<Track>, branch: QueueBranch): Partial<PlayerState> {
   const undo = branchUndo.get(branch.name);
   branchUndo.delete(branch.name);
   return rules.takeBack(s, branch, undo, songKey);
+}
+
+/** What takes a removal from the queue back (the note's "Undo"); `undos`: the branches' own undo as it stood before. */
+function removalUndo(before: rules.QueueState<Track>, undos: typeof branchUndo): () => void {
+  const after = usePlayer.getState();
+  const followed = !!steering;
+  return () => {
+    const now = usePlayer.getState();
+    // The queue on screen is another device's by now, or not any more.
+    if (!!steering !== followed) return;
+    const back = rules.undoRemoval(now, before, after, songKey);
+    if (!back) return;
+    for (const b of back.branches) {
+      const undo = undos.get(b.name);
+      if (undo && !branchUndo.has(b.name)) branchUndo.set(b.name, undo);
+    }
+    usePlayer.setState(back);
+    steering?.upcoming(back.queue.slice(back.index + 1));
+  };
 }
 
 export function shuffled<T>(items: T[]): T[] {
@@ -142,27 +171,31 @@ interface PlayerState {
   jumpTo(at: number): void;
   /** Right behind the playing song and what was asked for before: first come, first played. Answers how many are in that line now. */
   addToQueue(tracks: Track | Track[]): number;
-  /** The song next, the rest of its list after it, what was coming behind them, each once. `at`: where it was dropped. */
-  branchOff(tracks: Track[], name: string, at?: number): void;
+  /**
+   * The song next, the rest of its list after it, what was coming behind them, each once. `at`: where it was dropped.
+   * Shuffled, the rest of its list comes mixed; `asSent`: in this order, as the device it was asked on shows it.
+   */
+  branchOff(tracks: Track[], name: string, at?: number, asSent?: Track[]): void;
+  /** A branch mixed, or in its list's own order, while the rest stays shuffled: its button in the queue. */
+  mixBranch(name: string, on: boolean): void;
   /** The branch into this list that starts from this song, if there is one. */
   branchFrom(trackId: string, name: string): QueueBranch | undefined;
   /** The branch into this list goes, and what it took out of what was coming comes back. Without a name, the newest one. */
   cancelBranch(name?: string): void;
   /** What comes after the playing song, as another device edited it; `line` of them were asked for by hand. */
   replaceUpcoming(tracks: Track[], line?: number, keepFrom?: number): void;
-  /** Only what was asked for by hand goes. */
-  clearLine(): void;
-  /**
-   * Songs into the queue at `at` (after the playing song at the earliest).
-   * `dropCopies`: songs coming up that they already bring are dropped — each plays once.
-   */
-  insertInQueue(tracks: Track[], at: number, dropCopies?: boolean): void;
+  /** Only what was asked for by hand goes. Answers what takes that back ("Undo"). */
+  clearLine(): () => void;
+  /** Songs into the queue at `at` (after the playing song at the earliest). */
+  insertInQueue(tracks: Track[], at: number): void;
   removeAt(i: number): void;
   moveInQueue(from: number, to: number): void;
-  clearUpcoming(): void;
+  /** What comes next goes, but not what comes by itself. Answers what takes that back ("Undo"). */
+  clearUpcoming(): () => void;
   /** drop second copies of a song from the queue (e.g. one saved before the copies were merged) */
   collapseCopies(): void;
-  next(manual?: boolean): void;
+  /** `over`: how many songs behind this one are passed over, for none of them can be reached. */
+  next(manual?: boolean, over?: number): void;
   prev(): void;
   toggle(): void;
   setPlaying(playing: boolean): void;
@@ -323,7 +356,7 @@ export const usePlayer = create<PlayerState>()(
           steering.jump(queue[at]);
           return;
         }
-        if (shuffle && at > index + 1) {
+        if (shuffle && rules.comesUp(get(), at, songKey)) {
           const q = [...queue];
           const [song] = q.splice(at, 1);
           q.splice(index + 1, 0, song);
@@ -348,20 +381,42 @@ export const usePlayer = create<PlayerState>()(
         return at + fresh.length - index - 1;
       },
 
-      branchOff(rest, name, at) {
+      branchOff(rest, name, at, asSent) {
         if (!rest.length) return;
-        steering?.branchOff(rest, name);
         // Another song of the same list: the branch starts there instead.
         const same = get().branches.find((b) => b.name === name);
         if (same) set(withoutBranch(get(), same));
         if (!get().queue.length) {
-          if (!steering) get().playQueue(rest, 0);
+          if (steering) steering.branchOff(rest, name);
+          else get().playQueue(rest, 0);
           return;
         }
+        // Shuffled, the branch as well, behind the song it was chosen by (the user, 2026-12-25).
+        const given = asSent?.length === rest.length && songKey(asSent[0].id) === songKey(rest[0].id) ? asSent : null;
+        const mix: rules.Mix<Track> | undefined = get().shuffle ? (given ? () => given.slice(1) : mixed) : undefined;
         // Behind everything asked for by hand, and part of it; from the very song playing, its list plays on behind it (lib/queueCore.ts).
-        const { undo, state } = rules.branchOff(get(), rest, name, songKey, at);
+        const { undo, startsHere, coming, state } = rules.branchOff(get(), rest, name, songKey, at, mix);
+        if (steering) {
+          const { index } = get();
+          const songs = startsHere ? [rest[0], ...coming] : coming;
+          const places = new Map(rest.map((t, i) => [t, i]));
+          const first = at === undefined || !coming.length ? -1 : state.queue.indexOf(coming[0], index + 1);
+          steering.branchOff(songs, name, mix && songs.map((t) => places.get(t) ?? 0), first < 0 ? undefined : first - index);
+        }
         branchUndo.set(name, undo);
         set(state);
+      },
+
+      mixBranch(name, on) {
+        const state = rules.mixBranch(get(), name, on ? mixed : null, songKey);
+        if (!state) return;
+        // Followed: that device mixes it, and its order comes with its next word; back in its own order it's the same there and here.
+        if (steering?.mixBranch(name, on)) {
+          set(on ? { branches: state.branches } : state);
+          return;
+        }
+        set(state);
+        steering?.upcoming(state.queue.slice(get().index + 1));
       },
 
       branchFrom(trackId, name) {
@@ -384,13 +439,16 @@ export const usePlayer = create<PlayerState>()(
       },
 
       clearLine() {
-        for (const b of get().branches) set(withoutBranch(get(), b));
+        const before = get();
+        const undos = new Map(branchUndo);
+        for (const b of rules.branchesInLine(before, songKey)) set(withoutBranch(get(), b));
         set(rules.clearHandMade(get(), songKey));
         const { queue, index } = get();
         steering?.upcoming(queue.slice(index + 1), false, true);
+        return removalUndo(before, undos);
       },
 
-      insertInQueue(tracks, at, dropCopies = false) {
+      insertInQueue(tracks, at) {
         const list = withoutOtherCopies(tracks, songKey).list;
         if (!list.length) return;
         const { queue, index } = get();
@@ -398,17 +456,11 @@ export const usePlayer = create<PlayerState>()(
           set({ queue: list, index: 0, playing: false, position: 0, drawn: [], run: null });
           return;
         }
-        const pos = clamp(Math.round(at), index + 1, queue.length);
-        // What is coming up, either side of the new songs (the playing one stays as it is).
-        const keys = new Set(list.map((t) => songKey(t.id)));
-        const keep = (t: Track): boolean => !dropCopies || !keys.has(songKey(t.id));
-        // Dropped among what was asked for by hand, or right at its end: it's one of those now.
-        const end = clamp(get().lineEnd, index + 1, queue.length);
-        const gone = queue.slice(index + 1, end).filter((t) => !keep(t)).length;
-        const head = queue.slice(index + 1, pos).filter(keep);
-        const q = [...queue.slice(0, index + 1), ...head, ...list, ...queue.slice(pos).filter(keep)];
-        set({ queue: q, lineEnd: end - gone + (pos <= end ? list.length : 0) });
-        steering?.upcoming(q.slice(index + 1));
+        // Dropped among what was asked for by hand, or right at its end: it's one of those now. Shuffled, it's in the
+        // list's own order as well: shuffle going off doesn't lose it (lib/queueCore.ts).
+        const { state } = rules.insertAt(get(), list, at, songKey);
+        set(state);
+        steering?.upcoming(state.queue.slice(index + 1));
       },
 
       removeAt(i) {
@@ -432,9 +484,12 @@ export const usePlayer = create<PlayerState>()(
       },
 
       clearUpcoming() {
+        const before = get();
+        const undos = new Map(branchUndo);
         branchUndo.clear();
         set(rules.clearComing(get(), drawnFrom(get(), get().drawn)));
         steering?.upcoming([], true);
+        return removalUndo(before, undos);
       },
 
       collapseCopies() {
@@ -448,7 +503,7 @@ export const usePlayer = create<PlayerState>()(
         set({ queue: list, index: Math.max(0, keep), lineEnd: queue.slice(0, get().lineEnd).filter((t) => stays.has(t)).length });
       },
 
-      next(manual = false) {
+      next(manual = false, over = 0) {
         if (steering) {
           steering.next();
           return;
@@ -459,8 +514,8 @@ export const usePlayer = create<PlayerState>()(
           return;
         }
         const goesOn = manual ? leaving(repeat) : {};
-        let ni = index + 1;
-        if (ni >= queue.length) {
+        let ni = index + 1 + over;
+        if (ni >= queue.length && !(over && repeat === "all")) {
           // Skipping past the end with Autoplay on, or in a run through the library: what the queue's end does, as on the phone.
           const { autoplay, skipEndsRepeatOne } = useSettings.getState();
           if (manual && goesOnByItself({ run: get().run, autoplay, skipEndsRepeatOne, repeat: goesOn.repeat ?? repeat }) && queueRanOut) {
@@ -474,13 +529,17 @@ export const usePlayer = create<PlayerState>()(
             return;
           }
         }
+        const round = ni === 0 || ni >= queue.length;
+        ni %= queue.length;
         if (ni === index) {
           // Round to the very same song (a queue of one): it starts over — the
           // same index alone changes nothing the engine would act on.
           set({ playing: true, position: 0, error: null, seekNonce: get().seekNonce + 1 });
           return;
         }
-        set({ ...goesOn, index: ni, playing: true, position: 0, error: null });
+        const again = round ? rules.roundAgain(get()) : null;
+        if (again) branchUndo.clear();
+        set({ ...goesOn, ...again, index: ni, playing: true, position: 0, error: null });
       },
 
       prev() {
@@ -559,7 +618,7 @@ export const usePlayer = create<PlayerState>()(
         }
         // What was asked to come next stays next, and what comes by itself after the list stays after it; off, the
         // list's own order again from the song playing on.
-        set(shuffle ? { shuffle: false, ...rules.shuffleOff(get(), isMuted) } : { shuffle: true, ...shuffleList(get(), get().drawn, (songs) => spreadTracks(songs)) });
+        set(shuffle ? { shuffle: false, ...rules.shuffleOff(get(), isMuted, songKey) } : { shuffle: true, ...shuffleList(get(), get().drawn, mixed, songKey) });
       },
 
       cycleRepeat() {
@@ -602,6 +661,7 @@ export const usePlayer = create<PlayerState>()(
     }),
     {
       name: "player",
+      storage: lazyJSONStorage<PlayerState>(),
       // v1: the volume slider is perceptual (output gain = slider³, see
       // lib/audio.ts). The stored value used to BE the gain — move the slider
       // to the position that produces it, so nothing sounds different.
@@ -620,10 +680,23 @@ export const usePlayer = create<PlayerState>()(
         return s as PlayerState;
       },
       merge: (persisted, current) => {
-        const s = persisted as Partial<PlayerState> | undefined;
-        return { ...current, ...s, drawn: Array.isArray(s?.drawn) ? s.drawn : [], run: readRun(s?.run) };
+        const s = savedState(persisted, current);
+        const queue = onlySongs(s.queue);
+        const playing = s.queue?.[s.index ?? 0];
+        return {
+          ...current,
+          ...s,
+          queue,
+          index: Math.max(0, playing ? (queue.includes(playing) ? queue.indexOf(playing) : queue.findIndex((t) => t.id === playing.id)) : 0),
+          position: Math.max(0, s.position ?? 0),
+          volume: clamp(s.volume ?? current.volume, 0, 1),
+          repeat: s.repeat === "all" || s.repeat === "one" ? s.repeat : "off",
+          unshuffled: s.unshuffled ? onlySongs(s.unshuffled) : null,
+          branches: withTexts<QueueBranch>(s.branches, "name", "trackId").filter((b) => Array.isArray(b.ids)),
+          drawn: s.drawn ?? [],
+          run: readRun(s.run),
+        };
       },
-      storage: lazyJSONStorage<PlayerState>(),
       partialize: (s) =>
         ({
           queue: s.queue,
@@ -646,10 +719,10 @@ export const usePlayer = create<PlayerState>()(
 // A branch's first song came on: nothing is chosen any more; it can still be taken back until its songs are through.
 usePlayer.subscribe((s, prev) => {
   if (!s.branches.length || (s.index === prev.index && s.queue === prev.queue)) return;
-  const branches = tendedBranches(s.branches, s.queue, s.index);
-  if (branches === s.branches) return;
-  for (const b of s.branches) if (!branches.some((kept) => kept.name === b.name)) branchUndo.delete(b.name);
-  usePlayer.setState({ branches });
+  const next = rules.tended(s, songKey);
+  if (!next) return;
+  for (const b of s.branches) if (!next.branches.some((kept) => kept.name === b.name)) branchUndo.delete(b.name);
+  usePlayer.setState(next);
 });
 
 /** A song chosen to branch off from, until it comes on. */

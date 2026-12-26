@@ -6,20 +6,24 @@
  * apart from Your Library's (lib/libraryGroups.ts): a long press puts something
  * in one; a group stands folded, under its own name while the list runs A–Z
  * and else where its first member would, opens where it stands, and plays all
- * of it, in its own order or shuffled.
+ * of it, in its own order or shuffled. While a list runs by name, the A–Z bar at
+ * its edge goes through it (components/AzBar.tsx).
  */
 import { useNavigation } from "@react-navigation/native";
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, FolderMinus, FolderPlus, LayoutGrid, List, ListStart, Pencil, Play, Plus, Shuffle, Ungroup } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from "react";
-import { Pressable, ScrollView, SectionList, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { Animated, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type FlatList, type LayoutChangeEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { AzBar, AzSlides, BAR_FROM, BAR_ROOM, useAzList, type AzLines, type BarStop } from "../components/AzBar";
 import { GroupOrderSheet } from "../components/GroupOrderSheet";
 import { NameDialog } from "../components/PlaylistSheets";
 import { MenuSheet, type SheetRow } from "../components/Sheet";
 import { glideList } from "../components/SwipeRow";
+import { SubjectMenu, type Subject } from "../components/TileMenu";
 import { Card, Chip, Cover, CoverGrid, LikedArt } from "../components/ui";
 import {
   addedLabel,
+  albumFormat,
   albumListKey,
   albumOrders,
   albumRowsOf,
@@ -28,6 +32,8 @@ import {
   artistOrders,
   artistRowsOf,
   artistTracks,
+  azLetter,
+  azStops,
   dayLabel,
   DEFAULT_EXPLORE_SORTS,
   fmtLength,
@@ -51,7 +57,6 @@ import {
   withItemMoved,
   withItemOut,
   withNewGroup,
-  withoutGroup,
   type AlbumRow,
   type Arranged,
   type ArtistRow,
@@ -66,14 +71,16 @@ import {
   type PlaylistRow,
   type Track,
 } from "../shared";
+import { useAlbumEdits } from "../stores/albumEdits";
 import { useExplore } from "../stores/explore";
 import { likedSongIds, useArtistPhoto, useLibrary } from "../stores/library";
 import { usePlayer } from "../stores/player";
 import { playlistTracks, usePlaylists, type PlaylistTrack } from "../stores/playlists";
 import { toast } from "../stores/popups";
 import { feel } from "../stores/settings";
-import { colors, PAGE_END } from "../theme";
-import { T } from "../shared";
+import { colors, MINI_PLAYER_HEIGHT, PAGE_END, TAB_BAR_HEIGHT } from "../theme";
+import { dissolveGroup } from "../undo";
+import { LIKED_KEY, T } from "../shared";
 
 type Item =
   | { kind: "album"; key: string; row: AlbumRow }
@@ -93,17 +100,17 @@ interface Line {
   mark?: { label: string; count: number };
 }
 
-const COLUMNS = 3;
+/** Covers in a row: three on a phone, more on a tablet or an unfolded one. */
+const columnsIn = (width: number): number => Math.max(3, Math.floor((width - SIDE * 2 + GAP) / (170 + GAP)));
 const GAP = 12;
 const SIDE = 16;
-/** A list this long is drawn bit by bit: going to a line it hasn't got to takes this many goes at most. */
-const MOST_GOES = 12;
-
-/** The letter a name files under: its first letter without accents, "#" for digits and signs (as the computer's A–Z rail). */
-function letterOf(name: string): string {
-  const first = name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().charAt(0).toUpperCase();
-  return first >= "A" && first <= "Z" ? first : "#";
-}
+/** How tall a line's parts are: a row, a line of genres, what stands under a line of tiles, over an open group's, and a letter's head. */
+const ROW = 68;
+const GENRE = 100;
+const GENRE_FOOT = 10;
+const TILES_FOOT = 18;
+const FRAME_HEAD = 10;
+const MARK = 62;
 
 /** In the order the user asked for (2026-12-11), the same as on the computer. */
 const TABS: { key: ExploreTab; label: string }[] = [
@@ -155,35 +162,32 @@ function filingOf<R>(orders: ExploreOrder<R>[], sort: { by: string; desc: boolea
 
 /** The value the list is ordered by, where that isn't the name itself. */
 function valueOf(item: Item, by: string): string | null {
-  const plays = plural(item.row.plays, T("play"), T("plays"));
+  if (by === "plays") return plural(item.row.plays, T("play"), T("plays"));
   if (item.kind === "album") {
     const { album } = item.row;
     if (by === "released") return dayLabel(album.date, album.year);
     if (by === "type") return RELEASE_LABEL[album.kind];
+    if (by === "format") return albumFormat(album).text;
     if (by === "songs") return plural(album.tracks.length, T("song"), T("songs"));
     if (by === "length") return fmtLength(album.duration);
-    if (by === "added") return addedLabel(album.addedAt);
-    return by === "plays" ? plays : null;
+    return by === "added" ? addedLabel(album.addedAt) : null;
   }
   if (item.kind === "artist") {
-    const { artist, addedAt } = item.row;
+    const { artist } = item.row;
     if (by === "albums") return plural(artist.albumCount, T("album"), T("albums"));
     if (by === "songs") return plural(artist.trackCount, T("song"), T("songs"));
-    if (by === "added") return addedLabel(addedAt);
-    return by === "plays" ? plays : null;
+    return by === "added" ? addedLabel(item.row.addedAt) : null;
   }
   if (item.kind === "playlist") {
     const { list, duration } = item.row;
     if (by === "songs") return plural(list.tracks.length, T("song"), T("songs"));
     if (by === "length") return fmtLength(duration);
-    if (by === "created") return addedLabel(list.createdAt);
-    return by === "plays" ? plays : null;
+    return by === "created" ? addedLabel(list.createdAt) : null;
   }
   const { genre } = item.row;
   if (by === "artists") return plural(genre.artistCount, T("artist"), T("artists"));
   if (by === "albums") return plural(genre.albumCount, T("album"), T("albums"));
-  if (by === "songs") return plural(genre.tracks.length, T("song"), T("songs"));
-  return by === "plays" ? plays : null;
+  return by === "songs" ? plural(genre.tracks.length, T("song"), T("songs")) : null;
 }
 
 /** A row's line under the title: there is room for who it is by as well. */
@@ -230,6 +234,10 @@ function coverOf(item: Item): string {
   if (item.kind === "album") return item.row.album.thumb;
   if (item.kind === "artist") return item.row.artist.thumb;
   if (item.kind === "playlist" && item.row.list.cover) return item.row.list.cover;
+  if (item.kind === "playlist" && item.row.list.kind === "liked") {
+    const liked = useAlbumEdits.getState().covers[LIKED_KEY];
+    if (liked) return liked;
+  }
   return (item.kind === "playlist" ? item.row.list : item.row.genre).tracks.find((t) => t.thumb)?.thumb ?? "";
 }
 
@@ -318,9 +326,29 @@ function GroupArt({ members, size, round }: { members: Item[]; size: number; rou
 /** How far the tabs' row was pushed: each tab's list comes with the row anew, which then stands where it was. */
 let chipsAt: number | null = null;
 
-/** The four tabs, wider together than the phone: pushed sideways, with the one that's on in sight. */
+/**
+ * The four tabs, wider together than the phone: pushed sideways, with the one that's on in sight. The one
+ * tapped lights up at once; its list, which takes a moment to make in a large library, comes a frame later.
+ */
 function TabChips({ tab, totals, onChoose }: { tab: ExploreTab; totals: Record<ExploreTab, number>; onChoose: (tab: ExploreTab) => void }) {
   const row = useRef<ComponentRef<typeof ScrollView>>(null);
+  const [lit, setLit] = useState(tab);
+  const next = useRef<number | null>(null);
+  const waitNoMore = (): void => {
+    if (next.current !== null) cancelAnimationFrame(next.current);
+    next.current = null;
+  };
+  useEffect(() => setLit(tab), [tab]);
+  useEffect(() => waitNoMore, []);
+  const choose = (to: ExploreTab): void => {
+    setLit(to);
+    // Tapped on before its list was begun: only the last one is made.
+    waitNoMore();
+    next.current = requestAnimationFrame(() => {
+      next.current = null;
+      onChoose(to);
+    });
+  };
   return (
     <ScrollView
       ref={row}
@@ -335,16 +363,28 @@ function TabChips({ tab, totals, onChoose }: { tab: ExploreTab; totals: Record<E
       onContentSizeChange={(wide) => row.current?.scrollTo({ x: chipsAt ?? (tab === TABS[TABS.length - 1].key ? wide : 0), animated: false })}
     >
       {TABS.map((t) => (
-        <Chip key={t.key} label={`${t.label} ${totals[t.key]}`} active={tab === t.key} onPress={() => onChoose(t.key)} />
+        <Chip key={t.key} label={`${t.label} ${totals[t.key]}`} active={lit === t.key} onPress={() => choose(t.key)} />
       ))}
     </ScrollView>
   );
 }
 
+/** What a held one is to its menu; a genre has none of that kind. */
+const subjectOf = (item: Item): Subject | null =>
+  item.kind === "album"
+    ? { kind: "album", key: item.row.album.key }
+    : item.kind === "artist"
+      ? { kind: "artist", name: item.row.artist.name }
+      : item.kind === "playlist"
+        ? item.row.list.kind === "liked"
+          ? { kind: "liked" }
+          : { kind: "playlist", id: item.row.list.id }
+        : null;
+
 export function ExploreList() {
   const nav = useNavigation<any>();
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const { width, height, fontScale } = useWindowDimensions();
   const tab = useExplore((s) => s.tab);
   const layout = useExplore((s) => s.layout);
   const sorts = useExplore((s) => s.sorts);
@@ -365,13 +405,23 @@ export function ExploreList() {
   const [grouping, setGrouping] = useState<Item | null>(null);
   const [naming, setNaming] = useState<{ item: Item } | { group: Group } | null>(null);
   const [ordering, setOrdering] = useState<string | null>(null);
-  const list = useRef<SectionList<Line>>(null);
+  const list = useRef<FlatList<Line>>(null);
   /** a group just made or renamed: it stands under its name, which can be far from here, and the list goes there */
   const [seek, setSeek] = useState<string | null>(null);
-  const goes = useRef(0);
   const sort = sorts[tab] ?? DEFAULT_EXPLORE_SORTS[tab];
-
+  const columns = columnsIn(width);
+  /** Each tab's items as they were last made, and from what: from tab to tab and back, none are made anew. */
+  const made = useRef<Partial<Record<ExploreTab, { from: readonly unknown[]; items: Item[] }>>>({});
   const items = useMemo<Item[]>(() => {
+    const from = [sort, counts, ...{ albums: [albums], artists: [artists, tracks], playlists: [playlists, favorites, byId], genres: [genres] }[tab]];
+    const last = made.current[tab];
+    if (last && from.every((x, i) => x === last.from[i])) return last.items;
+    const now = makeItems();
+    made.current[tab] = { from, items: now };
+    return now;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, sort, albums, artists, genres, playlists, favorites, byId, tracks, counts]);
+  function makeItems(): Item[] {
     if (tab === "albums") return sortRows(albumRowsOf(albums, counts), albumOrders, sort).map((row) => ({ kind: "album", key: row.album.key, row }));
     if (tab === "artists") return sortRows(artistRowsOf(artists, tracks, counts), artistOrders, sort).map((row) => ({ kind: "artist", key: row.artist.name, row }));
     if (tab === "playlists") {
@@ -384,14 +434,19 @@ export function ExploreList() {
       return sortRows(playlistRowsOf(lists, counts), playlistOrders, sort).map((row) => ({ kind: "playlist", key: row.list.key, row }));
     }
     return sortRows(genreRowsOf(genres, counts), genreOrders, sort).map((row) => ({ kind: "genre", key: row.genre.key, row }));
-  }, [tab, sort, albums, artists, genres, playlists, favorites, byId, tracks, counts]);
+  }
 
   const byKey = useMemo(() => new Map(items.map((item) => [groupKeyOf(item), item])), [items]);
   /**
    * Tiles sorted by name stand under their letter, albums sorted by release under their year, on a
-   * timeline that runs down, as on the computer (the user's wish, 2026-11-27).
+   * timeline that runs down, as on the computer (the user's wish, 2026-11-27). In the other orders
+   * they stand in stretches on the same line: their kind, count, length, month or plays (2026-12-18).
    */
-  const timeline: "letters" | "years" | null =
+  const section = useMemo(() => {
+    const orders = (tab === "albums" ? albumOrders : tab === "artists" ? artistOrders : tab === "playlists" ? playlistOrders : genreOrders) as ExploreOrder<unknown>[];
+    return orders.find((o) => o.key === sort.by)?.section;
+  }, [tab, sort.by]);
+  const timeline: "letters" | "years" | "words" | null =
     layout !== "grid" || tab === "genres"
       ? null
       : tab === "albums"
@@ -399,49 +454,55 @@ export function ExploreList() {
           ? "letters"
           : sort.by === "released"
             ? "years"
-            : null
+            : section
+              ? "words"
+              : null
         : sort.by === "name"
           ? "letters"
-          : null;
+          : section
+            ? "words"
+            : null;
   const tints = useMemo(() => genreTints(genres.map((g) => g.name)), [genres]);
+
+  /** What something is filed under while the list runs by name: a group goes by its own. */
+  const byArtist = tab === "albums" && sort.by === "artist";
+  const filedAs = (item: Item): string => (byArtist && item.kind === "album" ? item.row.album.artist : titleOf(item));
 
   const lines = useMemo<Line[]>(() => {
     const out: Line[] = [];
     // The genres always stand as coloured tiles, two to a row.
-    const size = tab === "genres" ? 2 : layout === "grid" ? COLUMNS : 1;
+    const size = tab === "genres" ? 2 : layout === "grid" ? columns : 1;
     let line: Cell[] = [];
     const cellKey = (c: Cell): string => (c.kind === "group" ? `group:${c.group.id}` : c.item.key);
     /** the mark the next line pushed opens with, while a new part is just starting */
-    let opening: string | null = null;
+    let opening: Line["mark"];
     const flush = (): void => {
-      if (line.length) out.push({ key: cellKey(line[0]), cells: line, ...(opening ? { mark: { label: opening, count: 0 } } : {}) });
-      if (line.length) opening = null;
+      if (line.length) out.push({ key: cellKey(line[0]), cells: line, ...(opening ? { mark: opening } : {}) });
+      if (line.length) opening = undefined;
       line = [];
     };
     const place = new Map(items.map((item, i) => [groupKeyOf(item), i]));
     const at = (item: Item): number => place.get(groupKeyOf(item)) ?? Number.MAX_SAFE_INTEGER;
     /** What something stands under on the timeline: a group under its own name's letter, or its first one's year. */
     const markOf = (e: Arranged<Item>): string => {
-      if (timeline === "letters") {
-        if (!("entry" in e)) return letterOf(e.group.name);
-        return letterOf(e.entry.kind === "album" && sort.by === "artist" ? e.entry.row.album.artist : titleOf(e.entry));
-      }
+      if (timeline === "letters") return azLetter("entry" in e ? filedAs(e.entry) : e.group.name);
       const first = "entry" in e ? e.entry : e.members.reduce((a, b) => (at(b) < at(a) ? b : a), e.members[0]);
+      if (timeline === "words") return first && section ? section(first.row) : "";
       return first?.kind === "album" && first.row.album.year ? String(first.row.album.year) : T("No year");
     };
     const filing =
       tab === "albums" ? filingOf(albumOrders, sort) : tab === "artists" ? filingOf(artistOrders, sort) : tab === "playlists" ? filingOf(playlistOrders, sort) : filingOf(genreOrders, sort);
-    let part: string | null = null;
-    const counts = new Map<string, number>();
+    /** the part the list is in: each counts its own, also the two that "#" can stand for (digits first, other scripts last) */
+    let part: Line["mark"];
     for (const e of arrangeGroups(groups, items, groupKeyOf, filing)) {
       if (timeline) {
         const mark = markOf(e);
-        if (mark !== part) {
+        if (mark !== part?.label) {
           flush();
-          part = mark;
-          opening = mark;
+          part = { label: mark, count: 0 };
+          opening = part;
         }
-        counts.set(mark, (counts.get(mark) ?? 0) + ("entry" in e ? 1 : e.members.length));
+        part.count += "entry" in e ? 1 : e.members.length;
       }
       if ("entry" in e) line.push({ kind: "item", item: e.entry });
       else {
@@ -458,17 +519,102 @@ export function ExploreList() {
       if (line.length === size) flush();
     }
     flush();
-    for (const l of out) if (l.mark) l.mark.count = counts.get(l.mark.label) ?? 0;
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groups, items, open, layout, tab, timeline, sort]);
+  }, [groups, items, open, layout, columns, tab, timeline, sort, section]);
 
-  /** The section's head counts as its first line. */
-  const goTo = (line: number): void => list.current?.scrollToLocation({ sectionIndex: 0, itemIndex: line + 1, viewPosition: 0.25, animated: true });
+  /** The A–Z bar's letters, each with the line it begins in; null while the list is short or doesn't run by name. */
+  const letters = useMemo<{ letter: string; line: number | null }[] | null>(() => {
+    if (items.length < BAR_FROM || !(sort.by === "name" || sort.by === "title" || byArtist)) return null;
+    const names: string[] = [];
+    const at: number[] = [];
+    lines.forEach((line, i) => {
+      if (line.inGroup) return;
+      for (const c of line.cells) {
+        names.push(c.kind === "group" ? c.group.name : filedAs(c.item));
+        at.push(i);
+      }
+    });
+    const found = azStops(names, sort.desc);
+    if (found.filter((s) => s.at !== null).length < 4) return null;
+    return found.map((s) => ({ letter: s.letter, line: s.at === null ? null : at[s.at] }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items.length, lines, sort, byArtist]);
+
+  /** What the list leaves free at its right: with the bar there, room for it and the same margin again as at the left. */
+  const right = letters ? SIDE + BAR_ROOM : SIDE;
+  const tile = (width - SIDE - right - GAP * (columns - 1)) / columns;
+  /**
+   * How tall what depends on the font turned out, by what it is and the screen it was on: with that the list
+   * knows where every line is without drawing it, and the A–Z bar can go anywhere at once. Guessed until seen.
+   */
+  const [heights, setHeights] = useState<Record<string, number>>({});
+  const screen = `${Math.round(width)}:${fontScale}`;
+  /** The tiles are as wide as the bar leaves them, and their height goes with that. */
+  const known = (part: "heading" | "controls" | "tiles" | "groups"): string => (part === "tiles" || part === "groups" ? `${part}:${screen}:${right}` : `${part}:${screen}`);
+  const tall = (part: "heading" | "controls" | "tiles" | "groups"): number =>
+    heights[known(part)] ?? { heading: 20 + 23 * fontScale, controls: 54 + 32 * fontScale, tiles: tile + 10 + 35 * fontScale, groups: tile + 48 + 18 * fontScale }[part];
+  const seen = (part: "heading" | "controls" | "tiles" | "groups", height: number): void => {
+    // One that turned out taller holds for all: the others are made as tall (tilesHeight below).
+    const key = known(part);
+    setHeights((h) => (h[key] !== undefined && (part === "tiles" || part === "groups" ? height <= h[key] + 0.3 : Math.abs(height - h[key]) <= 0.3) ? h : { ...h, [key]: height }));
+  };
+  const heading = tall("heading");
+  const controls = tall("controls");
+  const tiles = tall("tiles");
+  const groupTiles = Math.max(tiles, tall("groups"));
+  /** What a new list is made with before it shows: the lines a screen holds, and one more. */
+  const atFirst = Math.ceil((height * 0.8) / (tab === "genres" ? GENRE + GENRE_FOOT : layout === "list" ? ROW : tiles + TILES_FOOT)) + 1;
+  /** The list on the screen: another tab's, or the same one in the other layout, is a new one and starts at its top. */
+  const shown = `${tab}:${layout}`;
+  const az = useAzList(shown, (y) => list.current?.scrollToOffset({ offset: y, animated: false }));
+  /**
+   * The heading goes up with the list, the tabs stay under the search. They stand over the list rather than
+   * in it: a sticky head of its own came a frame late, and flickered when the A–Z bar sent the list far.
+   * Each list moves it by a value of its own, so what's still on its way from the last one can't.
+   */
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const scrolled = useMemo(() => new Animated.Value(0), [shown]);
+  const [onScroll, headUp] = useMemo(
+    () => [
+      Animated.event([{ nativeEvent: { contentOffset: { y: scrolled } } }], { useNativeDriver: true, listener: az.listProps.onScroll }),
+      { transform: [{ translateY: scrolled.interpolate({ inputRange: [0, heading], outputRange: [0, -heading], extrapolate: "clamp" }) }] },
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [scrolled, heading]
+  );
+
+  /** Where each line begins and how tall it is, under the room the heading and the tabs have. */
+  const laid = useMemo(() => {
+    const length: number[] = [];
+    const offset: number[] = [];
+    let y = heading + controls;
+    for (const line of lines) {
+      const frame = line.inGroup ? FRAME_HEAD : 0;
+      const h =
+        tab === "genres"
+          ? GENRE + GENRE_FOOT + frame
+          : layout === "list"
+            ? ROW
+            : (line.mark ? MARK : 0) + frame + (line.cells.some((c) => c.kind === "group") ? groupTiles : tiles) + TILES_FOOT;
+      offset.push(y);
+      length.push(h);
+      y += h;
+    }
+    return { offset, length, end: y };
+  }, [lines, tab, layout, heading, controls, tiles, groupTiles]);
+  const itemLayout = useCallback((_: unknown, index: number) => ({ index, length: laid.length[index] ?? 0, offset: laid.offset[index] ?? 0 }), [laid]);
+
+  /** The bar's letters, each with where the list stands with it right under the tabs. */
+  const stops = useMemo<BarStop[] | null>(
+    () => letters && letters.map((l) => ({ letter: l.letter, at: l.line === null ? null : laid.offset[l.line] - controls })),
+    [letters, laid, controls]
+  );
+
+  const goTo = (line: number): void => list.current?.scrollToIndex({ index: line, viewPosition: 0.25, animated: true });
   useEffect(() => {
     if (!seek) return undefined;
     const at = lines.findIndex((l) => l.cells.some((c) => c.kind === "group" && c.group.id === seek));
-    goes.current = 0;
     // Once the list is laid out with it.
     const soon = setTimeout(() => {
       setSeek(null);
@@ -532,20 +678,20 @@ export function ExploreList() {
         {
           label: T("Dissolve group"),
           Icon: Ungroup,
-          run: () => {
-            save(withoutGroup(groupsNow(), group.id));
-            toast(T("What was in “{name}” stands on its own again", { name: group.name }));
-          },
+          run: () => dissolveGroup(group, groupsNow, save),
         },
       ];
     }
     const mine = groupOf(groups, groupKeyOf(what.item));
     const rows: SheetRow[] = [{ label: T("Add to group"), Icon: FolderPlus, run: () => setGrouping(what.item) }];
-    const songs = what.item.kind === "album" || what.item.kind === "playlist" ? songsOf([what.item]) : [];
+    // A genre has only these; the others the menu they have everywhere, with these in it (components/TileMenu.tsx).
+    const songs = what.item.kind === "genre" ? songsOf([what.item]) : [];
     if (songs.length) rows.unshift({ label: T("Add to queue"), Icon: ListStart, run: () => usePlayer.getState().addAllToQueue(songs, titleOf(what.item)) });
     if (mine) rows.push({ label: T("Take out of “{name}”", { name: mine.name }), Icon: FolderMinus, run: () => save(withItemOut(groupsNow(), groupKeyOf(what.item))) });
     return rows;
   };
+
+  const heldSubject = holding && "item" in holding ? subjectOf(holding.item) : null;
 
   const groupingRows = (item: Item): SheetRow[] => {
     const mine = groupOf(groups, groupKeyOf(item));
@@ -568,7 +714,6 @@ export function ExploreList() {
   const sortLabel = orders.find((o) => o.key === sort.by)?.label ?? orders[0].label;
   // Liked Songs is one of the playlists, as on the computer.
   const totals: Record<ExploreTab, number> = { albums: albums.length, artists: artists.length, playlists: playlists.length + 1, genres: genres.length };
-  const tile = (width - SIDE * 2 - GAP * (COLUMNS - 1)) / COLUMNS;
   const round = tab === "artists";
   const orderingGroup = ordering ? groups.find((g) => g.id === ordering) : undefined;
 
@@ -620,7 +765,7 @@ export function ExploreList() {
     );
   };
 
-  const genreWidth = (width - SIDE * 2 - 10) / 2;
+  const genreWidth = (width - SIDE - right - 10) / 2;
   const genreTileOf = (cell: Cell) => {
     if (cell.kind === "item") {
       const { item } = cell;
@@ -657,7 +802,7 @@ export function ExploreList() {
     if (cell.kind === "item") {
       const { item } = cell;
       return (
-        <Pressable style={[styles.row, !!cell.inGroup && styles.inGroup]} onPress={() => openItem(item)} onLongPress={() => hold({ item, inGroup: cell.inGroup })}>
+        <Pressable style={[styles.row, { paddingRight: right }, !!cell.inGroup && styles.inGroup]} onPress={() => openItem(item)} onLongPress={() => hold({ item, inGroup: cell.inGroup })}>
           <Art item={item} size={56} />
           <View style={styles.rowText}>
             <Text numberOfLines={1} style={styles.rowTitle}>
@@ -673,7 +818,7 @@ export function ExploreList() {
     const { group, members } = cell;
     const isOpen = open.has(group.id);
     return (
-      <Pressable style={[styles.row, isOpen && styles.openRow]} onPress={() => toggle(group.id)} onLongPress={() => hold({ group, members })} accessibilityState={{ expanded: isOpen }}>
+      <Pressable style={[styles.row, { paddingRight: right }, isOpen && styles.openRow]} onPress={() => toggle(group.id)} onLongPress={() => hold({ group, members })} accessibilityState={{ expanded: isOpen }}>
         <GroupArt members={members} size={56} round={round} />
         <View style={styles.rowText}>
           <Text numberOfLines={1} style={styles.rowTitle}>
@@ -689,26 +834,75 @@ export function ExploreList() {
     );
   };
 
+  /** A line's tiles, all lines as tall as each other; what they turned out is what the list goes by. */
+  const tilesOf = (line: Line) => {
+    const part = line.cells.some((c) => c.kind === "group") ? "groups" : "tiles";
+    const rest = TILES_FOOT + (line.inGroup ? FRAME_HEAD : 0);
+    return (
+      <View
+        style={[styles.tiles, !!line.inGroup && styles.groupFrame, { minHeight: rest + (part === "groups" ? groupTiles : tiles) }]}
+        onLayout={(e: LayoutChangeEvent) => seen(part, e.nativeEvent.layout.height - rest)}
+      >
+        {line.cells.map(tileOf)}
+      </View>
+    );
+  };
+
+  const drawLine = (line: Line) =>
+    tab === "genres" ? (
+      <View style={[styles.genreRow, !!line.inGroup && styles.groupFrame]}>{line.cells.map(genreTileOf)}</View>
+    ) : layout === "grid" && timeline ? (
+      <View style={styles.timeLine}>
+        <View style={styles.timeBody}>
+          {!!line.mark && (
+            <View style={styles.markHead} pointerEvents="none">
+              <Text
+                style={[styles.markLabel, timeline === "years" && styles.yearLabel, timeline === "words" && styles.wordLabel]}
+                numberOfLines={1}
+                adjustsFontSizeToFit={timeline === "words"}
+              >
+                {line.mark.label}
+              </Text>
+              <Text style={styles.markCount}>{unitLine(tab, line.mark.count)}</Text>
+            </View>
+          )}
+          {tilesOf(line)}
+        </View>
+      </View>
+    ) : layout === "grid" ? (
+      tilesOf(line)
+    ) : (
+      rowOf(line.cells[0])
+    );
+  const slides: AzLines = { count: lines.length, top: (i) => laid.offset[i] ?? laid.end, draw: (i) => drawLine(lines[i]) };
+
   return (
     <>
-      <SectionList
-        ref={list}
-        key={`${tab}:${layout}`}
-        onScrollToIndexFailed={({ index, averageItemLength }) => {
-          // Not drawn that far yet: as far as it goes, and on from there. (`index` counts the section's head.)
-          list.current?.getScrollResponder()?.scrollTo({ y: averageItemLength * index, animated: false });
-          if (++goes.current < MOST_GOES) setTimeout(() => goTo(index - 1), 120);
-        }}
-        sections={[{ key: tab, data: lines }]}
-        stickySectionHeadersEnabled
-        keyExtractor={(line) => line.key}
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
-        initialNumToRender={12}
-        contentContainerStyle={{ paddingBottom: PAGE_END + insets.bottom }}
-        ListHeaderComponent={<Text style={styles.heading}>{T("Explore your library")}</Text>}
-        renderSectionHeader={() => (
-          <View style={styles.controls}>
+      <View style={styles.page}>
+        <Animated.FlatList<Line>
+          ref={list}
+          key={shown}
+          {...az.listProps}
+          onScroll={onScroll}
+          getItemLayout={itemLayout}
+          // The bar is there to go by.
+          showsVerticalScrollIndicator={!stops}
+          data={lines}
+          keyExtractor={(line) => line.key}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          initialNumToRender={atFirst}
+          removeClippedSubviews={false}
+          contentContainerStyle={{ paddingBottom: PAGE_END + insets.bottom }}
+          ListHeaderComponent={<View style={{ height: heading + controls }} />}
+          renderItem={({ item: line }) => drawLine(line)}
+        />
+        <AzSlides key={shown} {...az.slides} lines={slides} />
+        <Animated.View pointerEvents="box-none" style={[styles.head, headUp]}>
+          <View pointerEvents="none" onLayout={(e) => seen("heading", e.nativeEvent.layout.height)}>
+            <Text style={styles.heading}>{T("Explore your library")}</Text>
+          </View>
+          <View style={styles.controls} onLayout={(e) => seen("controls", e.nativeEvent.layout.height)}>
             <TabChips tab={tab} totals={totals} onChoose={setTab} />
             <View style={styles.tools}>
               <Pressable onPress={() => setMenu(true)} accessibilityLabel={T("Sorted by {sortLabel}", { sortLabel })} style={styles.sort}>
@@ -726,29 +920,20 @@ export function ExploreList() {
               )}
             </View>
           </View>
+        </Animated.View>
+        {stops && (
+          <AzBar
+            key={shown}
+            ref={az.bar}
+            stops={stops}
+            top={heading + controls}
+            bottom={TAB_BAR_HEIGHT + MINI_PLAYER_HEIGHT + insets.bottom + 14}
+            place={az.place}
+            onAim={az.aim}
+            onLetGo={az.letGo}
+          />
         )}
-        renderItem={({ item: line }) =>
-          tab === "genres" ? (
-            <View style={[styles.genreRow, !!line.inGroup && styles.groupFrame]}>{line.cells.map(genreTileOf)}</View>
-          ) : layout === "grid" && timeline ? (
-            <View style={styles.timeLine}>
-              <View style={styles.timeBody}>
-                {!!line.mark && (
-                  <View style={styles.markHead} pointerEvents="none">
-                    <Text style={[styles.markLabel, timeline === "years" && styles.yearLabel]}>{line.mark.label}</Text>
-                    <Text style={styles.markCount}>{unitLine(tab, line.mark.count)}</Text>
-                  </View>
-                )}
-                <View style={[styles.tiles, styles.timeTiles, !!line.inGroup && styles.groupFrame]}>{line.cells.map(tileOf)}</View>
-              </View>
-            </View>
-          ) : layout === "grid" ? (
-            <View style={[styles.tiles, !!line.inGroup && styles.groupFrame]}>{line.cells.map(tileOf)}</View>
-          ) : (
-            rowOf(line.cells[0])
-          )
-        }
-      />
+  </View>
 
       <MenuSheet
         visible={menu}
@@ -765,11 +950,12 @@ export function ExploreList() {
         })}
       />
       <MenuSheet
-        visible={!!holding}
+        visible={!!holding && !heldSubject}
         title={holding ? ("group" in holding ? holding.group.name : titleOf(holding.item)) : undefined}
         onClose={() => setHolding(null)}
         rows={holding ? menuRows(holding) : []}
       />
+      <SubjectMenu subject={heldSubject} between={holding ? menuRows(holding) : []} onClose={() => setHolding(null)} />
       <MenuSheet visible={!!grouping} title={T("Add to group")} subtitle={grouping ? titleOf(grouping) : undefined} onClose={() => setGrouping(null)} rows={grouping ? groupingRows(grouping) : []} />
       <GroupOrderSheet
         visible={!!orderingGroup}
@@ -806,41 +992,45 @@ export function ExploreList() {
 }
 
 const styles = StyleSheet.create({
+  /** the heading goes out at its top */
+  page: { flex: 1, overflow: "hidden" },
+  /** nothing of the list ever shows through it */
+  head: { position: "absolute", top: 0, left: 0, right: 0, backgroundColor: colors.base },
   none: { color: colors.dim, fontSize: 14, margin: SIDE },
   heading: { color: colors.ink, fontSize: 17, fontWeight: "700", marginHorizontal: SIDE, marginTop: 8, marginBottom: 12 },
-  controls: { backgroundColor: colors.base, paddingBottom: 8 },
+  controls: { paddingBottom: 8 },
   chips: { flexDirection: "row", gap: 8, paddingHorizontal: SIDE },
   tools: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", height: 40, paddingLeft: SIDE, paddingRight: 8, marginTop: 6 },
   sort: { flexDirection: "row", alignItems: "center", gap: 8, height: 40 },
   sortText: { color: colors.ink, fontSize: 13, fontWeight: "500" },
   layout: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
-  tiles: { flexDirection: "row", gap: GAP, paddingHorizontal: SIDE, paddingBottom: 18 },
+  tiles: { flexDirection: "row", gap: GAP, paddingHorizontal: SIDE, paddingBottom: TILES_FOOT },
   /** a part of the timeline: its letter or year at the very left over its tiles (no rail on the phone: the user, 2026-11-27) */
   timeLine: { flexDirection: "row" },
   timeBody: { flex: 1, minWidth: 0 },
-  timeTiles: {},
   /** the letter or the year, large, upright and readable, only its very foot behind the first row's covers */
-  markHead: { flexDirection: "row", alignItems: "flex-end", gap: 12, paddingHorizontal: SIDE, height: 70, marginBottom: -8 },
+  markHead: { flexDirection: "row", alignItems: "flex-end", gap: 12, paddingHorizontal: SIDE, height: MARK + 8, marginBottom: -8 },
   markLabel: { color: "rgba(255,255,255,0.62)", fontSize: 72, fontWeight: "900", lineHeight: 78, letterSpacing: -2, includeFontPadding: false },
   yearLabel: { fontSize: 56, lineHeight: 62, letterSpacing: -2 },
+  wordLabel: { flexShrink: 1, fontSize: 32, lineHeight: 38, letterSpacing: -1, marginBottom: 12 },
   markCount: { color: colors.dim, fontSize: 13, fontWeight: "600", marginBottom: 18 },
   /** what an open group holds, as tiles: framed under it */
-  groupFrame: { backgroundColor: "rgba(255,255,255,0.04)", paddingTop: 10 },
+  groupFrame: { backgroundColor: "rgba(255,255,255,0.04)", paddingTop: FRAME_HEAD },
   openTile: { opacity: 1 },
   tileHead: { flexDirection: "row", alignItems: "center", gap: 4, marginTop: 8 },
-  tileTitle: { flex: 1, color: colors.ink, fontSize: 14, fontWeight: "600" },
+  tileTitle: { flex: 1, color: colors.ink, fontSize: 14, lineHeight: 18, fontWeight: "600" },
   tileFoot: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 4, marginTop: 4 },
   groupArt: { flexDirection: "row", flexWrap: "wrap", backgroundColor: colors.panel },
   groupButton: { width: 36, height: 36, alignItems: "center", justifyContent: "center" },
   groupPlay: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: colors.accent },
-  row: { flexDirection: "row", alignItems: "center", gap: 12, height: 68, paddingHorizontal: SIDE },
+  row: { flexDirection: "row", alignItems: "center", gap: 12, height: ROW, paddingHorizontal: SIDE },
   openRow: { backgroundColor: "rgba(255,255,255,0.04)" },
   inGroup: { paddingLeft: 32, backgroundColor: "rgba(255,255,255,0.025)" },
   rowText: { flex: 1, minWidth: 0 },
   rowTitle: { color: colors.ink, fontSize: 15, fontWeight: "600" },
   rowSub: { color: colors.dim, fontSize: 13, marginTop: 3 },
-  genreRow: { flexDirection: "row", gap: 10, paddingHorizontal: SIDE, paddingBottom: 10 },
-  genreTile: { height: 100, borderRadius: 10, overflow: "hidden", padding: 12 },
+  genreRow: { flexDirection: "row", gap: 10, paddingHorizontal: SIDE, paddingBottom: GENRE_FOOT },
+  genreTile: { height: GENRE, borderRadius: 10, overflow: "hidden", padding: 12 },
   genreName: { maxWidth: "72%", color: "#FFFFFF", fontSize: 16, fontWeight: "900", letterSpacing: -0.2 },
   genreLine: { maxWidth: "62%", color: "rgba(255,255,255,0.78)", fontSize: 11.5, marginTop: 3 },
   genreArt: { position: "absolute", right: -14, bottom: -8, transform: [{ rotate: "24deg" }], elevation: 6, shadowColor: "#000", shadowOpacity: 0.4, shadowRadius: 8, shadowOffset: { width: 0, height: 6 } },

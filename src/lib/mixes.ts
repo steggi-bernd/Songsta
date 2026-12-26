@@ -204,7 +204,7 @@ export interface MixSense {
   liked?: (t: Track) => boolean;
 }
 
-const livelinessOf = (counts: PlayCounts, sense: MixSense): Liveliness => ({ counts, skips: sense.skips, liked: sense.liked, dayStart: startOfDay() });
+const livelinessOf = (counts: PlayCounts, sense: MixSense): Liveliness => ({ counts, skips: sense.skips, liked: sense.liked, dayStart: startOfDay(), weights: new Map() });
 
 /**
  * A mix in an order that flows, where its songs are measured; as drawn where none are. Songs skipped

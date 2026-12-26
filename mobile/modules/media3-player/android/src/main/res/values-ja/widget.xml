@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_name">再生中</string>
+    <string name="widget_description">再生中の曲と操作ボタン。大きくすると最近聴いたものも表示</string>
+    <string name="widget_empty">タップして再生</string>
+    <string name="widget_play">再生／一時停止</string>
+    <string name="widget_previous">前の曲</string>
+    <string name="widget_next">次の曲</string>
+    <string name="widget_like">お気に入り</string>
+</resources>

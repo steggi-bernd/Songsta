@@ -5,6 +5,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { storage } from "../lib/persist";
+import { takeBack } from "../lib/savedState";
 
 interface ServerSyncState {
   /** server song ids ("jf:…", "ss:…") both sides held */
@@ -21,6 +22,7 @@ export const useServerSync = create<ServerSyncState>()(
     {
       name: "server-sync",
       storage: createJSONStorage(() => storage),
+      merge: takeBack,
       partialize: (s) => ({ base: s.base }) as unknown as ServerSyncState,
     }
   )

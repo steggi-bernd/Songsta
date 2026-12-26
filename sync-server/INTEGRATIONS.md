@@ -60,9 +60,11 @@ For `/commands`, `id` is an optional caller-generated retry id (1..80 ASCII lett
 | `seek` | `positionMs`, nonnegative milliseconds from the original song's start |
 | `jump` | `trackId` of an entry already in the queue |
 | `enqueue` | `tracks` or `listId`; `next:true` inserts after the current song, otherwise appends |
-| `branchOff` | `tracks` or `listId`; inserts a side list after the current song |
+| `branchOff` | `tracks` or `listId`, `name`; inserts a side list after the current song. While shuffle is on, the songs behind its first one are mixed |
+| `cancelBranch` | `name`; takes a side list back, and what it took out of the queue returns |
+| `mixBranch` | `name`, `on:true|false`; mixes one side list or puts it in its own order, whatever shuffle does with the rest |
 | `setUpcoming` | `tracks` or `listId`; replaces everything after the current song |
-| `shuffle` | `on:true|false` |
+| `shuffle` | `on:true|false`; side lists stay next, each mixed within itself. Off restores the original order |
 | `repeat` | `mode:"off"|"all"|"one"` |
 | `volume` | `level` from 0 to 1, relative to `maxVolume` |
 | `takeOver` | Optional `from` device id and `snapshot` list-store id; follows the existing Songsta handover contract |

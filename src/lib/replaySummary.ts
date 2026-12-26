@@ -3,7 +3,7 @@ import type { MonthBucket, NameEntry, TrackEntry, PeriodBefore, ReplayPeriod, Re
 import { comebacksOf, newFacesOf } from "./replayStories";
 import { bucketPlays } from "./replayStats";
 /** Where a month key ("2026-11") starts, local time. */
-function monthStart(key: string): number {
+export function monthStart(key: string): number {
   const [y, m] = key.split("-").map(Number);
   return new Date(y, (m || 1) - 1, 1).getTime();
 }
@@ -69,8 +69,35 @@ function periodBefore(period: ReplayPeriod, kept: string[], open: Map<string, Mo
 export function summarizeBuckets(keptBuckets: readonly MonthBucket[], period: ReplayPeriod, now = new Date()): ReplaySummary {
   const open = new Map(keptBuckets.map((b) => [b.month, b]));
   const months = monthsForPeriod(period, open, now);
-  const buckets = months.map((m) => open.get(m)).filter((b): b is MonthBucket => !!b);
+  const kept = [...open.keys()].sort();
+  return {
+    ...sumUp({
+      buckets: months.map((m) => open.get(m)).filter((b): b is MonthBucket => !!b),
+      // Heard before the period? Any kept month before its first one that has the song.
+      earlier: [...open.keys()].filter((m) => months.length > 0 && m < months[0]).map((m) => open.get(m)!),
+      start: months.length ? monthStart(months[0]) : Date.now(),
+      keptSince: kept.length ? monthStart(kept[0]) : undefined,
+      everything: period === "all",
+    }),
+    period,
+    months,
+    before: periodBefore(period, kept, open, now),
+  };
+}
 
+/** What one stretch of time holds: its own buckets, the ones from before it, and how far back they reach. */
+export interface Stretch {
+  buckets: readonly MonthBucket[];
+  earlier: readonly MonthBucket[];
+  /** when the stretch begins, and since when anything is kept, ms */
+  start: number;
+  keptSince?: number;
+  /** all that's kept: nothing came before it, so nothing in it is new or back */
+  everything: boolean;
+}
+
+/** The stretch, counted: for a calendar period here, for the last days, weeks or months in lib/replayWindow.ts. */
+export function sumUp({ buckets, earlier, start, keptSince, everything }: Stretch): Omit<ReplaySummary, "period" | "months" | "before"> {
   const tracks = new Map<string, TrackEntry & { id: string }>();
   const artists = new Map<string, NameEntry>();
   const albums = new Map<string, NameEntry>();
@@ -115,15 +142,10 @@ export function summarizeBuckets(keptBuckets: readonly MonthBucket[], period: Re
     for (const [d, ms] of Object.entries(b.days)) days.set(d, (days.get(d) ?? 0) + ms);
   }
 
-  // Heard before the period? Any kept month before its first one that has the song.
-  const earlier = [...open.keys()].filter((m) => months.length > 0 && m < months[0]).map((m) => open.get(m)!);
   const heardBefore = (id: string): boolean => earlier.some((b) => !!b.tracks[id]);
-  const fresh = period === "all" ? [] : [...tracks.values()].filter((t) => !heardBefore(t.id));
+  const fresh = everything ? [] : [...tracks.values()].filter((t) => !heardBefore(t.id));
   const all = [...tracks.values()];
   // Stories that need what came before the period: kept history must reach back past the pause.
-  const kept = [...open.keys()].sort();
-  const keptSince = kept.length ? monthStart(kept[0]) : undefined;
-  const periodStart = months.length ? monthStart(months[0]) : Date.now();
   const lastBefore = (id: string): number | undefined => {
     let last: number | undefined;
     for (const b of earlier) {
@@ -133,18 +155,18 @@ export function summarizeBuckets(keptBuckets: readonly MonthBucket[], period: Re
     return last;
   };
   const artistsBefore = new Set(earlier.flatMap((b) => Object.keys(b.artists)));
-  const comebacks = period === "all" ? [] : comebacksOf(all, lastBefore, periodStart, keptSince, undefined, Infinity);
+  const comebacks = everything ? [] : comebacksOf(all, lastBefore, start, keptSince, undefined, Infinity);
   const newFaces =
-    period === "all"
+    everything
       ? []
-      : newFacesOf([...artists.entries()].map(([key, a]) => ({ key, name: a.name, thumb: a.thumb, ms: a.ms })), (key) => artistsBefore.has(key), periodStart, keptSince, undefined, Infinity);
+      : newFacesOf([...artists.entries()].map(([key, a]) => ({ key, name: a.name, thumb: a.thumb, ms: a.ms })), (key) => artistsBefore.has(key), start, keptSince, undefined, Infinity);
   return {
     totalMs,
     plays,
     estimatedMs: buckets.reduce((sum, b) => sum + (b.estimatedMs ?? 0), 0),
     tracks: [...all].sort((x, y) => y.ms - x.ms).slice(0, 50),
     topPlayed: [...all].sort((x, y) => y.plays - x.plays || y.ms - x.ms).slice(0, 20),
-    every: all.map((t) => ({ id: t.id, ms: t.ms, plays: t.plays })),
+    every: all.map((t) => ({ id: t.id, title: t.title, artist: t.artist, ms: t.ms, plays: t.plays })),
     counts: { tracks: tracks.size, artists: artists.size, albums: albums.size },
     fresh: fresh.sort((x, y) => y.ms - x.ms).slice(0, 8),
     freshCount: fresh.length,
@@ -152,13 +174,10 @@ export function summarizeBuckets(keptBuckets: readonly MonthBucket[], period: Re
     albums: [...albums.values()].sort((x, y) => y.ms - x.ms).slice(0, 50),
     hours,
     days: [...days.entries()].sort((x, y) => x[0].localeCompare(y[0])).map(([date, ms]) => ({ date, ms })),
-    period,
-    months,
     comebacks: comebacks.slice(0, 6),
     newFaces: newFaces.slice(0, 5),
     comebackCount: comebacks.length,
     newFaceCount: newFaces.length,
-    before: periodBefore(period, kept, open, now),
   };
 }
 

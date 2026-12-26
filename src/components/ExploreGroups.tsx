@@ -9,7 +9,8 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, ChevronUp, FolderMinus, FolderPlus, Pencil, Play, Plus, Shuffle, Ungroup } from "lucide-react";
-import { groupOf, newGroupId, newGroupName, withGroupNamed, withItemIn, withItemOut, withNewGroup, withoutGroup, type ExploreGroups, type Group, type GroupPlace } from "../lib/libraryGroups";
+import { groupOf, newGroupId, newGroupName, withGroupNamed, withItemIn, withItemOut, withNewGroup, type ExploreGroups, type Group, type GroupPlace } from "../lib/libraryGroups";
+import { dissolveGroup } from "../lib/undo";
 import { useLibraryOrder } from "../stores/libraryOrder";
 import { usePlayer } from "../stores/player";
 import { trackAvailable } from "../stores/availability";
@@ -111,16 +112,10 @@ export function useExploreGroups(tab: keyof ExploreGroups, across: boolean) {
     if (before !== group.id) toast(T("Put in “{name}”", { name: group.name }), "success");
   };
 
-  const pair = (target: string, key: string): void => {
-    const id = newGroupId();
-    const name = newGroupName(now(), groupName);
-    save(withNewGroup(now(), id, name, [target, key]));
-    openGroup(id);
-    showGroup(id);
-    toast(T("Made the group “{name}”", { name }), "success");
-  };
+  /** Two dropped on each other: the name comes first (the user's wish, 2026-12-22), so the group lands under it, not under "Group 3". */
+  const pair = (target: string, key: string): void => askNewGroup([target, key]);
 
-  const askNewGroup = (key: string): void => {
+  const askNewGroup = (keys: string[]): void => {
     const suggested = newGroupName(now(), groupName);
     useUI.getState().openDialog({
       title: T("New group"),
@@ -130,7 +125,7 @@ export function useExploreGroups(tab: keyof ExploreGroups, across: boolean) {
       confirmLabel: T("Create"),
       onConfirm: (value) => {
         const id = newGroupId();
-        save(withNewGroup(now(), id, value.trim() || suggested, [key]));
+        save(withNewGroup(now(), id, value.trim() || suggested, keys));
         openGroup(id);
         showGroup(id);
       },
@@ -148,18 +143,17 @@ export function useExploreGroups(tab: keyof ExploreGroups, across: boolean) {
     return across ? e.clientX > box.left + box.width / 2 : e.clientY > box.top + box.height / 2;
   };
 
-  const itemMenu = (e: React.MouseEvent, key: string, extra: MenuItem[] = []): void => {
+  const itemMenu = (e: React.MouseEvent, key: string, menu?: (between: MenuItem[]) => MenuItem[]): void => {
     e.preventDefault();
     e.stopPropagation();
     const mine = groupOf(now(), key);
     const items: MenuItem[] = [
-      ...extra,
       {
         label: T("Add to group"),
         icon: FolderPlus,
-        separatorBefore: extra.length > 0,
+        separatorBefore: !!menu,
         children: [
-          { label: T("New group…"), icon: Plus, action: () => askNewGroup(key) },
+          { label: T("New group…"), icon: Plus, action: () => askNewGroup([key]) },
           ...now()
             .filter((g) => g.id !== mine?.id)
             .map((g, i) => ({ label: g.name, separatorBefore: i === 0, action: () => putIn(g, key) })),
@@ -167,7 +161,7 @@ export function useExploreGroups(tab: keyof ExploreGroups, across: boolean) {
       },
     ];
     if (mine) items.push({ label: T("Take out of “{name}”", { name: mine.name }), icon: FolderMinus, action: () => save(withItemOut(now(), key)) });
-    useUI.getState().openContextMenu(e.clientX, e.clientY, items);
+    useUI.getState().openContextMenu(e.clientX, e.clientY, menu ? menu(items) : items);
   };
 
   const groupMenu = (e: React.MouseEvent, group: Group, songs: () => Track[]): void => {
@@ -195,16 +189,13 @@ export function useExploreGroups(tab: keyof ExploreGroups, across: boolean) {
       {
         label: T("Dissolve group"),
         icon: Ungroup,
-        action: () => {
-          save(withoutGroup(now(), group.id));
-          toast(T("What was in “{name}” stands on its own again", { name: group.name }));
-        },
+        action: () => dissolveGroup(group, now, save),
       },
     ]);
   };
 
-  /** A row or a tile: dragged, dropped on, right-clicked. `extra`: its own menu entries, above the group ones. */
-  const itemProps = (key: string, inGroup?: string, extra?: MenuItem[]) => ({
+  /** A row or a tile: dragged, dropped on, right-clicked. `menu`: its own menu, around the group entries (lib/collectionMenu.ts). */
+  const itemProps = (key: string, inGroup?: string, menu?: (between: MenuItem[]) => MenuItem[]) => ({
     draggable: true,
     onDragStart: (e: React.DragEvent) => {
       e.dataTransfer.setData(EXPLORE_MIME, key);
@@ -240,7 +231,7 @@ export function useExploreGroups(tab: keyof ExploreGroups, across: boolean) {
       if (drop === "place" && group) putIn(group, dragged, isAfter(e) ? { after: key } : { before: key });
       else if (drop === "pair") pair(key, dragged);
     },
-    onContextMenu: (e: React.MouseEvent) => itemMenu(e, key, extra),
+    onContextMenu: (e: React.MouseEvent) => itemMenu(e, key, menu),
   });
 
   /** A group's row or card: dropped on (it goes in, at the end), right-clicked. */

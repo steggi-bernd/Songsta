@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An invented cover, for the launcher's list of widgets: a moon over the sea. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="88dp"
+    android:height="88dp"
+    android:viewportWidth="88"
+    android:viewportHeight="88">
+    <path android:pathData="M9 0 H79 A9 9 0 0 1 88 9 V79 A9 9 0 0 1 79 88 H9 A9 9 0 0 1 0 79 V9 A9 9 0 0 1 9 0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="0" android:endY="88">
+                <item android:offset="0" android:color="#1D2448" />
+                <item android:offset="0.55" android:color="#5D5A9C" />
+                <item android:offset="0.64" android:color="#E7A6A0" />
+                <item android:offset="0.65" android:color="#2A2F5C" />
+                <item android:offset="1" android:color="#12152E" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FFF3E2" android:pathData="M58 30 A11 11 0 1 1 36 30 A11 11 0 1 1 58 30 Z" />
+    <path android:strokeColor="#99FFF3E2" android:strokeWidth="1.6" android:strokeLineCap="round" android:pathData="M37 63 H57 M41 68.5 H53 M44 74 H50" />
+</vector>

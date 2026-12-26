@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { storage } from "../lib/persist";
+import { takeBack } from "../lib/savedState";
 import { useAlbumEdits } from "./albumEdits";
 
 interface GenreEdits {
@@ -19,7 +20,7 @@ export const useGenreEdits = create<GenreEdits>()(persist((set) => ({
       return { genres };
     });
   },
-}), { name: "genre-edits", storage: createJSONStorage(() => storage), version: 1 }));
+}), { name: "genre-edits", storage: createJSONStorage(() => storage), version: 1, merge: takeBack }));
 
 /**
  * Genres chosen here before they went along to the other devices (until 2026-12-05) move once into the album

@@ -8,25 +8,26 @@ import { build } from "esbuild";
 
 const stores = fileURLToPath(new URL("../mobile/src/stores/", import.meta.url));
 const stubs = {
-  "stores/connection": `export const useConnection = { getState: () => ({ reach: "online", metered: false, check: async () => "online" }), subscribe() {} };`,
+  "stores/connection": `export const useConnection = { getState: () => ({ reach: globalThis.__reach ?? "online", metered: false, check: async () => globalThis.__reach ?? "online" }), subscribe() {} };`,
   "stores/devices": `const known = { others: [] }; export const useDevices = { getState: () => known, setState(next) { Object.assign(known, next); } }; export const isAround = () => true;`,
   "stores/localMusic": `export const fileOfSong = () => null;`,
-  "stores/downloads": `export const useDownloads = { getState: () => ({ kept: {}, covers: {} }), subscribe() {} }; export const downloadsLine = () => "";`,
-  "stores/library": `export const useLibrary = { getState: () => ({ muted: new Set(), byId: new Map(), loaded: true, data: { tracks: [], counts: {} }, notePlayed() {} }), subscribe() {} };`,
+  "stores/downloads": `export const useDownloads = { getState: () => ({ kept: globalThis.__kept ?? {}, covers: {} }), subscribe() {} }; export const downloadsLine = () => "";`,
+  "stores/heard": `export const heardCopy = () => null; export const heardMark = () => "m";`,
+  "stores/library": `export const useLibrary = { getState: () => ({ muted: new Set(), byId: globalThis.__library ?? new Map(), loaded: true, data: { tracks: [], counts: {} }, notePlayed() {} }), subscribe() {} };`,
   // A song this phone knows under another copy's id, and one it doesn't have.
   "stores/playlists": `export const findSong = (wire) => (wire.id === "elsewhere" ? undefined : { thumb: "", ...wire, id: globalThis.__copies?.[wire.id] ?? wire.id });`,
   "stores/session": `export const useSession = { getState: () => ({ session: null }) }; export const here = (x) => x;`,
   "stores/settings": `export const useSettings = { getState: () => ({ autoplay: false, dontRepeat: false, speed: 1, skipEndsRepeatOne: globalThis.__skipEnds !== false }), subscribe() {} };`,
-  "stores/popups": `export const toast = () => undefined;`,
+  "stores/popups": `export const toast = (text) => { (globalThis.__toasts ??= []).push(text); };`,
   // Linked to a computer at home: a song only it has comes from there (homeLink.ts).
   homeLink: `export const songFromComputer = (id) => (globalThis.__computer && id === "elsewhere" ? "http://computer/v1/files/elsewhere" : null);
     export const handOutToComputer = async () => globalThis.__pendingShare?.ready;
     export const toHandOut = (tracks) => tracks.some((track) => track.id === globalThis.__pendingShare?.id);
     export const handedOutAddress = (id) => globalThis.__handedOut?.[id];`,
-  storage: `export const readJson = async () => null; export const writeJson = () => undefined; export const removeJson = () => undefined;`,
+  storage: `export const readJson = async (name) => globalThis.__files?.[name] ?? null; export const writeJson = (name, value) => { (globalThis.__written ??= {})[name] = JSON.parse(JSON.stringify(value)); }; export const removeJson = () => undefined;`,
   jellyfin: `export const streamUrl = () => "http://test/song";`,
   addresses: `export const withoutServer = (x) => x;`,
-  quality: `export const ORIGINAL = { kind: "original" }; export const chooseStream = () => globalThis.__stream ?? ORIGINAL; export const levelGain = () => 0; export const sameChoice = () => true; export const stepDown = () => null;`,
+  quality: `export const withHeard = (wanted) => wanted; export const ORIGINAL = { kind: "original" }; export const chooseStream = () => globalThis.__stream ?? ORIGINAL; export const levelGain = () => 0; export const sameChoice = () => true; export const stepDown = () => null;`,
 };
 const out = await build({
   stdin: { contents: `export { usePlayer, adoptPlayback, hearDevices, linkDevices, playbackNote, runCommand, wantsPlayback, watchPlayer } from "./player"; export { servingComputer } from "../serving"; export {useDevices} from "./devices";`, resolveDir: stores, loader: "ts" },
@@ -44,7 +45,7 @@ const out = await build({
         b.onLoad({ filter: /^media3$/, namespace: "stub" }, () => ({
           contents: `const calls = (globalThis.__native = []);
             const say = (name) => async (...args) => { globalThis.__native.push([name, ...args]); };
-            export default new Proxy({}, { get: (_, name) => name === "addListener" ? (event, fn) => { globalThis.__listeners ??= {}; globalThis.__listeners[event] = fn; } : name === "getMediaVolume" ? async () => 50 : say(name) });`,
+            export default new Proxy({}, { get: (_, name) => name === "addListener" ? (event, fn) => { globalThis.__listeners ??= {}; globalThis.__listeners[event] = fn; } : name === "wait" ? (ms) => new Promise((done) => { (globalThis.__waits ??= []).push(done); }) : name === "getMediaVolume" ? async () => 50 : say(name) });`,
           loader: "js",
         }));
         for (const [name, contents] of Object.entries(stubs)) {
@@ -115,6 +116,22 @@ test("disconnecting sync removes old devices and ends following their frozen pla
   linkDevices(null);
   assert.deepEqual(m.useDevices.getState().others, []);
   assert.equal(player().remote, null);
+});
+
+test("the service away for a while: back, the device that still plays is shown again at once, not after a minute", () => {
+  followPc();
+  hearDevices([]);
+  assert.equal(player().remote, null);
+  assert.equal(player().playWhenReady, false, "nothing starts here by itself");
+  hearDevices([pc("b", { positionMs: 44000 })]);
+  assert.equal(player().remote?.id, "pc");
+  // Music started here meanwhile: that's what plays, and the other one is told.
+  hearDevices([]);
+  player().playTracks(songs("local:a"), 0, "Local", false);
+  nativeSays(0);
+  hearDevices([pc("b", { positionMs: 48000 })]);
+  assert.equal(player().remote, null);
+  assert.deepEqual(ids(), ["local:a"]);
 });
 
 test("disconnecting sync preserves the phone's own queue, position and playback", () => {
@@ -1292,4 +1309,335 @@ test("a list started from another device is a new list, also when it shares song
   } finally {
     player().stop();
   }
+});
+
+/* ------------------------------------------------------------- the sleep timer */
+
+const slept = () => globalThis.__native.filter((c) => c[0] === "sleepIn").map((c) => c[1]);
+const pauses = () => globalThis.__native.filter((c) => c[0] === "pause").length;
+
+test("the sleep timer is the phone's own player's: told how long, and nothing is paused from here", () => {
+  player().playTracks(songs("a", "b"), 0, "List", false);
+  nativeSays(0);
+  const at = player().setSleep(37);
+  assert.ok(Math.abs(at - Date.now() - 37 * 60_000) < 1000);
+  assert.deepEqual(slept(), [37 * 60_000]);
+  nativeSays(0, { positionMs: 1000 });
+  assert.equal(player().sleepAt, at);
+  usePlayer.setState({ sleepAt: Date.now() - 1 });
+  nativeSays(0, { positionMs: 2000 });
+  assert.equal(player().sleepAt, null);
+  assert.equal(pauses(), 0, "the player pauses by itself");
+  player().setSleep(20);
+  player().setSleep(null);
+  assert.equal(player().sleepAt, null);
+  assert.deepEqual(slept(), [37 * 60_000, 20 * 60_000, 0]);
+});
+
+test("emptying the player turns the timer off there too", () => {
+  player().playTracks(songs("a", "b"), 0, "List", false);
+  player().setSleep(15);
+  player().stop();
+  assert.equal(player().sleepAt, null);
+  assert.equal(slept().at(-1), 0);
+});
+
+test("music on another device is paused from here when the time is up; hours later it isn't", async (tt) => {
+  tt.mock.timers.enable({ apis: ["setInterval"] });
+  followPc();
+  player().setSleep(30);
+  tt.mock.timers.tick(3000);
+  assert.ok(!sent.some((c) => c.action === "pause"), "not before it's up");
+  usePlayer.setState({ sleepAt: Date.now() - 500 });
+  tt.mock.timers.tick(3000);
+  assert.equal(sent.filter((c) => c.action === "pause").length, 1);
+  assert.equal(player().sleepAt, null);
+  assert.equal(player().isPlaying, false);
+  // The app slept through it.
+  sent = [];
+  usePlayer.setState({ isPlaying: true, playWhenReady: true, remote: { ...player().remote, playing: true, heardAt: Date.now() }, sleepAt: Date.now() - 3 * 3600_000 });
+  tt.mock.timers.tick(3000);
+  assert.equal(sent.length, 0);
+  assert.equal(player().sleepAt, null);
+});
+
+/* --------------------------------- shuffle and branches (the user, 2026-12-25) */
+
+const MIX = songs("x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8");
+const MIXED = MIX.map((s) => s.id);
+const inMix = (from, to) => ids().slice(from, to);
+
+test("shuffle switched on while a branch waits: it stays next with the song chosen first, its others mixed; its button puts it in order", () => {
+  player().playTracks(LIST, 0, "Album");
+  player().branchOff(MIX, 0, "Mix");
+  for (let i = 0; i < 5 && (i === 0 || inMix(1, 9).join() === MIXED.join()); i++) {
+    if (player().shuffle) player().toggleShuffle();
+    player().toggleShuffle();
+  }
+  assert.equal(ids()[1], "x1");
+  assert.deepEqual(inMix(1, 9).sort(), MIXED);
+  assert.notDeepEqual(inMix(1, 9), MIXED);
+  assert.equal(globalThis.__native.filter((c) => c[0] === "replaceUpcoming").at(-1)[1].length, ids().length - 1, "the player plays what's shown");
+  const rest = ids().slice(9);
+  player().mixBranch("Mix", false);
+  assert.deepEqual(ids(), ["a", ...MIXED, ...rest]);
+  assert.equal(player().shuffle, true);
+  player().toggleShuffle();
+  assert.deepEqual(ids(), ["a", ...MIXED, "b", "c", "d"]);
+  player().stop();
+});
+
+test("following a computer with shuffle on: a branch goes there as it's shown here, with the list's own order along", () => {
+  followPc("a");
+  usePlayer.setState({ shuffle: true });
+  player().branchOff(MIX, 0, "Mix");
+  const word = sent.at(-1);
+  assert.equal(word.action, "branchOff");
+  assert.deepEqual(word.tracks.map((s) => s.id), inMix(1, 9), "the order on screen here is the one it plays there");
+  assert.deepEqual(word.order.map((at) => MIXED[at]), word.tracks.map((s) => s.id));
+  assert.equal(player().branches[0].mixed, true);
+  // Without shuffle there's nothing to say about it.
+  usePlayer.setState({ shuffle: false });
+  player().branchOff(songs("r", "s"), 0, "Other");
+  assert.equal("order" in sent.at(-1), false);
+  assert.deepEqual(sent.at(-1).tracks.map((s) => s.id), ["r", "s"]);
+});
+
+for (const knows of [true, false]) {
+  test(`a branch's button while following: ${knows ? "a computer that knows the word gets it" : "an older app gets the songs as they stand"}`, () => {
+    const mixed = [{ name: "Mix", trackId: "x1", started: false, ids: ["x1", "x2", "x3"], mixed: true }];
+    const list = songs("a", "x1", "x3", "x2", "b");
+    m.runCommand({ action: "yield", to: "pc" });
+    const abilities = ["lists", "kept", "edits", "handover", ...(knows ? ["branches"] : [])];
+    hearDevices([pc("a", { abilities, shuffle: true, queueId: `q-${knows}` })]);
+    adoptPlayback(
+      { device: { id: "pc", name: "PC" }, at: 1, playing: true, positionMs: 40000, track: t("a"), queueId: `q-${knows}`, place: 0, shuffle: true },
+      { id: `q-${knows}`, from: 0, tracks: list, lineEnd: 4, branches: mixed, entries: ["e1", "e2", "e3", "e4", "e5"], session: "s-pc" }
+    );
+    assert.equal(player().branches[0].mixed, true);
+    sent.length = 0;
+    player().mixBranch("Mix", false);
+    assert.deepEqual(ids(), ["a", "x1", "x2", "x3", "b"], "shown at once");
+    if (knows) assert.deepEqual(sent, [{ action: "mixBranch", name: "Mix", on: false }]);
+    else assert.deepEqual(sent.map((c) => [c.action, c.ops.map((o) => o.op)]), [["editQueue", ["move"]]]);
+    // The next edit is of the queue as it is now: the songs put in order aren't moved again.
+    sent.length = 0;
+    player().removeAt(4);
+    assert.deepEqual(sent.at(-1).ops, [{ op: "remove", entry: "e5" }]);
+    if (knows) {
+      // Mixed again: that device says how.
+      player().mixBranch("Mix", true);
+      assert.deepEqual(sent.at(-1), { action: "mixBranch", name: "Mix", on: true });
+      assert.deepEqual(ids(), ["a", "x1", "x2", "x3"]);
+      assert.equal(player().branches[0].mixed, true);
+    }
+    player().takeHere();
+    player().stop();
+  });
+}
+
+test("told to branch off by another device: in the order it shows while shuffle is on here, in the list's own order while it isn't", () => {
+  const order = [0, 4, 2, 1, 3];
+  const word = { action: "branchOff", name: "Mix", tracks: order.map((at) => MIX[at]), order };
+  usePlayer.setState({ shuffle: false });
+  player().playTracks(LIST, 0, "Album");
+  m.runCommand(word);
+  assert.deepEqual(ids(), ["a", "x1", "x2", "x3", "x4", "x5", "b", "c", "d"]);
+  player().toggleShuffle();
+  m.runCommand(word);
+  assert.deepEqual(inMix(1, 6), order.map((at) => MIXED[at]), "the very order seen there");
+  assert.deepEqual(player().branches[0].ids, ["x1", "x2", "x3", "x4", "x5"]);
+  m.runCommand({ action: "mixBranch", name: "Mix", on: false });
+  assert.deepEqual(inMix(1, 6), ["x1", "x2", "x3", "x4", "x5"]);
+  m.runCommand({ action: "mixBranch", name: "Mix", on: true });
+  assert.equal(player().branches[0].mixed, true);
+  // Dropped there two songs further on.
+  m.runCommand({ action: "cancelBranch", name: "Mix" });
+  m.runCommand({ action: "branchOff", name: "Mix", tracks: songs("x1", "x2"), order: [0, 1], ahead: 3 });
+  assert.equal(ids()[3], "x1");
+  player().toggleShuffle();
+  player().stop();
+});
+
+test("a branch of songs the other device knows by other copies stays a branch here", () => {
+  globalThis.__copies = { "local:x1": "x1", "local:x2": "x2" };
+  try {
+    m.runCommand({ action: "yield", to: "pc" });
+    hearDevices([pc("a", { queueId: "q-copies" })]);
+    adoptPlayback(
+      { device: { id: "pc", name: "PC" }, at: 1, playing: true, positionMs: 40000, track: t("a"), queueId: "q-copies" },
+      { id: "q-copies", tracks: songs("a", "local:x1", "elsewhere", "local:x2", "b"), lineEnd: 4, branches: [{ name: "Mix", trackId: "local:x1", started: false, ids: ["local:x1", "elsewhere", "local:x2"] }, null, { name: 3 }] }
+    );
+    assert.deepEqual(ids(), ["a", "x1", "x2", "b"]);
+    assert.deepEqual(player().branches, [{ name: "Mix", trackId: "x1", started: false, ids: ["x1", "x2"] }]);
+    // The device goes on into it: still there.
+    hearDevices([pc("local:x1", { queueId: "q-copies", positionMs: 100 })]);
+    assert.equal(player().branches[0]?.started, true);
+  } finally {
+    delete globalThis.__copies;
+    player().takeHere();
+    player().stop();
+  }
+});
+
+test("round again with repeat: what was asked for by hand is the list's from then on", () => {
+  player().playTracks(LIST, 0, "Mixtape", false);
+  nativeSays(0);
+  player().addToQueue(songs("x"));
+  assert.deepEqual(ids(), ["a", "x", "b", "c", "d"]);
+  assert.equal(player().lineEnd, 2);
+  for (const at of [1, 2, 3, 4]) nativeSays(at, { repeat: "all" });
+  nativeSays(0, { repeat: "all" });
+  assert.equal(now(), "a");
+  assert.equal(player().lineEnd, 0, "x plays again, but nobody asked for it this time");
+  assert.deepEqual(player().branches, []);
+});
+
+test("the app ended by Android and opened again: still shuffled, and the list's own order comes back when that goes off", async (tt) => {
+  tt.after(() => { delete globalThis.__files; delete globalThis.__library; delete globalThis.__written; });
+  const list = songs("a", "b", "c", "d", "e", "f");
+  player().playTracks(list, 0, "Mixtape", false);
+  nativeSays(0);
+  player().toggleShuffle();
+  const shuffled = ids();
+  // (What's written goes out a moment later.)
+  await new Promise((done) => setTimeout(done, 1200));
+  const files = { ...globalThis.__written };
+  assert.ok(Object.values(files).some((x) => x?.shuffle === true && x.own?.length === 6), JSON.stringify(Object.keys(files)));
+  player().stop();
+  assert.deepEqual(ids(), []);
+  globalThis.__library = new Map(list.map((x) => [x.id, x]));
+  globalThis.__files = files;
+  await player().restore();
+  assert.deepEqual(ids(), shuffled);
+  assert.equal(player().shuffle, true);
+  player().toggleShuffle();
+  assert.deepEqual(ids(), ["a", "b", "c", "d", "e", "f"]);
+});
+
+test("opened again after songs were deleted: the same song goes on, and the line asked for by hand still ends where it did", async (tt) => {
+  tt.after(() => { delete globalThis.__files; delete globalThis.__library; delete globalThis.__written; });
+  const list = songs("a", "b", "c", "d", "e");
+  player().playTracks(list, 0, "Mixtape", false);
+  nativeSays(2, { positionMs: 42_000 });
+  player().addToQueue(songs("x"));
+  assert.deepEqual(ids(), ["a", "b", "c", "x", "d", "e"]);
+  await new Promise((done) => setTimeout(done, 20));
+  nativeSays(2, { positionMs: 42_500, isPlaying: false, playWhenReady: false });
+  await new Promise((done) => setTimeout(done, 1200));
+  const files = { ...globalThis.__written };
+  player().stop();
+  const open = async (...left) => {
+    globalThis.__library = new Map(songs(...left).map((x) => [x.id, x]));
+    globalThis.__files = files;
+    await player().restore();
+  };
+  await open("b", "c", "d", "e", "x");
+  assert.deepEqual(ids(), ["b", "c", "x", "d", "e"]);
+  assert.equal(now(), "c");
+  assert.equal(player().positionMs, 42_500);
+  assert.equal(player().lineEnd, 3);
+  player().stop();
+  await open("a", "b", "d", "e", "x");
+  assert.equal(now(), "x", "its song itself gone: the next one, from its start");
+  assert.equal(player().positionMs, 0);
+});
+
+/* ------------------------------------------------------------- the server out of reach, songs that can't be played */
+
+/** The playing song ran dry; the phone has waited a while and looked for its server. */
+async function ranDry(index) {
+  globalThis.__waits = [];
+  globalThis.__toasts = [];
+  nativeSays(index, { isPlaying: false, isBuffering: true, positionMs: 30000 });
+  for (const done of globalThis.__waits.splice(0)) done();
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+}
+const failsWith = (code) => globalThis.__listeners.onError({ message: "no sound", code });
+
+test("the server out of reach, nothing else here: the phone says so and leaves the player waiting at the song", async (context) => {
+  context.after(() => { globalThis.__reach = undefined; });
+  player().playTracks(LIST, 1, "Album", false);
+  nativeSays(1);
+  globalThis.__native.length = 0;
+  globalThis.__reach = "offline";
+  await ranDry(1);
+  assert.equal(now(), "b");
+  assert.deepEqual(globalThis.__native, [], "the player goes on trying by itself");
+  assert.equal(globalThis.__toasts.length, 1);
+  assert.equal(player().error, globalThis.__toasts[0]);
+  assert.equal(player().playWhenReady, true);
+  globalThis.__reach = undefined;
+  nativeSays(1, { positionMs: 30500 });
+  assert.equal(player().error, null, "it plays again: nothing to say any more");
+});
+
+test("the server out of reach, a song further down is on the phone: on with that one", async (context) => {
+  context.after(() => { globalThis.__reach = undefined; globalThis.__kept = undefined; });
+  player().playTracks(LIST, 0, "Album", false);
+  nativeSays(0);
+  globalThis.__reach = "offline";
+  globalThis.__kept = { c: { compact: false } };
+  globalThis.__native.length = 0;
+  await ranDry(0);
+  assert.deepEqual(globalThis.__native.filter((c) => c[0] === "skipTo"), [["skipTo", 2, true]]);
+  assert.equal(player().error, null);
+});
+
+test("a slow connection, but the server is there: nothing is passed over", async () => {
+  player().playTracks(LIST, 0, "Album", false);
+  nativeSays(0);
+  globalThis.__native.length = 0;
+  await ranDry(0);
+  assert.equal(globalThis.__native.filter((c) => c[0] === "skipTo").length, 0);
+  assert.deepEqual(globalThis.__toasts, []);
+});
+
+test("songs that can't be played are passed over, five in a row at most; then the button says play", () => {
+  player().playTracks(songs("a", "b", "c", "d", "e", "f", "g", "h"), 0, "Album", false);
+  globalThis.__toasts = [];
+  globalThis.__native.length = 0;
+  for (let i = 0; i < 5; i++) {
+    nativeSays(i, { isPlaying: false });
+    failsWith("ERROR_CODE_DECODING_FAILED");
+  }
+  assert.equal(globalThis.__native.filter((c) => c[0] === "next").length, 5);
+  assert.equal(globalThis.__toasts.length, 5);
+  nativeSays(5, { isPlaying: false });
+  failsWith("ERROR_CODE_DECODING_FAILED");
+  assert.equal(globalThis.__native.filter((c) => c[0] === "next").length, 5, "that's enough");
+  assert.equal(globalThis.__native.at(-1)[0], "pause");
+  assert.deepEqual([player().playWhenReady, player().error], [false, "no sound"]);
+  // One of them plays: the count starts anew.
+  nativeSays(5);
+  nativeSays(6, { isPlaying: false });
+  failsWith("ERROR_CODE_DECODING_FAILED");
+  assert.equal(globalThis.__native.filter((c) => c[0] === "next").length, 6);
+});
+
+test("the last song can't be played: the music ends there, and a paused player isn't touched", () => {
+  player().playTracks(songs("a", "b"), 1, "Album", false);
+  nativeSays(1, { isPlaying: false });
+  globalThis.__native.length = 0;
+  failsWith("ERROR_CODE_DECODING_FAILED");
+  assert.deepEqual(globalThis.__native.map((c) => c[0]), ["pause"]);
+  player().playTracks(songs("a", "b"), 0, "Album", false);
+  nativeSays(0, { isPlaying: false, playWhenReady: false });
+  globalThis.__native.length = 0;
+  failsWith("ERROR_CODE_DECODING_FAILED");
+  assert.deepEqual(globalThis.__native, []);
+  assert.equal(player().error, "no sound");
+});
+
+test("waited long enough for the server: the music stands, and the button says so", async (context) => {
+  context.after(() => { globalThis.__reach = undefined; });
+  player().playTracks(LIST, 0, "Album", false);
+  nativeSays(0, { isPlaying: false });
+  globalThis.__reach = "offline";
+  globalThis.__native.length = 0;
+  failsWith("ERROR_CODE_IO_NETWORK_CONNECTION_FAILED");
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  assert.deepEqual(globalThis.__native.map((c) => c[0]), ["pause"]);
+  assert.equal(player().playWhenReady, false);
+  assert.equal(now(), "a");
 });

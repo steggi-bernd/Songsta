@@ -10,6 +10,7 @@ import { requireBridge } from "./bridge";
 import { versionsOf } from "../stores/catalog";
 import { sourceOf, useAvailability, versionAvailable } from "../stores/availability";
 import { phoneAddressOf } from "./peerSongs";
+import { repairedUrl } from "./repairedSongs";
 import type { Track } from "../types";
 
 export interface LibrarySource {
@@ -36,8 +37,11 @@ export async function resolveLibrarySource(track: Track, exclude?: ReadonlySet<s
   }
   for (const version of playableVersions(track, exclude)) {
     // An unreachable server or a missing file must not prevent trying another copy.
-    const url = await bridge.localTrackUrl(version.id).catch(() => null);
-    if (url) return { url, version };
+    const url = repairedUrl(version.id) ?? (await bridge.localTrackUrl(version.id).catch(() => null));
+    if (!url) continue;
+    // A smaller copy than the server's file (the quality chosen in the settings): the player's line says so.
+    const kbps = Number(/[?&]kbps=(\d+)/.exec(url)?.[1]) || 0;
+    return { url, version: kbps ? { ...version, streamKbps: kbps } : version };
   }
   return null;
 }

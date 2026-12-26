@@ -96,7 +96,7 @@ export function RelativeCard({
               e.stopPropagation();
               onOpenDna();
             }}
-            title={T("Open its Song DNA")}
+            title={T("Sounds like {title}", { title: other.title })}
             className="block max-w-full truncate text-left text-[15px] font-bold text-ink-hi hover:underline"
           >
             {other.title}
@@ -391,7 +391,7 @@ export function MoreWithIt({
     <section className="mt-9" aria-label={T("More with it")}>
       <h2 className="text-[13px] font-extrabold uppercase tracking-[0.1em] text-ink-hi/45">{T("More with it")}</h2>
       {/* Three in a row when there's room, fewer on a half-screen page. */}
-      <div className="mt-3 grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))" }}>
+      <div className="mt-3 grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))" }}>
         <div className={card}>
           {head(<Sparkles className="w-4 h-4" />, "#a78bfa", T("Echo mix"))}
           <p className="text-[12.5px] leading-snug text-ink-dim">{T("A mix that wanders from song to song over shared passages, changing over right there.")}</p>
@@ -474,7 +474,7 @@ export function MoreWithIt({
 function FamilyChip({ track, via, onOpen }: { track?: Track; via?: string[]; onOpen: () => void }) {
   if (!track) return null;
   return (
-    <button onClick={onOpen} title={T("Open its Song DNA")} className="flex items-center gap-2.5 rounded-xl bg-ink-hi/[0.05] hover:bg-ink-hi/[0.09] pl-1.5 pr-3 py-1.5 text-left transition-colors max-w-[280px]">
+    <button onClick={onOpen} title={T("Sounds like {title}", { title: track.title })} className="flex items-center gap-2.5 rounded-xl bg-ink-hi/[0.05] hover:bg-ink-hi/[0.09] pl-1.5 pr-3 py-1.5 text-left transition-colors max-w-[280px]">
       <Artwork src={track.thumb} className="w-9 h-9 shrink-0" />
       <span className="min-w-0">
         <span className="block truncate text-[13px] font-bold text-ink-hi">{track.title}</span>

@@ -18,10 +18,14 @@ const DURATION_TOLERANCE_SEC = 3;
 
 const PLACEHOLDER_ALBUM = "unknown album";
 
+const PLAIN = /^[\x00-\x7f]*$/;
+
 /** Case-, accent- and punctuation-free form of a tag value. */
 export function foldTag(s: string | undefined): string {
-  return (s ?? "")
-    .toLowerCase()
+  const low = (s ?? "").toLowerCase();
+  // Most tags hold nothing but plain letters: the same without looking for accents and every script's letters.
+  if (PLAIN.test(low)) return (low.includes("&") ? low.replace(/&/g, " and ") : low).replace(/[^a-z0-9]+/g, " ").trim();
+  return low
     .normalize("NFKD")
     .replace(/[̀-ͯ]/g, "")
     .replace(/&/g, " and ")

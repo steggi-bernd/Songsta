@@ -1,4 +1,5 @@
 import { GroupSync, type SyncMember } from "./groupSync";
+import { errorWords } from "./errorWords";
 import { T } from "./i18n";
 /**
  * A zone: music on one network device or a group of them, with a queue of its
@@ -260,7 +261,7 @@ export class Zone {
     if (song && this.state.state !== "stopped" && this.state.state !== "idle") {
       await member.driver.load(song, this.state.position, this.state.state !== "paused").catch((err: unknown) => {
         this.members = this.members.filter((m) => m !== member);
-        this.set({ error: err instanceof Error ? err.message : T("{name} can't join", { name: member.name }) });
+        this.set({ error: errorWords(err, T("{name} can't join", { name: member.name })) });
       });
     }
     this.onChange(this);

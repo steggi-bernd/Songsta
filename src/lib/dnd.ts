@@ -13,6 +13,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Track } from "../types";
 import { upgradeArtwork } from "./artwork";
+import { countText } from "./counts";
 import { T } from "./i18n";
 
 export const TRACK_MIME = "application/x-bytune-track";
@@ -67,9 +68,13 @@ export interface TrackSource {
 }
 
 /** The song being dragged right now and its list (drop targets in this window read it). */
-let activeTrackDrag: { track: Track; from: TrackSource | null } | null = null;
+let activeTrackDrag: { track: Track; from: TrackSource | null; several: Track[] | null } | null = null;
 export function draggedTrack(): { track: Track; from: TrackSource | null } | null {
   return activeTrackDrag;
+}
+/** Several picked songs dragged by one of them (components/TrackList.tsx): all of them, or null for a song on its own. */
+export function draggedSeveral(): Track[] | null {
+  return activeTrackDrag?.several ?? null;
 }
 
 export function dragHasQueueRow(e: React.DragEvent): boolean {
@@ -150,11 +155,11 @@ function composeGhost(
 }
 
 /** Call from a row/card's onDragStart to make it a track source. */
-export function beginTrackDrag(e: React.DragEvent, track: Track): void {
+export function beginTrackDrag(e: React.DragEvent, track: Track, several: Track[] | null = null): void {
   e.dataTransfer.effectAllowed = "copy";
   e.dataTransfer.setData(TRACK_MIME, JSON.stringify(track));
   e.dataTransfer.setData("text/plain", `${track.title} — ${track.artist}`);
-  composeGhost(e, { thumb: track.thumb, title: track.title, sub: track.artist });
+  composeGhost(e, several ? { thumb: track.thumb, title: countText(several.length, "song"), sub: track.title } : { thumb: track.thumb, title: track.title, sub: track.artist });
 }
 
 /** Call from a card's onDragStart to make it a playlist source. */
@@ -286,6 +291,8 @@ export function useDrag(
         queueIndex?: number;
         /** list rows: the list it belongs to (a drop into the queue can branch off into it) */
         from?: TrackSource;
+        /** a picked row among others picked: they all come along */
+        several?: () => Track[] | null;
       }
     | {
         playlist: PlaylistPayload;
@@ -350,8 +357,10 @@ export function useDrag(
           return;
         }
         if ("track" in payload) {
-          beginTrackDrag(e, payload.track);
-          activeTrackDrag = { track: payload.track, from: payload.from ?? null };
+          const picked = payload.several?.() ?? null;
+          const several = picked && picked.length > 1 ? picked : null;
+          beginTrackDrag(e, payload.track, several);
+          activeTrackDrag = { track: payload.track, from: payload.from ?? null, several };
           if (payload.queueIndex !== undefined) {
             e.dataTransfer.setData(QUEUE_MIME, String(payload.queueIndex));
             e.dataTransfer.effectAllowed = "copyMove";

@@ -4,6 +4,7 @@ import { FLAT_PEQ, type ParametricEq } from "../lib/peq";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { storage } from "../lib/persist";
+import { savedState } from "../lib/savedState";
 import { DEFAULT_EXPLORE_SORTS, type ExploreSort, type ExploreTab } from "../lib/exploreRows";
 import { DEFAULT_COLUMNS, type ColumnChoice, type ListSort } from "../lib/trackColumns";
 import { NO_VERSION_MEMORY, type NewVersionMemory } from "../lib/newVersion";
@@ -139,6 +140,8 @@ interface SettingsState {
   appIcon: AppIconLook;
   /** full-screen Now Playing: rays dancing round the cover in the song's tempo, or the classic cover beside the lyrics */
   nowPlayingLook: "visualizer" | "classic";
+  /** the classic look: lyrics or the queue beside the cover; off: both put away, title and artist beside the cover */
+  nowPlayingSide: boolean;
   /** Home holds what the Your Library page had (2026-11-21); off: the earlier Home and the Your Library page */
   homeWithLibrary: boolean;
   /** with the earlier layout: the Your Library field at the top of the side panel, the way to the Your Library page; off for a panel as Spotify's */
@@ -219,6 +222,7 @@ interface SettingsState {
   setAccent(v: Accent): void;
   setAppIcon(v: AppIconLook): void;
   setNowPlayingLook(v: "visualizer" | "classic"): void;
+  setNowPlayingSide(v: boolean): void;
   setHomeWithLibrary(v: boolean): void;
   setLibraryField(v: boolean): void;
 }
@@ -303,6 +307,7 @@ export const useSettings = create<SettingsState>()(
       accent: "violet",
       appIcon: "standard",
       nowPlayingLook: "visualizer",
+      nowPlayingSide: true,
       homeWithLibrary: true,
       libraryField: true,
 
@@ -390,6 +395,7 @@ export const useSettings = create<SettingsState>()(
       setAccent: (accent) => set({ accent }),
       setAppIcon: (appIcon) => set({ appIcon }),
       setNowPlayingLook: (nowPlayingLook) => set({ nowPlayingLook }),
+      setNowPlayingSide: (nowPlayingSide) => set({ nowPlayingSide }),
       setHomeWithLibrary: (homeWithLibrary) => set({ homeWithLibrary }),
       setLibraryField: (libraryField) => set({ libraryField }),
     }),
@@ -405,7 +411,7 @@ export const useSettings = create<SettingsState>()(
       // Explore's orders saved before a tab was there (Playlists, 2026-12-05)
       // take that tab's own default.
       merge: (persisted, current) => {
-        const saved = { ...(persisted ?? {}) } as Partial<SettingsState> & { librarySort?: string; discordClientId?: unknown };
+        const saved: Partial<SettingsState> & { librarySort?: string; discordClientId?: unknown } = savedState(persisted, current);
         delete saved.discordClientId;
         const libraryOrder: LibraryOrder =
           saved.libraryOrder ?? (saved.librarySort === "alpha" || saved.librarySort === "artist" ? saved.librarySort : "played");

@@ -65,6 +65,12 @@ function mergeCounts(counts: PlayCounts, versions: Map<string, Track[]>): PlayCo
   return out;
 }
 
+/** Nothing was played, or taken out of the counts, between the two. */
+function sameCounts(a: PlayCounts, b: PlayCounts): boolean {
+  const ids = Object.keys(a);
+  return ids.length === Object.keys(b).length && ids.every((id) => a[id].plays === b[id]?.plays && a[id].lastAt === b[id]?.lastAt);
+}
+
 /**
  * The songs as shown: the songs put on an album by hand first, then the
  * user's artist spellings, then their album merges, then the names and
@@ -118,9 +124,11 @@ export const useCatalog = create<CatalogState>((set, get) => ({
   },
   async refreshPlayCounts() {
     const playCounts = (await window.bytune?.statsPlayCounts().catch(() => null)) as PlayCounts | null;
-    if (playCounts) {
-      set((s) => ({ playCounts: mergeCounts(playCounts, s.versions), version: get().loaded ? s.version + 1 : s.version }));
-    }
+    if (!playCounts) return;
+    const now = mergeCounts(playCounts, get().versions);
+    // Every page asks when it's opened, and mostly nothing was played since: then nothing is worked out again.
+    if (sameCounts(now, get().playCounts)) return;
+    set((s) => ({ playCounts: now, version: s.loaded ? s.version + 1 : s.version }));
   },
 }));
 

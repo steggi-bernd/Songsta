@@ -58,6 +58,8 @@ async function harness({ legacyStores = false } = {}) {
       if (name === "./data-location") return { askMove: () => "Choose a whole folder", cancelMove() {}, clearCachesAtStart() {}, dataPlace: () => ({}), forgetLeftover: () => false, networkCaches: () => [] };
       if (name === "./data-place") return { sizeOf: async () => 0 };
       if (name.startsWith("../src/")) return sharedModule(name);
+      if (name === "./plugins") return { registerPluginIpc() {}, startAllPlugins() {}, stopAllPlugins() {}, reloadAllPlugins() {}, forgetAllPlugins() {} };
+      if (name === "./plugin-host") return { PLUGIN_SCHEME: { scheme: "songsta-plugin", privileges: {} } };
       if (name.startsWith("./")) return {};
       return require(name);
     },

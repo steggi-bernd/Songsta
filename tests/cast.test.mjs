@@ -56,7 +56,7 @@ const stubs = {
             globalThis.__streams.push({ server: "subsonic", id, range });
             return new Response("NAVIDROME", { status: 200, headers: { "content-type": "audio/mpeg" } });
           }`,
-        "local-library": `export const localStreamPath = (id) => (id === "local:0123456789abcdef" ? globalThis.__songFile : null);`,
+        "local-library": `export const lookForSong = async () => undefined; export const localStreamPath = (id) => (id === "local:0123456789abcdef" ? globalThis.__songFile : null);`,
         "tv-remote": `export const readTv = async () => null;
           export const switchTvOff = async () => false;
           export const startPairing = async () => undefined;
@@ -351,8 +351,9 @@ test("a whole session: find, connect, play a file and a server song, steer, the 
   calls.length = 0;
   player.duration = 200;
   await cast.load(cast.songFrom({ id: "local:0123456789abcdef", title: "Song <1>", artist: "Band", album: "LP", duration: 200 }), 42, false);
+  // What it only asks in between (on a busy computer the look every few seconds falls into it) doesn't count.
   assert.deepEqual(
-    calls.map((c) => c.action),
+    calls.map((c) => c.action).filter((a) => !a.startsWith("Get")),
     ["SetAVTransportURI", "Play", "Seek", "Pause"]
   );
   assert.match(player.uri, /^http:\/\/127\.0\.0\.1:\d+\/cast\/[a-f0-9]{32}\/song\.flac$/);

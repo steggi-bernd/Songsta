@@ -15,7 +15,7 @@ import { bothLike, inTurn, presenceOf } from "../../../src/lib/profiles";
 import { Avatar } from "../components/ProfileParts";
 import { PullDownToClose } from "../components/PullDownToClose";
 import { Cover, TrackRow } from "../components/ui";
-import { flowOrder, T, toWireTrack, type Track } from "../shared";
+import { coversOf, flowOrder, T, toWireTrack, type Track } from "../shared";
 import { likedSongIds, useLibrary } from "../stores/library";
 import { usePlayer } from "../stores/player";
 import { copyPlaylist, loadOther, ownProfile, playsHere, songHere, useProfiles } from "../stores/profiles";
@@ -67,7 +67,7 @@ export function TogetherScreen() {
   }
   const them = other.profile;
   const presence = homeProfile ? presenceOf(homeProfile) : null;
-  const covers = mix.map((t) => t.thumb).filter(Boolean).slice(0, 3);
+  const covers = coversOf(mix, 3);
   return (
     <PullDownToClose onClose={close}>
       <ScrollView style={styles.root} contentContainerStyle={{ paddingBottom: PAGE_END + insets.bottom }}>

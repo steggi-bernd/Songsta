@@ -14,16 +14,13 @@ import { jellyfinToTrack, matchesQuery } from "../lib/libraryTracks";
 import { announceRemoteLibraryChange } from "../stores/catalog";
 import { useUI } from "../stores/ui";
 import type { JellyfinLibrary, JellyfinStatus } from "../../electron/jellyfin";
-import { T } from "../lib/i18n";
+import { errorWords } from "../lib/errorWords";
+import { T, textLocale } from "../lib/i18n";
 
 const inputClass =
   "w-full h-10 px-3 rounded-lg bg-ink-hi/[0.05] border border-ink-hi/10 text-[13.5px] text-ink-hi placeholder:text-ink-faint outline-none focus:border-ink-hi/25";
 
-function errorText(err: unknown): string {
-  const msg = err instanceof Error ? err.message : String(err ?? "");
-  // IPC rejections arrive as "Error invoking remote method '…': Error: <msg>".
-  return msg.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "") || T("Couldn't connect");
-}
+const errorText = (err: unknown): string => errorWords(err, T("Couldn't connect"));
 
 export function ConnectCard({ onConnected, plain }: { onConnected: (s: JellyfinStatus) => void; plain?: boolean }) {
   const [server, setServer] = useState("");
@@ -202,7 +199,7 @@ export function JellyfinView() {
       },
     });
 
-  const fetched = lib?.fetchedAt ? new Date(lib.fetchedAt).toLocaleString() : null;
+  const fetched = lib?.fetchedAt ? new Date(lib.fetchedAt).toLocaleString(textLocale()) : null;
 
   /** The address away from home: a tunnel or proxy to the same server, for a laptop out of the house. */
   const editAway = (): void =>

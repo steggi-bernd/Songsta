@@ -23,6 +23,7 @@ import { RELEASE_LABEL } from "../lib/releases";
 import { resolveAlbumKey } from "../lib/albumEdits";
 import { useAlbumEdits } from "../stores/albumEdits";
 import { useCatalog, versionsOf } from "../stores/catalog";
+import { countText } from "../lib/counts";
 import { T } from "../lib/i18n";
 
 const SOURCE_LABEL = { local: T("On this device"), jellyfin: "Jellyfin", subsonic: "Navidrome" } as const;
@@ -73,28 +74,33 @@ export function LibraryAlbumView({ param }: { param: string }) {
 
   return (
     <div className="space-y-6">
-      <header className="flex items-end gap-6 pt-4 animate-slide-up">
-        <Artwork src={album.thumb} rounded="rounded-lg" className="w-[232px] h-[232px] shrink-0 shadow-elev" iconClassName="w-12 h-12" />
-        <div className="min-w-0 pb-1">
-          <div className="text-[13px] font-semibold text-ink-hi/80">{RELEASE_LABEL[album.kind]}</div>
-          <h1
-            className="font-display font-extrabold tracking-[-0.04em] text-ink-hi leading-[1.15] pb-[0.08em] line-clamp-2"
-            style={{ fontSize: album.title.length > 28 ? 44 : 64 }}
-          >
-            {album.title}
-          </h1>
-          <div className="flex flex-wrap items-center gap-x-1.5 text-[14px] text-ink-hi/80 mt-2">
-            <span className="font-bold text-ink-hi">
-              <ArtistLinks artist={album.artist} />
-            </span>
-            {album.year && <span>· {album.year}</span>}
-            <span>
-              · {album.tracks.length} {album.tracks.length === 1 ? T("song") : T("songs")}, {fmtLength(album.duration)}
-            </span>
-            {sources.length > 0 && <span className="text-ink-dim">· {sources.map((s) => SOURCE_LABEL[s]).join(" + ")}</span>}
+      {/* Its sizes follow the page's width; where the name has no room beside the cover it stands under it. */}
+      <div style={{ containerType: "inline-size" }}>
+        <header className="flex flex-wrap items-end gap-x-6 gap-y-4 pt-4 animate-slide-up">
+          <div className="shrink-0" style={{ width: "clamp(150px, 30cqi, 232px)" }}>
+            <Artwork src={album.thumb} rounded="rounded-lg" className="w-full aspect-square shadow-elev" iconClassName="w-12 h-12" />
           </div>
-        </div>
-      </header>
+          <div className="min-w-[200px] flex-1 pb-1">
+            <div className="text-[13px] font-semibold text-ink-hi/80">{RELEASE_LABEL[album.kind]}</div>
+            <h1
+              className="font-display font-extrabold tracking-[-0.04em] text-ink-hi leading-[1.15] pb-[0.08em] line-clamp-2 break-words"
+              style={{ fontSize: album.title.length > 28 ? "clamp(26px, 6cqi, 44px)" : "clamp(32px, 8.4cqi, 64px)" }}
+            >
+              {album.title}
+            </h1>
+            <div className="flex flex-wrap items-center gap-x-1.5 text-[14px] text-ink-hi/80 mt-2">
+              <span className="font-bold text-ink-hi">
+                <ArtistLinks artist={album.artist} />
+              </span>
+              {album.year && <span>· {album.year}</span>}
+              <span>
+                · {countText(album.tracks.length, "song")}, {fmtLength(album.duration)}
+              </span>
+              {sources.length > 0 && <span className="text-ink-dim">· {sources.map((s) => SOURCE_LABEL[s]).join(" + ")}</span>}
+            </div>
+          </div>
+        </header>
+      </div>
 
       <div className="flex items-center gap-5">
         <BigPlayButton onClick={() => playCollection(album.tracks)} label={T("Play {title}", { title: album.title })} tracks={album.tracks} />

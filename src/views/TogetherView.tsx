@@ -10,6 +10,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Copy, Play } from "lucide-react";
 import { Artwork } from "../components/primitives";
 import { Avatar } from "../components/ProfileButton";
+import { coversOf } from "../lib/coversOf";
 import { flowOrder } from "../lib/flowOrder";
 import { T } from "../lib/i18n";
 import { bothLike, inTurn, presenceOf } from "../lib/profiles";
@@ -64,7 +65,7 @@ export function TogetherView({ param }: { param: string }) {
     if (!tracks.length) return;
     usePlayer.getState().playQueue(tracks, at);
   };
-  const covers = mix.map((t) => t.thumb).filter(Boolean).slice(0, 3);
+  const covers = coversOf(mix, 3);
 
   return (
     <div className="pb-6 pt-3" style={{ background: `linear-gradient(180deg, ${them.color}22, transparent 340px)` }}>
@@ -83,7 +84,7 @@ export function TogetherView({ param }: { param: string }) {
         </div>
       </div>
 
-      <div className="mt-8 grid gap-5" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))" }}>
+      <div className="mt-8 grid gap-5" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))" }}>
         <div className="flex min-h-[280px] flex-col rounded-2xl p-5 text-[#0b0b0d]" style={{ background: `linear-gradient(135deg, ${own.color}, ${them.color})` }}>
           <span className="text-[11px] font-black uppercase tracking-[0.14em]">{T("Your mix")}</span>
           <b className="mt-2 font-display text-[30px] font-black leading-[1.05] tracking-tight">{T("In turn from your liked songs")}</b>

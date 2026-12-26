@@ -113,21 +113,26 @@ export function SettingsRow({
       data-search={`${title} ${subtitle ?? ""}`.toLowerCase()}
       onPointerDown={onPointerDown}
       onClick={interactive ? (e) => onClick(e) : undefined}
-      className={`flex items-center min-h-[52px] py-3 ${ROW_INSET} ${interactive ? "cursor-pointer hover:bg-ink-hi/[0.04] active:bg-ink-hi/[0.07] transition-colors" : ""} ${disabled ? "opacity-45" : ""}`}
+      className={`flex flex-wrap items-center gap-y-2 min-h-[52px] py-3 ${ROW_INSET} ${interactive ? "cursor-pointer hover:bg-ink-hi/[0.04] active:bg-ink-hi/[0.07] transition-colors" : ""} ${disabled ? "opacity-45" : ""}`}
     >
       <Icon className="w-[22px] h-[22px] shrink-0 text-ink-hi" />
-      <div className="flex-1 min-w-0 ml-[14px]">
+      {/* What stands on the right goes under the text before it presses it to a few letters a line; a switch always has room beside it. */}
+      <div className="flex-[1_1_136px] min-w-0 ml-[14px]">
         <div className="flex items-center">
           {/* A long title wraps rather than losing its end (half a screen, German). */}
           <span className="min-w-0 text-[14px] text-ink-hi [overflow-wrap:anywhere]">{title}</span>
           {badge && <Badge>{badge}</Badge>}
         </div>
-        {subtitle && <div className="text-[12.5px] text-ink-dim mt-0.5 leading-snug">{subtitle}</div>}
+        {subtitle && <div className="text-[12.5px] text-ink-dim mt-0.5 leading-snug [overflow-wrap:anywhere]">{subtitle}</div>}
       </div>
-      <div className="flex items-center gap-1 shrink-0 ml-3">
+      <div className="flex items-center gap-1 min-w-0 max-w-full ml-auto pl-3">
         {trailing ?? (
           <>
-            {value && <span className="text-[14px] text-ink-dim">{value}</span>}
+            {value && (
+              <span title={value} className="min-w-0 truncate text-[14px] text-ink-dim">
+                {value}
+              </span>
+            )}
             {onClick && <Chevron />}
           </>
         )}

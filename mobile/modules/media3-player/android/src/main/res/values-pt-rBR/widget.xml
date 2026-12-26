@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_name">Tocando agora</string>
+    <string name="widget_description">O que está tocando, com os botões; maior, também o que você ouviu por último</string>
+    <string name="widget_empty">Toque para tocar</string>
+    <string name="widget_play">Tocar ou pausar</string>
+    <string name="widget_previous">Música anterior</string>
+    <string name="widget_next">Próxima música</string>
+    <string name="widget_like">Curtir</string>
+</resources>

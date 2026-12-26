@@ -11,6 +11,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
+  Download,
   FolderOpen,
   FolderPlus,
   ListMusic,
@@ -31,9 +32,11 @@ import { useSettings } from "../stores/settings";
 import { useUI } from "../stores/ui";
 import { importPurchase } from "../lib/archiveImport";
 import { countText, songCountStatus } from "../lib/counts";
+import { useDownloadStand } from "../lib/downloadStand";
+import { fmtBytes } from "../lib/format";
 import type { FolderStatus, LocalFolderEntry, LocalTrack } from "../../electron/local-library";
 import type { Track } from "../types";
-import { T } from "../lib/i18n";
+import { T, textLocale } from "../lib/i18n";
 
 type Tab = "songs" | "albums" | "artists";
 type Sort = "title" | "artist" | "recent";
@@ -50,6 +53,28 @@ interface LibState {
 /** The shared library conversion (album/artist routes, ReplayGain …) plus the file's mtime for sorting. */
 function toTrack(t: LocalTrack): Track & { mtime: number } {
   return { ...localToTrack(t), mtime: t.mtime };
+}
+
+/** The way to the downloads: they lie on this computer too. */
+function DownloadsRow({ className = "" }: { className?: string }) {
+  const navigate = useUI((s) => s.navigate);
+  const { here, bytes, now } = useDownloadStand();
+  return (
+    <button
+      onClick={() => navigate({ name: "library", param: "downloaded" })}
+      className={`w-full flex items-center gap-3.5 p-3 rounded-xl hover:bg-ink-hi/[0.05] transition-colors text-left ${className}`}
+    >
+      <span className="w-11 h-11 rounded-md bg-accent/15 grid place-items-center shrink-0">
+        <Download className="w-5 h-5 text-accent" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-[14.5px] font-semibold text-ink-hi truncate">{T("Downloads")}</span>
+        <span className="block text-[12.5px] text-ink-dim truncate">
+          {[now, here ? countText(here, "song") : now ? "" : T("Nothing downloaded yet"), here && bytes ? fmtBytes(bytes) : ""].filter(Boolean).join(" · ")}
+        </span>
+      </span>
+    </button>
+  );
 }
 
 export function LocalMusicView() {
@@ -246,7 +271,7 @@ export function LocalMusicView() {
 
   const scannedLabel =
     lib?.scannedAt && lib.scannedAt > 0
-      ? `Scanned ${new Date(lib.scannedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`
+      ? T("Scanned {date}", { date: new Date(lib.scannedAt).toLocaleDateString(textLocale(), { month: "short", day: "numeric" }) })
       : null;
 
   const folderTitle = (f: LocalFolderEntry): string => f.displayName ?? f.name;
@@ -270,6 +295,7 @@ export function LocalMusicView() {
             </button>
           }
         />
+        <DownloadsRow className="mt-6 max-w-[420px] mx-auto" />
       </div>
     );
   }
@@ -282,10 +308,11 @@ export function LocalMusicView() {
           <div className="min-w-0">
             <h1 className="font-display text-[34px] font-bold tracking-[-0.03em] text-ink-hi">{T("Local Music")}</h1>
             <p className="text-[13px] text-ink-faint mt-1">
-              {T("{count} folder{value} on this device{value2}", { count: lib.folders.length, value: lib.folders.length === 1 ? "" : "s", value2: scannedLabel ? ` — ${scannedLabel}` : "" })}
+              {T("{folders} on this device", { folders: countText(lib.folders.length, "folder") })}
+              {scannedLabel ? ` · ${scannedLabel}` : ""}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 [&>button]:shrink-0 [&>button]:whitespace-nowrap">
             <button
               onClick={() => void rescan()}
               disabled={scanning}
@@ -329,6 +356,7 @@ export function LocalMusicView() {
               </span>
             </span>
           </button>
+          <DownloadsRow />
 
           {lib.folders.map((f) => {
             const count = lib.tracks.filter((t) => isUnderPath(t.path, f.path)).length;
@@ -418,7 +446,7 @@ export function LocalMusicView() {
             {collectionPath && (
               <p className="text-[13px] text-ink-faint mt-0.5 truncate" title={collectionPath}>
                 {collectionPath}
-                {scannedLabel ? ` — ${scannedLabel}` : ""}
+                {scannedLabel ? ` · ${scannedLabel}` : ""}
               </p>
             )}
           </div>
@@ -545,7 +573,7 @@ export function LocalMusicView() {
       )}
 
       {tab === "artists" && (
-        <div className="grid sm:grid-cols-2 gap-2">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(max(min(100%,240px),34%),1fr))] gap-2">
           {artists.map((a) => (
             <button
               key={a.name}

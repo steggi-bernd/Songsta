@@ -399,3 +399,15 @@ test("two different songs with one local id, added apart to one playlist: both s
   const after = mergePlaylistDocs(toPlaylistDoc(ab), toPlaylistDoc(later));
   assert.deepEqual(after.playlists[0].tracks.map((t) => t.title), ["Harbour Lights"]);
 });
+test("a damaged document becomes a clean one: names, times and titles are what the lists expect", () => {
+  const doc = toPlaylistDoc({
+    playlists: [null, 7, { name: "no id" }, { id: "p", name: null, createdAt: "x", tracks: [null, "y", { id: "a" }, { id: "b", title: 5, artist: "B", duration: 3 }] }, { id: "q", name: "Q", createdAt: 4, tracks: "none" }],
+    folders: [{ id: "f", name: 3 }, []],
+    deletionSync: "x",
+  });
+  assert.deepEqual(doc.playlists.map((p) => [p.id, p.name, p.createdAt, p.tracks.map((t) => [t.id, t.title, t.artist])]), [
+    ["p", "", 0, [["a", "", ""], ["b", "", "B"]]],
+    ["q", "Q", 4, []],
+  ]);
+  assert.deepEqual(doc.folders, [{ id: "f", name: "", createdAt: 0 }]);
+});

@@ -2,6 +2,8 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { lazyJSONStorage } from "../lib/persist";
+import { onlySongs, savedState, withTexts } from "../lib/savedState";
+import { bringBack } from "../lib/bringBack";
 import { recordDeletionChanges } from "../lib/deletion-sync";
 import type { DeletionChange, DeletionSync } from "../lib/deletion-sync";
 import type { Track } from "../types";
@@ -78,6 +80,11 @@ interface LibraryState {
   importLikes(tracks: Track[], previous?: string[]): number;
   /** Server sync (lib/serverSync.ts): likes from the servers' favorites, and the ones taken back there. */
   applyServerLikes(top: Track[], bottom: Track[], remove: string[]): void;
+  /** Several at once, picked in a list: the ones not liked yet go on top, in their order; answers how many. */
+  likeAll(tracks: Track[]): number;
+  unlikeAll(ids: string[]): void;
+  /** "Undo" for likes taken off: back to where they stood in `before` (lib/bringBack.ts). */
+  bringLikesBack(before: Track[]): void;
   togglePinSingle(key: PinnedSingleKey): void;
   createPlaylist(name: string): Playlist;
   renamePlaylist(id: string, name: string): void;
@@ -85,16 +92,23 @@ interface LibraryState {
   setPlaylistCover(id: string, cover: string | null): void;
   togglePinPlaylist(id: string): void;
   deletePlaylist(id: string): void;
+  /** "Undo" for a playlist deleted: itself again, where it stood, on all devices. */
+  bringPlaylistBack(playlist: Playlist, at: number): void;
   addToPlaylist(playlistId: string, track: Track): boolean;
+  /** Several at the end, each once, in one change; answers how many are new in it. */
+  addAllToPlaylist(playlistId: string, tracks: Track[]): number;
   /** a playlist's songs in a new order and makeup — one brought over from another service */
   setPlaylistTracks(playlistId: string, tracks: Track[]): void;
   /** Songs that follow their files (lib/relinkSongs.ts): each song by its old id swapped for the one taking its place, in Liked Songs and every playlist. */
   swapSongs(swaps: ReadonlyMap<string, Track>): void;
   removeFromPlaylist(playlistId: string, trackId: string): void;
+  removeAllFromPlaylist(playlistId: string, trackIds: string[]): void;
   getPlaylist(id: string): Playlist | null;
   createFolder(name: string): LibraryFolder;
   renameFolder(id: string, name: string): void;
   deleteFolder(id: string): void;
+  /** "Undo" for a folder deleted: with the playlists that were in it and aren't filed elsewhere since. */
+  bringFolderBack(folder: LibraryFolder, at: number, playlistIds: string[]): void;
   setPlaylistFolder(playlistId: string, folderId: string | null): void;
   pushHistory(track: Track): void;
   clearHistory(): void;
@@ -165,6 +179,36 @@ export const useLibrary = create<LibraryState>()(
           withChanges(set, get, { liked: [track, ...liked] },
             [{ kind: "add", group: "liked", id: track.id }]);
         }
+      },
+
+      likeAll(tracks) {
+        const { liked } = get();
+        // A song liked as its other copy (the server's of a file here) is liked already.
+        const have = new Set(liked.map((t) => songKey(t.id)));
+        const fresh = tracks.filter((t) => !have.has(songKey(t.id)) && !!have.add(songKey(t.id)));
+        if (!fresh.length) return 0;
+        for (const t of fresh) hydrationLikes?.set(t.id, { track: t, liked: true });
+        withChanges(set, get, { liked: [...fresh, ...liked] }, fresh.map((t): DeletionChange => ({ kind: "add", group: "liked", id: t.id })));
+        return fresh.length;
+      },
+
+      unlikeAll(ids) {
+        const { liked } = get();
+        const keys = new Set(ids.map(songKey));
+        const gone = liked.filter((t) => keys.has(songKey(t.id)));
+        if (!gone.length) return;
+        for (const t of gone) hydrationLikes?.set(t.id, { track: t, liked: false });
+        withChanges(set, get, { liked: liked.filter((t) => !keys.has(songKey(t.id))) }, gone.map((t): DeletionChange => ({ kind: "delete", group: "liked", id: t.id })));
+      },
+
+      bringLikesBack(before) {
+        const { liked } = get();
+        const next = bringBack(liked, before, (t) => songKey(t.id));
+        const had = new Set(liked.map((t) => t.id));
+        const back = next.filter((t) => !had.has(t.id));
+        if (!back.length) return;
+        for (const t of back) hydrationLikes?.set(t.id, { track: t, liked: true });
+        withChanges(set, get, { liked: next }, back.map((t): DeletionChange => ({ kind: "add", group: "liked", id: t.id })));
       },
 
       importLikes(tracks, previous = []) {
@@ -257,6 +301,24 @@ export const useLibrary = create<LibraryState>()(
         withChanges(set, get, { playlists: get().playlists.filter((p) => p.id !== id) }, changes);
       },
 
+      bringPlaylistBack(playlist, at) {
+        const { playlists, folders } = get();
+        if (playlists.some((p) => p.id === playlist.id)) return;
+        // Its folder may have gone meanwhile.
+        const filed = !!playlist.folderId && folders.some((f) => f.id === playlist.folderId);
+        const next = [...playlists];
+        next.splice(Math.max(0, Math.min(at, next.length)), 0, filed || !playlist.folderId ? playlist : { ...playlist, folderId: undefined });
+        // Newer than its deletion, all of it: the other devices take it back as well (lib/deletion-sync.ts).
+        withChanges(set, get, { playlists: next }, [
+          { kind: "add", group: "playlists", id: playlist.id },
+          { kind: "edit", group: "order", id: playlist.id },
+          ...(playlist.cover ? [{ kind: "edit", group: "cover", id: playlist.id } as DeletionChange] : []),
+          ...(playlist.pinned ? [{ kind: "edit", group: "pin", id: playlist.id } as DeletionChange] : []),
+          ...(filed ? [{ kind: "edit", group: "folder", id: playlist.id } as DeletionChange] : []),
+          ...playlist.tracks.map((t): DeletionChange => ({ kind: "add", group: "tracks", id: t.id, parent: playlist.id })),
+        ]);
+      },
+
       addToPlaylist(playlistId, track) {
         // Once per song: another copy of one already in it (the server's of a local file) is the same song.
         const key = songKey(track.id);
@@ -267,6 +329,17 @@ export const useLibrary = create<LibraryState>()(
         withChanges(set, get, { playlists },
           [{ kind: "add", group: "tracks", id: track.id, parent: playlistId }]);
         return true;
+      },
+
+      addAllToPlaylist(playlistId, tracks) {
+        const target = get().playlists.find((p) => p.id === playlistId);
+        if (!target) return 0;
+        const have = new Set(target.tracks.map((t) => songKey(t.id)));
+        const fresh = tracks.filter((t) => !have.has(songKey(t.id)) && !!have.add(songKey(t.id)));
+        if (!fresh.length) return 0;
+        withChanges(set, get, { playlists: get().playlists.map((p) => (p.id === playlistId ? { ...p, tracks: [...p.tracks, ...fresh] } : p)) },
+          fresh.map((t): DeletionChange => ({ kind: "add", group: "tracks", id: t.id, parent: playlistId })));
+        return fresh.length;
       },
 
       setPlaylistTracks(playlistId, tracks) {
@@ -319,6 +392,16 @@ export const useLibrary = create<LibraryState>()(
         }, [{ kind: "delete", group: "tracks", id: trackId, parent: playlistId }]);
       },
 
+      removeAllFromPlaylist(playlistId, trackIds) {
+        const target = get().playlists.find((p) => p.id === playlistId);
+        const ids = new Set(trackIds);
+        const gone = target?.tracks.filter((t) => ids.has(t.id)) ?? [];
+        if (!gone.length) return;
+        withChanges(set, get, {
+          playlists: get().playlists.map((p) => (p.id === playlistId ? { ...p, tracks: p.tracks.filter((t) => !ids.has(t.id)) } : p)),
+        }, gone.map((t): DeletionChange => ({ kind: "delete", group: "tracks", id: t.id, parent: playlistId })));
+      },
+
       getPlaylist(id) {
         return get().playlists.find((p) => p.id === id) ?? null;
       },
@@ -343,6 +426,18 @@ export const useLibrary = create<LibraryState>()(
           folders: get().folders.filter((f) => f.id !== id),
           playlists: get().playlists.map((p) => (p.folderId === id ? { ...p, folderId: undefined } : p)),
         }, [{ kind: "delete", group: "folders", id }]);
+      },
+
+      bringFolderBack(folder, at, playlistIds) {
+        const { folders, playlists } = get();
+        if (folders.some((f) => f.id === folder.id)) return;
+        const next = [...folders];
+        next.splice(Math.max(0, Math.min(at, next.length)), 0, folder);
+        const back = playlists.filter((p) => playlistIds.includes(p.id) && !p.folderId).map((p) => p.id);
+        withChanges(set, get, { folders: next, playlists: playlists.map((p) => (back.includes(p.id) ? { ...p, folderId: folder.id } : p)) }, [
+          { kind: "add", group: "folders", id: folder.id },
+          ...back.map((id): DeletionChange => ({ kind: "edit", group: "folder", id })),
+        ]);
       },
 
       setPlaylistFolder(playlistId: string, folderId: string | null) {
@@ -436,6 +531,19 @@ export const useLibrary = create<LibraryState>()(
           } as unknown as LibraryState;
         }
         return state as unknown as LibraryState;
+      },
+      merge: (persisted, current) => {
+        const s = savedState(persisted, current);
+        return {
+          ...current,
+          ...s,
+          liked: onlySongs(s.liked),
+          history: onlySongs(s.history),
+          playlists: withTexts<Playlist>(s.playlists, "id", "name").map((p) => ({ ...p, tracks: onlySongs(p.tracks) })),
+          folders: withTexts<LibraryFolder>(s.folders, "id", "name"),
+          followedArtists: withTexts<FollowedArtist>(s.followedArtists, "id", "name"),
+          downloads: Object.fromEntries(Object.entries(s.downloads ?? {}).filter(([, item]) => onlySongs([item?.track]).length)),
+        };
       },
     }
   )

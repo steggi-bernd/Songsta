@@ -14,7 +14,7 @@ Existing measured desktop history is retained and can be shared. Old phone plays
 
 Profile access grants are bound to the authenticated login as well as the device ID. Changing an app's client version keeps access; a different login cannot reuse a granted device ID. Grants from versions without this binding require the profile password once again. When a device gives the password again after signing in anew, its older grants for that profile are removed instead of staying listed beside the new one; other devices keep theirs. Concurrent grants and revocations are committed individually so that neither overwrites the other.
 
-Song DNA reaches the phones through the merged `dna` document: for each song a computer compared, the songs it shares passages with and where. Only computers compare songs; phones read the document. With a service from before it, Song DNA stays on the computers.
+The shared passages that *Sounds like* shows reach the phones through the merged `dna` document: for each song a computer compared, the songs it shares passages with and where. Only computers compare songs; phones read the document. With a service from before it, the passages stay on the computers.
 
 ## Running it
 
@@ -37,6 +37,7 @@ docker compose pull && docker compose up -d
 | `JELLYFIN_URL` | `http://jellyfin:8096` | how the service reaches Jellyfin on that network |
 | `DATA_PATH` | `./data` | where the documents live; must be writable by user 1000 |
 | `SYNC_PORT` | `8196` | the port on your network |
+| `TZ` | `UTC` | your time zone, such as `Europe/Berlin`: Replay counts what the rooms play by its days and hours |
 | `SONGSTA_SYNC_TAG` | `latest` | which release's image: `latest`, or a version such as `1.6.0` |
 
 The apps look for it on the same host as your Jellyfin server, on port 8196. Somewhere else: enter its address in the app's settings.
@@ -123,7 +124,7 @@ The bridge exposes Songsta's own `/v1/ha` protocol. The companion integration is
 
 The bridge keeps queues on the sync service and uses revocable song tickets for streams and covers. New Replay contributions use time in reported playing states; old full-length estimates remain marked as estimates. Configure the service process's time zone consistently when local hour/day statistics matter. Unlinking revokes the integration key and pending requests; changing the owner also revokes old song tickets. A speaker may still hold bytes it already buffered.
 
-The service modules must ship together: `server.mjs`, `ha.mjs`, `ha-replay.mjs`, `playback.mjs` and `integrations.mjs`. See the [bridge test report](../docs/HA-PLUGIN-PRUEFUNG.md) and [translation audit](../docs/FEHLENDE-UEBERSETZUNGEN.md) (German) for tested behavior and remaining integration checks.
+The service modules must ship together: `server.mjs`, `ha.mjs`, `ha-replay.mjs`, `playback.mjs`, `queue-rules.mjs` and `integrations.mjs`. `queue-rules.mjs` is made from the apps' own queue rules (`node scripts/room-rules.mjs`), so a room's queue, its branches and shuffle work as on the computer and the phone. See the [bridge test report](../docs/HA-PLUGIN-PRUEFUNG.md) and [translation audit](../docs/FEHLENDE-UEBERSETZUNGEN.md) (German) for tested behavior and remaining integration checks.
 
 ## Shared playback core and integration API
 

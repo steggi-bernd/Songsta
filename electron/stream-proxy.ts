@@ -10,9 +10,11 @@ import path from "path";
 import type { AddressInfo } from "net";
 import { fetchStream as fetchJellyfinStream } from "./jellyfin";
 import { fetchStream as fetchSubsonicStream } from "./subsonic";
-import { localStreamPath } from "./local-library";
+import { localStreamPath, lookForSong } from "./local-library";
 import { servedPathFor } from "./transcode";
+import { repairedFile } from "./repaired-files";
 import { scanPacer } from "./server-line";
+import { songStore } from "./song-store";
 
 const PASSTHROUGH_HEADERS = ["content-type", "content-length", "content-range", "accept-ranges"];
 
@@ -81,16 +83,16 @@ export function proxyUrlForLocalTrack(localId: string): string | null {
 /* Jellyfin items stream through the proxy as well: the main process holds
  * the server token (it never reaches the renderer), and plain-http LAN
  * servers play without opening the renderer's CSP to arbitrary hosts. */
-export function proxyUrlForJellyfin(trackId: string): string | null {
+export function proxyUrlForJellyfin(trackId: string, kbps = 0): string | null {
   if (!proxyPort) return null;
   const itemId = trackId.replace(/^jf:/, "");
-  return `http://127.0.0.1:${proxyPort}/?jf=${encodeURIComponent(itemId)}`;
+  return `http://127.0.0.1:${proxyPort}/?jf=${encodeURIComponent(itemId)}${kbps ? `&kbps=${kbps}` : ""}`;
 }
 
 /* Navidrome/Subsonic songs take the same route as Jellyfin items. */
-export function proxyUrlForSubsonic(trackId: string): string | null {
+export function proxyUrlForSubsonic(trackId: string, kbps = 0): string | null {
   if (!proxyPort) return null;
-  return `http://127.0.0.1:${proxyPort}/?ss=${encodeURIComponent(trackId.replace(/^ss:/, ""))}`;
+  return `http://127.0.0.1:${proxyPort}/?ss=${encodeURIComponent(trackId.replace(/^ss:/, ""))}${kbps ? `&kbps=${kbps}` : ""}`;
 }
 
 /**
@@ -120,6 +122,12 @@ export function proxyUrlForPeer(address: string): string | null {
   return `http://127.0.0.1:${proxyPort}/?peer=${encodeURIComponent(address)}`;
 }
 
+/* A song whose own file the player couldn't read: its copy written anew (repaired.ts), found by its id. */
+export function proxyUrlForRepaired(trackId: string): string | null {
+  if (!proxyPort || !repairedFile(trackId)) return null;
+  return `http://127.0.0.1:${proxyPort}/?fixed=${encodeURIComponent(trackId)}`;
+}
+
 const LOCAL_MIME: Record<string, string> = {
   ".mp3": "audio/mpeg",
   ".m4a": "audio/mp4",
@@ -134,10 +142,14 @@ const LOCAL_MIME: Record<string, string> = {
   ".wma": "audio/x-ms-wma",
 };
 
-function serveLocalFile(id: string, range: string | undefined, res: http.ServerResponse): void {
+async function serveLocalFile(id: string, range: string | undefined, res: http.ServerResponse): Promise<void> {
+  await lookForSong(id);
   // Formats Chromium can't decode are served from their converted FLAC.
   const original = localStreamPath(id);
-  const filePath = original ? servedPathFor(original) : null;
+  serveFile(original ? servedPathFor(original) : null, range, res);
+}
+
+function serveFile(filePath: string | null, range: string | undefined, res: http.ServerResponse, type?: string): void {
   if (!filePath) {
     res.writeHead(404);
     res.end("local file missing");
@@ -156,7 +168,7 @@ function serveLocalFile(id: string, range: string | undefined, res: http.ServerR
     "Access-Control-Allow-Origin": "*",
     "Cache-Control": "no-store",
     "Accept-Ranges": "bytes",
-    "Content-Type": LOCAL_MIME[path.extname(filePath).toLowerCase()] ?? "audio/mpeg",
+    "Content-Type": type || (LOCAL_MIME[path.extname(filePath).toLowerCase()] ?? "audio/mpeg"),
   };
 
   // Range support is what makes seeking work: the media element re-requests
@@ -216,6 +228,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       await pipeUpstream(await ask(req.headers.range), "a phone's song", res, undefined, ask);
       return;
     }
+    const fixed = url.searchParams.get("fixed");
+    if (fixed !== null) {
+      serveFile(repairedFile(fixed), req.headers.range, res);
+      return;
+    }
     if (!localId && !jellyfinId && !subsonicId) {
       res.writeHead(400);
       res.end("missing id");
@@ -223,16 +240,27 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     }
     const range = req.headers.range;
     if (localId) {
-      serveLocalFile(localId, range, res);
+      void serveLocalFile(localId, range, res);
       return;
     }
     const scope = url.searchParams.get("analysis") || undefined;
+    // A song that was heard before lies on this computer, and one being heard is put there (stream-library.ts).
+    const store = songStore();
+    const trackId = jellyfinId ? `jf:${jellyfinId}` : `ss:${subsonicId}`;
+    const asked = Math.max(0, Math.min(320, Math.round(Number(url.searchParams.get("kbps")) || 0)));
+    const kept = scope ? store?.whole(trackId, scope) : null;
+    if (kept) {
+      serveFile(kept.file, range, res, kept.type);
+      return;
+    }
+    if (!scope && store && (await store.serve(trackId, asked, range, res))) return;
+    const kbps = scope ? (store?.scanKbps(trackId) ?? 0) : asked;
     const ctrl = new AbortController();
     res.once("close", () => ctrl.abort());
     const ask = (wanted: string | undefined) =>
-      jellyfinId ? fetchJellyfinStream(jellyfinId, wanted, scope, ctrl.signal) : fetchSubsonicStream(subsonicId as string, wanted, scope, ctrl.signal);
+      jellyfinId ? fetchJellyfinStream(jellyfinId, wanted, scope, ctrl.signal, kbps) : fetchSubsonicStream(subsonicId as string, wanted, scope, ctrl.signal, kbps);
     // The passage scan's reads give way to listening for a moment (server-line.ts).
-    await pipeUpstream(await ask(range), jellyfinId ? `jf:${jellyfinId}` : `ss:${subsonicId}`, res, scope ? scanPacer() : undefined, ask);
+    await pipeUpstream(await ask(range), trackId, res, scope ? scanPacer() : undefined, ask);
   } catch (err) {
     console.warn("[bytune] proxy error:", err instanceof Error ? err.message : err);
     // Once the head has gone out no 502 can follow: the answer is broken off, so the player sees it end and

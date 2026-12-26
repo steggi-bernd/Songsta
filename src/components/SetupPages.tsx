@@ -67,7 +67,7 @@ function AnalysisPage({ onStart, onLater }: { onStart: () => void; onLater: () =
         <AudioLines className="h-7 w-7" />
       </span>
       <h1 className="mt-5 font-display text-[34px] font-extrabold tracking-[-0.03em] text-ink-hi">{T("Measure your music once?")}</h1>
-      <p className="mt-2 text-[15px] leading-relaxed text-ink-dim">{T("Tempo, key and energy of every song make Klingt wie, mixes that flow and smooth transitions work. The first time takes a while for a big library; it runs in the background, and you can pause it in Settings → Library.")}</p>
+      <p className="mt-2 text-[15px] leading-relaxed text-ink-dim">{T("Tempo, key and energy of every song make Song DNA, mixes that flow and smooth transitions work. The first time takes a while for a big library; it runs in the background, and you can pause it in Settings → Library.")}</p>
       {a.total > 0 && (
         <p className="mt-4 text-[15px] font-semibold text-ink-hi">{T("{count} songs, about {time} the first time.", { count: a.total.toLocaleString(textLocale()), time: fmtDuration(a.left) })}</p>
       )}

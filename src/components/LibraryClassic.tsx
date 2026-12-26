@@ -1,19 +1,27 @@
 /**
  * The Your Library page from before 2026-11-21, for Settings → Home with your library off: a wall of the
  * library's covers behind its name and numbers and "Jump back in" (LibraryHead), and the albums that
- * joined last beside the library by genre (LibraryShelves). The tiles under the head are LibraryTiles
- * (LibraryFront.tsx) in their classic size.
+ * joined last beside the library by genre (LibraryShelves), with big tiles between them (LibraryTiles).
  */
-import { useMemo } from "react";
-import { Pause, Play } from "lucide-react";
-import { useLibraryGenres, useLibraryIndex } from "../lib/catalogIndex";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { Download, FolderOpen, Pause, Play } from "lucide-react";
+import { useLibraryGenres, useLibraryIndex, type LibAlbum } from "../lib/catalogIndex";
+import { albumMenuItems, likedMenuItems, menuAt } from "../lib/collectionMenu";
 import { plural } from "../lib/format";
-import { T } from "../lib/i18n";
+import { T, textLocale } from "../lib/i18n";
 import { useLibrary } from "../stores/library";
 import { usePlayer } from "../stores/player";
 import { useUI } from "../stores/ui";
 import { CoverWall, FitLine, fmtLong } from "./LibraryFront";
 import { Artwork } from "./primitives";
+
+const DAY = 86_400_000;
+
+/** A week's listening: "53 hrs", "45 min". */
+function fmtWeek(ms: number): string {
+  const hours = ms / 3_600_000;
+  return hours >= 1 ? T("{hours} hrs", { hours: Math.round(hours) }) : T("{minutes} min", { minutes: Math.max(1, Math.round(ms / 60_000)) });
+}
 
 function Count({ value, label }: { value: string; label: string }) {
   return (
@@ -31,7 +39,6 @@ export function LibraryHead() {
   const { albums, tracks } = useLibraryIndex();
   const playlists = useLibrary((s) => s.playlists);
   const history = useLibrary((s) => s.history);
-  const navigate = useUI((s) => s.navigate);
   const current = usePlayer((s) => s.queue[s.index] ?? null);
   const playing = usePlayer((s) => s.playing);
 
@@ -64,9 +71,9 @@ export function LibraryHead() {
           </h1>
           <div className="flex items-end gap-7 flex-wrap mt-6">
             <div className="flex-1 basis-[300px] min-w-0 flex gap-x-8 gap-y-3 flex-wrap">
-              <Count value={albums.length.toLocaleString()} label={T("ALBUMS")} />
-              <Count value={tracks.length.toLocaleString()} label={T("SONGS")} />
-              <Count value={playlists.length.toLocaleString()} label={T("PLAYLISTS")} />
+              <Count value={albums.length.toLocaleString(textLocale())} label={T("ALBUMS")} />
+              <Count value={tracks.length.toLocaleString(textLocale())} label={T("SONGS")} />
+              <Count value={playlists.length.toLocaleString(textLocale())} label={T("PLAYLISTS")} />
               {seconds > 0 && <Count value={fmtLong(seconds)} label={T("OF MUSIC")} />}
             </div>
             {back && (
@@ -94,6 +101,196 @@ export function LibraryHead() {
             )}
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/** One cover per album: a server gives every song of an album its own picture address. */
+function albumCovers(tracks: { album?: string; title: string; thumb: string }[], count: number): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const t of tracks) {
+    const album = (t.album || t.title).toLowerCase();
+    if (!t.thumb || seen.has(album)) continue;
+    seen.add(album);
+    out.push(t.thumb);
+    if (out.length === count) break;
+  }
+  return out;
+}
+
+interface WeekAlbum {
+  key: string;
+  name: string;
+  artist: string;
+  plays: number;
+}
+
+/**
+ * This week's listening: the time from Replay's days, and the albums by how often their songs were
+ * played, from the listening history. Nothing when nothing played.
+ */
+function useThisWeek(): { ms: number; albums: WeekAlbum[]; loaded: boolean } {
+  const [state, setState] = useState<{ ms: number; albums: WeekAlbum[]; loaded: boolean }>({ ms: 0, albums: [], loaded: false });
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const since = new Date(Date.now() - 6 * DAY);
+      since.setHours(0, 0, 0, 0);
+      const sinceDay = `${since.getFullYear()}-${String(since.getMonth() + 1).padStart(2, "0")}-${String(since.getDate()).padStart(2, "0")}`;
+      let ms = 0;
+      for (const period of since.getMonth() === new Date().getMonth() ? ["month"] : ["month", "lastMonth"]) {
+        const res = (await window.bytune?.statsSummary(period).catch(() => null)) as { days?: { date: string; ms: number }[] } | null;
+        for (const d of res?.days ?? []) if (d.date >= sinceDay) ms += d.ms;
+      }
+      const byAlbum = new Map<string, WeekAlbum>();
+      let before: number | undefined;
+      for (let page = 0; page < 6; page++) {
+        const res = await window.bytune?.listensPage(before, 200).catch(() => null);
+        if (!res?.listens.length) break;
+        for (const l of res.listens) {
+          if (l.at < since.getTime() || !l.album) continue;
+          const key = `${l.album.toLowerCase()}|${l.artist.toLowerCase()}`;
+          const row = byAlbum.get(key) ?? { key, name: l.album, artist: l.artist, plays: 0 };
+          row.plays += 1;
+          byAlbum.set(key, row);
+        }
+        const last = res.listens[res.listens.length - 1];
+        if (!res.more || last.at < since.getTime()) break;
+        before = last.at;
+      }
+      if (alive) setState({ ms, albums: [...byAlbum.values()].sort((a, b) => b.plays - a.plays).slice(0, 3), loaded: true });
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return state;
+}
+
+/** The albums by title and artist, and by title alone, for names that come from the listening history. */
+function useAlbumFinder(albums: LibAlbum[]): Map<string, LibAlbum> {
+  return useMemo(() => {
+    const map = new Map<string, LibAlbum>();
+    for (const a of albums) {
+      map.set(`${a.title.toLowerCase()}|${a.artist.toLowerCase()}`, a);
+      if (!map.has(a.title.toLowerCase())) map.set(a.title.toLowerCase(), a);
+    }
+    return map;
+  }, [albums]);
+}
+
+/**
+ * Under the page's head: Liked Songs with its newest covers, what played this week, and big boxes for Downloads and
+ * Local Music. Home had smaller ones too until 2026-12-25 (the user: "geben an der Stelle einfach keinen Mehrwert").
+ */
+export function LibraryTiles({ downloaded }: { downloaded: number }) {
+  const { albums } = useLibraryIndex();
+  const liked = useLibrary((s) => s.liked);
+  const navigate = useUI((s) => s.navigate);
+  const week = useThisWeek();
+  const albumByKey = useAlbumFinder(albums);
+  const likedCovers = useMemo(() => albumCovers(liked, 3), [liked]);
+  const maxPlays = Math.max(1, ...week.albums.map((a) => a.plays));
+
+  // The Liked Songs tile scales its title and covers with its own width: one line, whatever the language.
+  const likedTile: CSSProperties = {
+    containerType: "inline-size",
+    background: "linear-gradient(135deg, rgb(var(--accent)) 0%, rgb(var(--accent) / 0.55) 55%, rgb(var(--accent) / 0.2) 100%), #17121f",
+  };
+  const coverSize = (px: number, share: number): string => `min(${px}px, ${share}cqi)`;
+
+  return (
+    <div className="flex gap-[18px] flex-wrap mt-5">
+      {/* Liked Songs: the accent, with its newest covers thrown on — the tile opens it, its round button plays it. */}
+      <div className="relative flex-[5_1_340px] min-w-0 h-[280px] rounded-[20px] overflow-hidden" style={likedTile}>
+        <button onClick={() => navigate({ name: "library", param: "liked" })} onContextMenu={menuAt(() => likedMenuItems())} aria-label={T("Liked Songs")} className="absolute inset-0 text-left hover:brightness-105 transition-[filter]">
+          {/* The newest covers as a small fan in the upper right: never behind the words. */}
+          {likedCovers[1] && (
+            <img src={likedCovers[1]} alt="" className="absolute rounded-[10px] object-cover shadow-[0_18px_40px_rgba(0,0,0,0.45)]" style={{ width: coverSize(118, 21), height: coverSize(118, 21), right: "31cqi", top: "9%", transform: "rotate(-12deg)" }} />
+          )}
+          {likedCovers[2] && (
+            <img src={likedCovers[2]} alt="" className="absolute rounded-[10px] object-cover shadow-[0_18px_40px_rgba(0,0,0,0.45)]" style={{ width: coverSize(118, 21), height: coverSize(118, 21), right: "4cqi", top: "5%", transform: "rotate(10deg)" }} />
+          )}
+          {likedCovers[0] && (
+            <img src={likedCovers[0]} alt="" className="absolute rounded-[12px] object-cover shadow-[0_24px_50px_rgba(0,0,0,0.55)]" style={{ width: coverSize(146, 26), height: coverSize(146, 26), right: "16cqi", top: "13%", transform: "rotate(-3deg)" }} />
+          )}
+          <span className="absolute left-[24px] right-[100px] bottom-[22px]">
+            {/* The count on a dark pill: readable on any accent and over any cover. */}
+            <span className="inline-flex max-w-full rounded-full bg-[#0b0b0d]/75 backdrop-blur-sm px-3 py-[5px] mb-2 text-[12.5px] font-semibold text-white/90 shadow-[0_4px_14px_rgba(0,0,0,0.25)]">
+              <span className="truncate">
+                {liked.length ? T("{count} · newest: {title}", { count: plural(liked.length, T("song"), T("songs")), title: liked[0].title }) : T("Nothing liked yet")}
+              </span>
+            </span>
+            <FitLine text={T("Liked Songs")} max={62} min={22} className="font-black tracking-[-0.05em] leading-[1.1] text-[#0b0b0d]" />
+          </span>
+        </button>
+        {liked.length > 0 && (
+          <button
+            onClick={() => usePlayer.getState().playAll(liked)}
+            title={T("Play Liked Songs")}
+            aria-label={T("Play Liked Songs")}
+            className="absolute right-[22px] bottom-[22px] w-[60px] h-[60px] rounded-full bg-[#0b0b0d] text-white grid place-items-center hover:scale-105 active:scale-95 transition-transform"
+          >
+            <Play className="w-[22px] h-[22px] fill-current" />
+          </button>
+        )}
+      </div>
+
+      {/* This week: the three albums played most, each row filled as far as its plays reach. */}
+      <div className="flex-[4_1_300px] min-w-0 h-[280px] rounded-[20px] bg-[#141418] px-5 pt-5 pb-4 flex flex-col">
+        <div className="flex items-baseline gap-3 px-1">
+          <span className="text-[22px] font-black tracking-[-0.02em] text-white flex-1 truncate">{T("This week")}</span>
+          {week.ms > 0 && <span className="text-[13px] font-semibold text-zinc-400 whitespace-nowrap">{fmtWeek(week.ms)}</span>}
+        </div>
+        <div className="flex flex-col gap-2 mt-3.5">
+          {week.albums.map((a, i) => {
+            // The album's own page when the library has it, else Replay, where the listening is.
+            const album = albumByKey.get(a.key) ?? albumByKey.get(a.name.toLowerCase());
+            return (
+              <button
+                key={a.key}
+                onClick={() => navigate(album ? { name: "album", param: album.route } : { name: "replay" })}
+                onContextMenu={album && menuAt(() => albumMenuItems(album))}
+                title={`${a.name} · ${a.artist}`}
+                className="group relative flex items-center gap-3 text-left rounded-xl p-1.5 pr-3 overflow-hidden bg-white/[0.03] hover:bg-white/[0.06] transition-colors"
+              >
+                <span aria-hidden className="absolute inset-y-0 left-0 bg-accent/[0.14] transition-[width] duration-500" style={{ width: `${Math.max(12, (a.plays / maxPlays) * 100)}%` }} />
+                <Artwork src={album?.thumb ?? ""} className="relative w-[46px] h-[46px] shrink-0" rounded="rounded-lg" alt="" />
+                <span className="relative flex-1 min-w-0">
+                  <span className="block text-[14px] font-bold text-white truncate">{a.name}</span>
+                  <span className="block text-[12px] text-zinc-400 truncate mt-0.5">{[a.artist, plural(a.plays, T("play"), T("plays"))].filter(Boolean).join(" · ")}</span>
+                </span>
+                <span className={`relative text-[13px] font-black tabular-nums ${i === 0 ? "text-accent" : "text-zinc-500"}`}>{i + 1}</span>
+              </button>
+            );
+          })}
+        </div>
+        {week.loaded && week.albums.length === 0 && (
+          <p className="text-[13.5px] text-zinc-400 mt-3 px-1">
+            {/* Time counted but no songs: the listening history was cleared since. */}
+            {week.ms > 0 ? T("This week's songs aren't in your listening history.") : T("Nothing played this week yet. What you play shows up here.")}
+          </p>
+        )}
+      </div>
+
+      {/* Downloads and Local Music. */}
+      <div className="flex-[3_1_220px] min-w-0 flex flex-col gap-[18px]">
+        <button onClick={() => navigate({ name: "library", param: "downloaded" })} className="flex-1 min-h-[131px] rounded-[20px] px-5 py-[18px] flex flex-col justify-between text-left hover:brightness-110 transition-[filter]" style={{ background: "linear-gradient(140deg, #0f766e, #134e4a)" }}>
+          <Download className="w-[26px] h-[26px] text-white" />
+          <span>
+            <span className="block text-[24px] font-black tracking-[-0.03em] text-white">{T("Downloads")}</span>
+            <span className="block text-[12px] font-semibold text-white/75">{downloaded ? T("{count} ready offline", { count: plural(downloaded, T("song"), T("songs")) }) : T("Nothing downloaded yet")}</span>
+          </span>
+        </button>
+        <button onClick={() => navigate({ name: "local" })} className="flex-1 min-h-[131px] rounded-[20px] px-5 py-[18px] flex flex-col justify-between text-left hover:brightness-110 transition-[filter]" style={{ background: "linear-gradient(140deg, #b45309, #7c2d12)" }}>
+          <FolderOpen className="w-[26px] h-[26px] text-white" />
+          <span>
+            <span className="block text-[24px] font-black tracking-[-0.03em] text-white">{T("Local Music")}</span>
+            <span className="block text-[12px] font-semibold text-white/75">{T("On this device")}</span>
+          </span>
+        </button>
       </div>
     </div>
   );
@@ -128,6 +325,7 @@ export function LibraryShelves() {
               <button
                 key={a.key}
                 onClick={() => navigate({ name: "album", param: a.route })}
+                onContextMenu={menuAt(() => albumMenuItems(a))}
                 title={`${a.title} · ${a.artist}`}
                 className="block rounded-[10px] overflow-hidden shadow-[0_18px_40px_-12px_rgba(0,0,0,0.85)] transition-[transform,box-shadow] duration-200 hover:-translate-y-1.5 hover:shadow-[0_26px_50px_-12px_rgba(0,0,0,0.95)]"
                 style={{ rotate: `${turns[i]}deg` }}

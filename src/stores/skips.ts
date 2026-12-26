@@ -7,6 +7,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { storage } from "../lib/persist";
+import { takeBack } from "../lib/savedState";
 import { isEarlySkip, skipWeight } from "../lib/skipRules";
 import { songKey } from "./catalog";
 import { usePlayer } from "./player";
@@ -39,7 +40,7 @@ export const useSkips = create<SkipsState>()(
       },
       forget: () => set({ skips: {} }),
     }),
-    { name: "skips", storage: createJSONStorage(() => storage), version: 1, partialize: (s) => ({ skips: s.skips }) as SkipsState }
+    { name: "skips", storage: createJSONStorage(() => storage), version: 1, merge: takeBack, partialize: (s) => ({ skips: s.skips }) as SkipsState }
   )
 );
 

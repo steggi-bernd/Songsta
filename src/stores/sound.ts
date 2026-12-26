@@ -24,6 +24,9 @@ interface SoundState {
   noteMeasured(id: string, facts: SoundFacts): void;
 }
 
+/** For what asks for the facts only at times: always the same none. */
+export const NO_FACTS: Record<string, SoundFacts> = {};
+
 export type SkipReason = "unreadable" | "refused" | "short";
 
 let loadRound = 0;

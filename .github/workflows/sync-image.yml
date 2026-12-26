@@ -89,7 +89,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p out/songsta-sync
-          cp sync-server/Dockerfile sync-server/README.md sync-server/INTEGRATIONS.md sync-server/docker-compose.yml sync-server/server.mjs sync-server/ha.mjs sync-server/ha-replay.mjs sync-server/playback.mjs sync-server/integrations.mjs out/songsta-sync/
+          cp sync-server/Dockerfile sync-server/README.md sync-server/INTEGRATIONS.md sync-server/docker-compose.yml sync-server/server.mjs sync-server/ha.mjs sync-server/ha-replay.mjs sync-server/playback.mjs sync-server/queue-rules.mjs sync-server/integrations.mjs out/songsta-sync/
           (cd out && zip -r ../songsta-sync.zip songsta-sync)
           zip -r songsta-home-assistant.zip custom_components/songsta
           # The release (often still a draft) is made after the tag is pushed.

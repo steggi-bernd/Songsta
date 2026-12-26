@@ -14,6 +14,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { storage } from "../lib/persist";
+import { takeBack } from "../lib/savedState";
 
 /** More new albums than this in one look are a source joining, not albums added. */
 export const MANY_AT_ONCE = 60;
@@ -52,6 +53,6 @@ export const useAlbumsSeen = create<AlbumsSeenState>()(
         if (next) set(next);
       },
     }),
-    { name: "albums-seen", storage: createJSONStorage(() => storage), version: 1, partialize: (s) => ({ seen: s.seen, started: s.started }) }
+    { name: "albums-seen", storage: createJSONStorage(() => storage), version: 1, merge: takeBack, partialize: (s) => ({ seen: s.seen, started: s.started }) }
   )
 );

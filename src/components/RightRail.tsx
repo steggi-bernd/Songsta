@@ -11,8 +11,8 @@
  * underline treatment, X returns to details). Lyrics live in the centre pane
  * (see LyricsCenter.tsx), not here.
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AudioLines, ChevronDown, ChevronRight, ChevronUp, Music2, Smartphone, Split, X, Shuffle } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AudioLines, ChevronDown, ChevronRight, ListPlus, Music2, Smartphone, Split, X, Shuffle } from "lucide-react";
 import { useCatalog } from "../stores/catalog";
 import { usePlayer } from "../stores/player";
 import { useUI } from "../stores/ui";
@@ -20,9 +20,15 @@ import { isElsewhere, useAvailabilityCheck } from "../stores/availability";
 import { ownPhone } from "../lib/homeSync";
 import { elsewhereLine } from "../lib/songPlace";
 import { Artwork, EqBars, IconBtn } from "./primitives";
-import { handRows } from "../lib/queueSections";
-import { draggedCollection, draggedTrack, dragHasCollection, dragHasQueueRow, dragHasTrack, readQueueIndex, readTrack, useDrag } from "../lib/dnd";
-import { branchOffAfterDrop } from "../lib/trackActions";
+import { handRows, listRows, nextRows, type HandRow } from "../lib/queueSections";
+import { bringIntoView } from "../lib/bringIntoView";
+import { useRowWindow } from "../lib/rowWindow";
+import { BranchLine } from "./BranchLine";
+import { draggedCollection, draggedSeveral, draggedTrack, dragHasCollection, dragHasQueueRow, dragHasTrack, readQueueIndex, readTrack, useDrag } from "../lib/dnd";
+import { branchOffAfterDrop, saveQueueAsPlaylist } from "../lib/trackActions";
+import { queueToKeep } from "../lib/queueToKeep";
+import { clearAskedFor, clearQueue } from "../lib/undo";
+import { countText } from "../lib/counts";
 import { fmtTime } from "../lib/format";
 import { useArtistAbout } from "../lib/artistAbout";
 import { useArtistImages, useSongInfo } from "../lib/songInfo";
@@ -41,6 +47,7 @@ import { drawnFrom } from "../lib/queueAhead";
 import { usePlayingFrom } from "../lib/recentlyPlayed";
 import { songKey } from "../stores/catalog";
 import { useCanvas } from "../lib/canvas";
+import { creditText, factsText, releasedText } from "../lib/aboutTexts";
 import { T } from "../lib/i18n";
 
 /** The queue's "Now playing" row — draggable like every other song row. */
@@ -185,6 +192,12 @@ function useQueueDrop(tail: () => number) {
     }
     const track = readTrack(e);
     if (!track) return;
+    const several = draggedSeveral();
+    if (several) {
+      usePlayer.getState().insertInQueue(several, insertAt);
+      useUI.getState().toast(T("{songs} added to the queue", { songs: countText(several.length, "song") }));
+      return;
+    }
     usePlayer.getState().insertInQueue([track], insertAt);
     // From a list: the toast offers to go on with the rest of that list behind it.
     const drag = draggedTrack();
@@ -239,6 +252,52 @@ function ByItselfLine() {
   );
 }
 
+/** A queue row with the gap under it. */
+const QUEUE_ROW_PX = 50;
+
+/**
+ * Songs of the queue one under the other, a dropped branch's line among them, all of one height: of many only the
+ * ones in sight are on the page (lib/rowWindow.ts). With 2,500 songs waiting the panel took 0.6 s to open.
+ */
+function QueueRows({ rows, draw }: { rows: HandRow<Track>[]; draw: (row: HandRow<Track>) => ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const { from, to } = useRowWindow(rows.length, QUEUE_ROW_PX, box);
+  return (
+    <div ref={box} style={{ paddingTop: from * QUEUE_ROW_PX, paddingBottom: (rows.length - to) * QUEUE_ROW_PX }}>
+      {rows.slice(from, to).map(draw)}
+    </div>
+  );
+}
+
+/** Rows of the queue as they're drawn: the songs of one kind of place together, a line of another height on its own. */
+function runsOf(rows: HandRow<Track>[]): HandRow<Track>[][] {
+  const runs: HandRow<Track>[][] = [];
+  for (const row of rows) {
+    const last = runs[runs.length - 1];
+    if (row.kind === "song" && last?.[0].kind === "song") last.push(row);
+    else runs.push([row]);
+  }
+  return runs;
+}
+
+/**
+ * What's asked for while the queue is open shows at once: scrolled down in it, a branch or a song added further up
+ * went unseen, as the list keeps its place on the screen. A list started anew shows from its top.
+ */
+function useQueueShown(scroller: React.RefObject<HTMLDivElement | null>): void {
+  useEffect(
+    () =>
+      usePlayer.subscribe((s, prev) => {
+        if (s.queue === prev.queue || !scroller.current) return;
+        const added = s.branches.find((b) => !prev.branches.some((was) => was.name === b.name && was.ids.length >= b.ids.length));
+        if (added) bringIntoView(`[data-queue-panel] [data-branch="${CSS.escape(added.name)}"]`);
+        else if (s.queue[s.index]?.id !== prev.queue[prev.index]?.id && !s.queue.includes(prev.queue[prev.index])) scroller.current.scrollTop = 0;
+        else if (s.index === prev.index && s.lineEnd > Math.max(prev.lineEnd, s.index + 1)) bringIntoView(`[data-queue-panel] [data-queue-at="${s.lineEnd - 1}"]`);
+      }),
+    [scroller]
+  );
+}
+
 /** Exported for the fullscreen player's Queue view — the same sheet, data
     and behavior as the right-rail queue; only the mount point differs. */
 export function QueuePanel({ onClose }: { onClose: () => void }) {
@@ -256,32 +315,52 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
   const lineEnd = usePlayer((s) => s.lineEnd);
   const branches = usePlayer((s) => s.branches);
   const [openBranches, setOpenBranches] = useState<ReadonlySet<string>>(new Set());
-  const handEnd = Math.min(queue.length, Math.max(index + 1, lineEnd));
-  const hand = handRows(queue, index, lineEnd, branches, openBranches);
+  const hand = useMemo(() => handRows(queue, index, lineEnd, branches, openBranches), [queue, index, lineEnd, branches, openBranches]);
   const drawn = usePlayer((s) => s.drawn);
   const drawnAt = drawnFrom({ queue, index, lineEnd }, drawn);
-  const fromTheList = queue.slice(handEnd, drawnAt);
-  const byItself = queue.slice(drawnAt);
+  const [fromTheList, byItself] = useMemo(() => {
+    const rows = listRows(queue, index, lineEnd, branches);
+    const cut = rows.findIndex((row) => row.kind !== "more" && row.at >= drawnAt);
+    return cut < 0 ? [rows, []] : [rows.slice(0, cut), rows.slice(cut)];
+  }, [queue, index, lineEnd, branches, drawnAt]);
+  const scroller = useRef<HTMLDivElement>(null);
+  useQueueShown(scroller);
+  const canKeep = !!current && queueToKeep({ queue, index, lineEnd, drawn }).length > 1;
 
   const { drop, setDrop, accepts, moveTo, dropSong, rowDragOver, rowDrop, slotAt } = useQueueDrop(() => queue.length - 1);
   // Row keys must not depend on the current queue index: embedding `index`
   // shifted every key on each track advance, remounting the whole upcoming
   // list (new drag state, new <img> decode) per track. Key by id plus its
   // occurrence number within the queue — stable across playback.
-  const occurrence = new Map<string, number>();
-  const stableKey = (id: string): string => {
-    const n = occurrence.get(id) ?? 0;
-    occurrence.set(id, n + 1);
-    return `${id}#${n}`;
-  };
+  const keys = useMemo(() => {
+    const occurrence = new Map<string, number>();
+    return queue.map((t, at) => {
+      if (at <= index) return "";
+      const n = occurrence.get(t.id) ?? 0;
+      occurrence.set(t.id, n + 1);
+      return `${t.id}#${n}`;
+    });
+  }, [queue, index]);
 
   // Songs only on another device of the person (mockup D3): skipped while it's away, and they come back.
   const phone = ownPhone();
   const elsewhereOf = (t: Track): string | undefined => (isElsewhere(t) ? elsewhereLine(phone, available(t)) : undefined);
   const skippedAhead = upcoming.some((t) => !available(t) && isElsewhere(t));
-  const queueRow = (t: Track, at: number) => (
+  const openOrClose = (name: string): void => {
+    const next = new Set(openBranches);
+    if (!next.delete(name)) next.add(name);
+    setOpenBranches(next);
+  };
+  const queueRow = (row: HandRow<Track>): ReactNode => {
+    if (row.kind === "more") return null;
+    return (
+      <div key={row.kind === "song" ? keys[row.at] : `branch:${row.branch}`} className="pb-0.5">
+        {row.kind === "song" ? songRow(row.track, row.at) : <BranchLine row={row} className="h-12" />}
+      </div>
+    );
+  };
+  const songRow = (t: Track, at: number) => (
     <TrackRow
-      key={stableKey(t.id)}
       track={t}
       queueIndex={at}
       available={available(t)}
@@ -328,7 +407,7 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
   return (
     <>
       {/* Header — Queue / Recently played tabs + close back to details. */}
-      <div className="h-14 shrink-0 flex items-center gap-5 px-5 border-b border-ink-hi/[0.08]">
+      <div className="h-14 shrink-0 flex items-center gap-5 pl-4 pr-3 border-b border-ink-hi/[0.08]">
         <TabBtn id="queue" label={T("Queue")} />
         <TabBtn id="recent" label={T("Recently played")} />
         <div className="ml-auto">
@@ -345,13 +424,25 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
         <div className="flex-1 min-h-0 flex flex-col">
           <div className="flex items-center justify-between px-4 pt-3 pb-2">
             <span className="micro-label text-ink-hi/55">{T("Now playing")}</span>
-            {upcoming.length > byItself.length && (
-              <button
-                onClick={() => usePlayer.getState().clearUpcoming()}
-                className="text-[13px] font-semibold text-ink-hi/75 hover:text-ink-hi transition-colors"
-                title={T("Clear upcoming")}
-              >{T("Clear")}</button>
-            )}
+            <div className="flex items-center gap-3">
+              {canKeep && (
+                <button
+                  onClick={saveQueueAsPlaylist}
+                  title={T("Save the queue as a playlist")}
+                  aria-label={T("Save the queue as a playlist")}
+                  className="-my-1 p-1 rounded-md text-ink-hi/75 hover:text-ink-hi hover:bg-ink-hi/[0.06] transition-colors"
+                >
+                  <ListPlus className="w-[17px] h-[17px]" />
+                </button>
+              )}
+              {upcoming.length > byItself.length && (
+                <button
+                  onClick={clearQueue}
+                  className="text-[13px] font-semibold text-ink-hi/75 hover:text-ink-hi transition-colors"
+                  title={T("Clear upcoming")}
+                >{T("Clear")}</button>
+              )}
+            </div>
           </div>
           <div className="px-2 pb-2">
             {current ? (
@@ -362,7 +453,9 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
           </div>
 
           <div
-            className="flex-1 min-h-0 overflow-y-auto scroll-center px-2 pt-1 pb-3 space-y-0.5"
+            ref={scroller}
+            data-queue-panel
+            className="flex-1 min-h-0 overflow-y-auto scroll-center px-0.5 pt-1 pb-3"
             onDragOver={(e) => {
               if (!accepts(e) || (dragHasQueueRow(e) && !upcoming.length)) return;
               e.preventDefault();
@@ -386,60 +479,30 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
               <div className="mb-2 rounded-xl bg-ink-hi/[0.05] p-1.5 pt-2">
                 <div className="flex items-center justify-between px-2 pb-1.5">
                   <span className="min-w-0 truncate text-[12.5px] font-bold text-accent">{T("Next in queue")}</span>
-                  <button onClick={() => usePlayer.getState().clearLine()} className="shrink-0 ml-2 text-[12px] font-semibold text-ink-hi/65 hover:text-ink-hi transition-colors">{T("Clear")}</button>
+                  <button onClick={clearAskedFor} className="shrink-0 ml-2 text-[12px] font-semibold text-ink-hi/65 hover:text-ink-hi transition-colors">{T("Clear")}</button>
                 </div>
-                <div className="space-y-0.5">
-                  {hand.map((row) => {
-                    const openOrClose = (name: string): void => {
-                      const next = new Set(openBranches);
-                      if (!next.delete(name)) next.add(name);
-                      setOpenBranches(next);
-                    };
-                    if (row.kind === "song") return queueRow(row.track, row.at);
-                    if (row.kind === "more") {
-                      return (
-                        <button
-                          key={`more:${row.branch}`}
-                          onClick={() => openOrClose(row.branch)}
-                          className="w-full flex items-center gap-2 h-8 pl-[60px] pr-2 rounded-lg text-left text-[12.5px] font-semibold text-ink-hi/60 hover:text-ink-hi hover:bg-ink-hi/[0.05] transition-colors"
-                        >
-                          <span className="truncate">{T("{count} more", { count: row.count })}</span>
-                          <ChevronDown className="w-3.5 h-3.5 shrink-0" />
-                        </button>
-                      );
-                    }
-                    const open = openBranches.has(row.branch);
-                    return (
-                      <div key={`branch:${row.branch}`} className="flex items-center gap-1 h-8 pl-2 pr-1 mt-1 first:mt-0">
-                        <button
-                          onClick={() => row.folds && openOrClose(row.branch)}
-                          title={row.folds ? (open ? T("Show less") : T("Show all")) : undefined}
-                          className={`flex-1 min-w-0 flex items-center gap-2 text-left text-[12.5px] font-semibold text-ink-hi/80 transition-colors ${row.folds ? "hover:text-ink-hi" : "cursor-default"}`}
-                        >
-                          <Split className="w-3.5 h-3.5 shrink-0 text-accent" />
-                          <span className="truncate">{row.branch}</span>
-                          <span className="shrink-0 font-normal text-ink-hi/50 tabular-nums">{row.count}</span>
-                          {row.folds && (open ? <ChevronUp className="w-3.5 h-3.5 shrink-0 text-ink-hi/50" /> : <ChevronDown className="w-3.5 h-3.5 shrink-0 text-ink-hi/50" />)}
-                        </button>
-                        <button
-                          onClick={() => usePlayer.getState().cancelBranch(row.branch)}
-                          title={T("Undo branch")}
-                          aria-label={T("Undo branch")}
-                          className="p-1 rounded-md text-ink-hi/45 hover:text-red-400 hover:bg-ink-hi/[0.06] transition-all shrink-0"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
+                {runsOf(hand).map((run, i) => {
+                  const [row] = run;
+                  if (row.kind === "song") return <QueueRows key={`songs:${i}`} rows={run} draw={queueRow} />;
+                  if (row.kind === "branch") return <BranchLine key={`branch:${row.branch}:${i}`} row={row} open={openBranches.has(row.branch)} onFold={() => openOrClose(row.branch)} className={i ? "mt-1" : ""} />;
+                  return (
+                    <button
+                      key={`more:${row.branch}:${i}`}
+                      onClick={() => openOrClose(row.branch)}
+                      className="w-full flex items-center gap-2 h-8 pl-[60px] pr-2 rounded-lg text-left text-[12.5px] font-semibold text-ink-hi/60 hover:text-ink-hi hover:bg-ink-hi/[0.05] transition-colors"
+                    >
+                      <span className="truncate">{T("{count} more", { count: row.count })}</span>
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                    </button>
+                  );
+                })}
               </div>
             )}
             {(fromTheList.length > 0 || byItself.length > 0 || !hand.length) && <h2 className="px-2 pt-1 pb-1 text-[20px] font-extrabold tracking-[-0.4px] text-ink-hi">{T("Next up")}</h2>}
             {upcoming.length === 0 && <div className="px-3 py-6 text-center text-[13px] text-ink-hi/45">{T("Your queue is empty.")}</div>}
-            {fromTheList.map((t, i) => queueRow(t, handEnd + i))}
+            <QueueRows rows={fromTheList} draw={queueRow} />
             {byItself.length > 0 && <ByItselfLine />}
-            {byItself.map((t, i) => queueRow(t, drawnAt + i))}
+            <QueueRows rows={byItself} draw={queueRow} />
             {skippedAhead && (
               <div className="mx-1 mt-3 flex items-center gap-2.5 rounded-xl border border-ink-hi/[0.08] bg-ink-hi/[0.04] px-3 py-2.5 text-[12.5px] leading-snug text-ink-hi/75">
                 <Smartphone className="h-4 w-4 shrink-0" />
@@ -449,7 +512,7 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
           </div>
         </div>
       ) : (
-        <div className="flex-1 min-h-0 overflow-y-auto scroll-center px-2 py-2 space-y-0.5">
+        <div className="flex-1 min-h-0 overflow-y-auto scroll-center px-0.5 py-2 space-y-0.5">
           {history.length === 0 ? (
             <div className="px-3 py-6 text-center text-[13px] text-ink-hi/45">{T("Nothing here yet — tracks you play land in Recently played.")}</div>
           ) : (
@@ -652,13 +715,15 @@ function DetailsBody() {
   return (
     <div className="relative flex-1 min-h-0 flex flex-col" style={{ containerType: "inline-size" }}>
       {canvas && <CanvasLayer url={canvas.url} ratio={canvas.ratio} layer={layer} />}
-      <div ref={column} onScroll={canvas ? follow : undefined} className="relative flex-1 min-h-0 overflow-y-auto scroll-center px-3 py-3 space-y-3">
+      {/* 12px from the panel's edge to the cover on every side, also where no "Playing from" stands over it
+          (the user, 2026-12-25): the panel's border, the scrollbar's room (6px, scroll-center) and the rest. */}
+      <div ref={column} onScroll={canvas ? follow : undefined} className="relative flex-1 min-h-0 overflow-y-auto scroll-center px-[5px] py-[11px] space-y-3">
       {/* The cover (or the moving one) and the names are one drag source: drop it on a sidebar
           playlist. The whole head shares one drag origin so every pixel behaves the same. */}
       {canvas ? (
         // Room over the moving cover behind: "Playing from" at its top, the names at its foot.
-        <div {...detailsDrag.props} className={`relative -mt-3 ${detailsDrag.dragging ? "opacity-40" : ""}`} style={{ height: canvasHeight(canvas.ratio) }}>
-          <div className="absolute top-3 inset-x-0">
+        <div {...detailsDrag.props} className={`relative -mt-[11px] ${detailsDrag.dragging ? "opacity-40" : ""}`} style={{ height: canvasHeight(canvas.ratio) }}>
+          <div className="absolute top-[11px] inset-x-0">
             <PlayingFrom track={track} />
           </div>
           <div className="absolute bottom-3 inset-x-0">{names}</div>
@@ -697,10 +762,12 @@ function NextUpCard() {
   const drawnAt = usePlayer((s) => drawnFrom(s, s.drawn));
   const byItself = drawnAt === index + 1;
   const available = useAvailabilityCheck();
-  const next = queue.slice(index + 1, index + 4);
-  const last = index + next.length;
+  const lineEnd = usePlayer((s) => s.lineEnd);
+  const branches = usePlayer((s) => s.branches);
+  const { rows, waiting } = useMemo(() => nextRows(queue, index, lineEnd, branches, 3), [queue, index, lineEnd, branches]);
+  const last = Math.min(queue.length - 1, index + 3);
   const { drop, setDrop, accepts, moveTo, dropSong, slotAt } = useQueueDrop(() => last);
-  if (!next.length) return null;
+  if (!rows.length) return null;
   // A song only on another device of the person is skipped here, as in the queue (mockup D3).
   const phone = ownPhone();
   return (
@@ -735,8 +802,10 @@ function NextUpCard() {
         >{T("Open queue")}</button>
       </div>
       {byItself && <ByItselfLine />}
-      {next.map((t, i) => {
-        const at = index + 1 + i;
+      {rows.map((row) => {
+        if (row.kind === "branch") return <BranchLine key={`branch:${row.at}`} row={row} className={row.at > index + 1 ? "mt-1" : ""} />;
+        if (row.kind !== "song") return null;
+        const { track: t, at } = row;
         return (
           <TrackRow
             key={`${at}:${t.id}`}
@@ -750,6 +819,18 @@ function NextUpCard() {
           />
         );
       })}
+      {/* A branch that begins behind these three: it's in the queue, though none of its songs is here yet. */}
+      {waiting.slice(0, 2).map((b) => (
+        <button
+          key={b.branch}
+          onClick={() => useUI.getState().toggleQueue()}
+          className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-[12.5px] font-semibold text-ink-hi/65 transition-colors hover:bg-ink-hi/[0.05] hover:text-ink-hi"
+        >
+          <Split className="h-3.5 w-3.5 shrink-0 text-accent" />
+          <span className="truncate">{T("Then “{name}”", { name: b.branch })}</span>
+          <span className="shrink-0 font-normal tabular-nums text-ink-hi/50">{b.count}</span>
+        </button>
+      ))}
     </section>
   );
 }
@@ -821,7 +902,7 @@ function AboutSongCard({ track }: { track: Track }) {
         )}
       </div>
       {info && (info.released || info.album) && (
-        <div className="text-[12.5px] text-ink-hi/55 mt-1 truncate">{[info.released, info.album].filter(Boolean).join(" · ")}</div>
+        <div className="text-[12.5px] text-ink-hi/55 mt-1 truncate">{[releasedText(info.released), info.album].filter(Boolean).join(" · ")}</div>
       )}
       {(tempo || key || shares) && (
         <div className="mt-2.5 flex flex-wrap items-end gap-x-2 gap-y-2">
@@ -861,7 +942,7 @@ function AboutSongCard({ track }: { track: Track }) {
         <dl className="mt-3 space-y-2">
           {credits.map((c, i) => (
             <div key={`${c.label}-${i}`}>
-              <dt className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-hi/45">{c.label}</dt>
+              <dt className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-hi/45">{creditText(c.label)}</dt>
               <dd className="text-[13px] text-ink-hi/85 mt-0.5">{c.names.join(", ")}</dd>
             </div>
           ))}
@@ -954,8 +1035,8 @@ function AboutArtistCard({ track }: { track: Track }) {
         )}
 
         <div className="flex items-center justify-between gap-3 mt-2.5">
-          <span className="text-[13px] text-ink-hi/70 truncate" title={about.facts ?? undefined}>
-            {about.facts ?? T("Artist")}
+          <span className="text-[13px] text-ink-hi/70 truncate" title={factsText(about.facts) ?? undefined}>
+            {factsText(about.facts) ?? T("Artist")}
           </span>
           {about.wikiUrl && (
             <button

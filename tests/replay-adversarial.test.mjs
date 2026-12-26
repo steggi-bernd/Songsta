@@ -37,7 +37,8 @@ test("Replay: 12,000 deterministic events agree with an independent calendar/alb
     assert.deepEqual(plain(s.hours), hours);
     assert.deepEqual(plain(s.days), [...days].sort(([a], [b]) => a.localeCompare(b)).map(([date, ms]) => ({ date, ms })));
     for (const a of s.albums) assert.equal(a.ms, albums.get(`${a.name}|${a.artist}`));
-    const phone = qa.measuredPhoneStory(buckets, period, () => undefined, now);
+    // The phone's slides take a counted stretch as it is, whatever days it holds.
+    const phone = qa.phoneStory({ ...qa.rollingSummary(buckets, [], "all", 0, now), ...s }, () => undefined, now);
     assert.equal(phone.data.totalMs, s.totalMs); assert.equal(phone.input.plays, s.plays);
     assert.deepEqual(plain(phone.input.hours), hours);
   }

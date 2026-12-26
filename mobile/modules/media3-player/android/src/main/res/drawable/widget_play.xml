@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The widget's buttons, in the shapes the app draws them. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path android:fillColor="#FFFFFF" android:pathData="M8 5.6 C8 4.7 9 4.1 9.8 4.7 L19.2 10.9 C20 11.4 20 12.6 19.2 13.1 L9.8 19.3 C9 19.8 8 19.3 8 18.4 Z" />
+</vector>

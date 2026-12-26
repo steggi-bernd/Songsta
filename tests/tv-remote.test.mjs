@@ -18,7 +18,7 @@ const stubs = {
     b.onLoad({ filter: /.*/, namespace: "stub" }, (a) => ({
       loader: "js",
       contents: {
-        persist: "export const readData = (n) => globalThis.__store.get(n) ?? null; export const writeData = async (n, v) => { globalThis.__store.set(n, v); };",
+        persist: "export const readData = (n) => globalThis.__store.get(n) ?? null; export const readKept = (n) => readData(n); export const writeData = async (n, v) => { globalThis.__store.set(n, v); };",
         secrets: "export const sealSecret = (s) => 'sealed:' + s; export const openSecret = (s) => (typeof s === 'string' && s.startsWith('sealed:') ? s.slice(7) : null);",
         tls: "export const connect = (options, ready) => globalThis.__tvTls.connect({ ...options, port: globalThis.__tvPorts.get(options.port) ?? 0 }, ready);",
       }[a.path],

@@ -7,15 +7,16 @@
 import { useNavigation } from "@react-navigation/native";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
-import { AudioWaveform, Shuffle } from "lucide-react-native";
-import { useEffect, useState } from "react";
+import { AudioWaveform, Shuffle, Split } from "lucide-react-native";
+import { useEffect, useMemo, useState } from "react";
 import { Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { useArtistAbout, useSongAbout } from "../about";
-import { camelotLabel, camelotOf, drawnFrom, keyLabel, leadArtist, OPEN_DATA_AGENT, type Track } from "../shared";
+import { camelotLabel, camelotOf, creditText, drawnFrom, factsText, keyLabel, leadArtist, nextRows, OPEN_DATA_AGENT, releasedText, type Track } from "../shared";
 import { useArtistPhoto } from "../stores/library";
 import { usePlayer } from "../stores/player";
 import { sharedSoundOf, useSoundShare } from "../stores/soundShare";
 import { colors } from "../theme";
+import { BranchLine } from "./BranchLine";
 import { Cover, picture } from "./ui";
 import { T } from "../shared";
 
@@ -34,8 +35,10 @@ export function NextUpCard() {
   const drawnAt = usePlayer((s) => drawnFrom(s, s.drawn));
   const byItself = drawnAt === index + 1;
   const run = usePlayer((s) => !!s.run);
-  const next = queue.slice(index + 1, index + 1 + NEXT_UP_SHOWN);
-  if (!next.length) return null;
+  const lineEnd = usePlayer((s) => s.lineEnd);
+  const branches = usePlayer((s) => s.branches);
+  const { rows, waiting } = useMemo(() => nextRows(queue, index, lineEnd, branches, NEXT_UP_SHOWN), [queue, index, lineEnd, branches]);
+  if (!rows.length) return null;
   return (
     <View style={styles.card}>
       <View style={styles.head}>
@@ -52,17 +55,32 @@ export function NextUpCard() {
           </Text>
         </View>
       )}
-      {next.map((t, i) => (
-        <Pressable key={`${index + 1 + i}:${t.id}`} onPress={() => usePlayer.getState().skipTo(index + 1 + i)} style={[styles.nextRow, index + 1 + i >= drawnAt && styles.drawnRow]}>
-          <Cover uri={t.thumb} size={44} />
-          <View style={styles.nextText}>
-            <Text numberOfLines={1} style={styles.nextTitle}>
-              {t.title}
-            </Text>
-            <Text numberOfLines={1} style={styles.nextArtist}>
-              {t.artist}
-            </Text>
-          </View>
+      {rows.map((row) => {
+        if (row.kind === "branch") return <BranchLine key={`branch:${row.at}`} row={row} style={styles.branch} />;
+        if (row.kind !== "song") return null;
+        const { track: t, at } = row;
+        return (
+          <Pressable key={`${at}:${t.id}`} onPress={() => usePlayer.getState().skipTo(at)} style={[styles.nextRow, at >= drawnAt && styles.drawnRow]}>
+            <Cover uri={t.thumb} size={44} />
+            <View style={styles.nextText}>
+              <Text numberOfLines={1} style={styles.nextTitle}>
+                {t.title}
+              </Text>
+              <Text numberOfLines={1} style={styles.nextArtist}>
+                {t.artist}
+              </Text>
+            </View>
+          </Pressable>
+        );
+      })}
+      {/* A branch that begins behind these three: it's in the queue, though none of its songs is here yet. */}
+      {waiting.slice(0, 2).map((b) => (
+        <Pressable key={b.branch} onPress={() => nav.navigate("Queue")} style={styles.waiting}>
+          <Split size={14} color={colors.accent} strokeWidth={2.4} />
+          <Text numberOfLines={1} style={styles.waitingText}>
+            {T("Then “{name}”", { name: b.branch })}
+          </Text>
+          <Text style={styles.waitingCount}>{b.count}</Text>
         </Pressable>
       ))}
     </View>
@@ -99,7 +117,7 @@ export function AboutSongCard({ track, active, onSoundsLike }: { track: Track; a
   const [open, setOpen] = useState(false);
   useEffect(() => setOpen(false), [track.id]);
   const info = songInfo && (songInfo.description || songInfo.credits.length || songInfo.released) ? songInfo : null;
-  const when = info ? [info.released, info.album].filter(Boolean).join(" · ") : "";
+  const when = info ? [releasedText(info.released), info.album].filter(Boolean).join(" · ") : "";
   const more = !!info && ((info.description?.length ?? 0) > STORY_FITS || info.credits.length > CREDITS_SHOWN || info.samples.length > 0 || !!info.recordedAt);
   return (
     <View style={styles.card}>
@@ -135,7 +153,7 @@ export function AboutSongCard({ track, active, onSoundsLike }: { track: Track; a
         </Text>
       )}
       {(info ? (open ? info.credits : info.credits.slice(0, CREDITS_SHOWN)) : []).map((c, i) => (
-        <Fact key={`${c.label}-${i}`} label={c.label}>
+        <Fact key={`${c.label}-${i}`} label={creditText(c.label)}>
           {c.names.join(", ")}
         </Fact>
       ))}
@@ -190,7 +208,7 @@ export function AboutArtistCard({ track, active, onOpen }: { track: Track; activ
         )}
         <View style={styles.factsRow}>
           <Text numberOfLines={1} style={styles.facts}>
-            {about.facts ?? T("Artist")}
+            {factsText(about.facts) ?? T("Artist")}
           </Text>
           {!!about.wikiUrl && <Pill label={T("Wikipedia")} onPress={() => void Linking.openURL(about.wikiUrl as string)} />}
         </View>
@@ -213,6 +231,10 @@ const styles = StyleSheet.create({
   title: { color: colors.ink, fontSize: 15, fontWeight: "700" },
   link: { color: "rgba(255,255,255,0.72)", fontSize: 13, fontWeight: "600" },
   nextRow: { flexDirection: "row", alignItems: "center", gap: 12, height: 58 },
+  branch: { height: 38, marginRight: -8 },
+  waiting: { height: 40, flexDirection: "row", alignItems: "center", gap: 7 },
+  waitingText: { flexShrink: 1, color: colors.soft, fontSize: 13, fontWeight: "600" },
+  waitingCount: { color: colors.dim, fontSize: 12.5 },
   drawnRow: { opacity: 0.6 },
   nextText: { flex: 1, minWidth: 0 },
   nextTitle: { color: colors.ink, fontSize: 14.5 },
@@ -225,7 +247,7 @@ const styles = StyleSheet.create({
   factLabel: { color: "rgba(255,255,255,0.5)", fontSize: 11, fontWeight: "600", letterSpacing: 0.9, textTransform: "uppercase" },
   factValue: { color: "rgba(255,255,255,0.88)", fontSize: 14, marginTop: 3 },
   more: { alignSelf: "flex-start", marginTop: 12 },
-  soundRow: { flexDirection: "row", alignItems: "flex-end", gap: 22, marginTop: 12 },
+  soundRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-end", columnGap: 22, rowGap: 12, marginTop: 12 },
   soundKey: { flexShrink: 1 },
   soundValue: { color: "rgba(255,255,255,0.88)", fontSize: 14, marginTop: 3 },
   soundsLike: { marginLeft: "auto", flexDirection: "row", alignItems: "center", gap: 6, height: 30, paddingHorizontal: 12, borderRadius: 15, backgroundColor: "rgba(167,139,250,0.16)" },

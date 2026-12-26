@@ -3,19 +3,19 @@
  * what the app itself plays (lib/zoneEngine.ts, one copy with the phone). Each is
  * a casting session of its own in the main process, which serves the songs.
  *
- * "Play something else here": the next song or list asked for anywhere in the app
- * goes to that device instead of starting here.
+ * "Play something else here" (lib/playTogether.ts): the next song or list asked for
+ * anywhere in the app goes to that device instead of starting here.
  */
 import { create } from "zustand";
 import type { CastMember, CastStatus } from "../../electron/cast";
 import { isMuted } from "../stores/muted";
-import { setPlayHook } from "../stores/player";
+import { usePlayer } from "../stores/player";
 import { useUI } from "../stores/ui";
 import type { Track } from "../types";
 import { requireBridge } from "./bridge";
 import { leaveCast, useCast, type CastDevice } from "./cast";
 import { offerFirewall } from "./deviceFirewall";
-import { ipcErrorText } from "./ipcError";
+import { errorWords } from "./errorWords";
 import { playableVersions } from "./librarySource";
 import { Zone, type ZoneDriver, type ZoneSong, type ZoneState } from "./zoneEngine";
 import { T } from "./i18n";
@@ -32,13 +32,11 @@ export interface ZoneView {
 
 interface ZonesState {
   zones: ZoneView[];
-  /** the device the next song asked for goes to */
-  pickingFor: CastDevice | null;
-  /** those that play along with it */
-  pickingWith: CastDevice[];
+  /** the devices the next song asked for goes to, by name */
+  pickingFor: string | null;
 }
 
-export const useZones = create<ZonesState>(() => ({ zones: [], pickingFor: null, pickingWith: [] }));
+export const useZones = create<ZonesState>(() => ({ zones: [], pickingFor: null }));
 
 interface Running {
   id: string;
@@ -89,7 +87,7 @@ function driverOf(r: Pick<Running, "id" | "tracks" | "status" | "ended" | "notSt
   return {
     async load(song, position, play) {
       const track = r.tracks.get(song.id);
-      let failure: unknown = new Error(`"${song.title}" can't be played there`);
+      let failure: unknown = new Error(T("\"{title}\" can't be played there", { title: song.title }));
       for (const version of track ? playableVersions(track) : []) {
         if (!CASTABLE.test(version.id)) continue;
         try {
@@ -128,6 +126,11 @@ export async function startZone(device: CastDevice, tracks: Track[], start = 0):
   const index = Math.max(0, list.indexOf(asked));
   try {
     const cast = useCast.getState();
+    if (cast.active?.id === device.id && cast.members.length <= 1) {
+      // All of this computer's music is there: it's that music, changed. A zone beside it would send it back here, aloud.
+      usePlayer.getState().playQueue(list, index);
+      return null;
+    }
     if (cast.active?.id === device.id || cast.members.some((m) => m.id === device.id)) await leaveCast(device.id);
     let r = [...running.values()].find((z) => z.device.id === device.id);
     if (!r) {
@@ -150,7 +153,7 @@ export async function startZone(device: CastDevice, tracks: Track[], start = 0):
     useUI.getState().toast(T("Playing on {name}", { name: device.name }));
     return r.id;
   } catch (err) {
-    useUI.getState().toast(ipcErrorText(err, T("Couldn't start {name}", { name: device.name })), "error");
+    useUI.getState().toast(errorWords(err, T("Couldn't start {name}", { name: device.name })), "error");
     return null;
   }
 }
@@ -161,21 +164,6 @@ export async function startZoneOn(devices: CastDevice[], tracks: Track[], start 
   if (!first || !tracks.length) return;
   const id = await startZone(first, tracks, start);
   if (id) for (const d of rest) await zoneJoin(id, d);
-}
-
-export function pickMusicFor(device: CastDevice | null, others: CastDevice[] = []): void {
-  useZones.setState({ pickingFor: device, pickingWith: device ? others : [] });
-  setPlayHook(
-    device
-      ? (tracks, start) => {
-          useZones.setState({ pickingFor: null, pickingWith: [] });
-          setPlayHook(null);
-          void startZoneOn([device, ...others], tracks, start);
-          return true;
-        }
-      : null
-  );
-  if (device) useUI.getState().toast(T("Now choose something to play on {join}", { join: [device, ...others].map((d) => d.name).join(" + ") }));
 }
 
 const zoneOf = (id: string): Running | undefined => running.get(id);
@@ -210,7 +198,7 @@ export async function zoneJoin(id: string, device: CastDevice): Promise<void> {
   try {
     await requireBridge().castJoin(id, device.id);
   } catch (err) {
-    useUI.getState().toast(ipcErrorText(err, T("{name} can't play along", { name: device.name })), "error");
+    useUI.getState().toast(errorWords(err, T("{name} can't play along", { name: device.name })), "error");
   }
 }
 

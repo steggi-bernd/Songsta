@@ -9,8 +9,22 @@ export const OWNER='a'.repeat(32),OTHER='b'.repeat(32),KEY='qaJellyfinKey0000000
 export const track=(n=1,extra={})=>({id:'jf:'+String(n).repeat(32),title:'QA song '+n,artist:'QA Artist',album:'QA Album',duration:180,...extra});
 const listen=s=>new Promise(r=>s.listen(0,'127.0.0.1',()=>r('http://127.0.0.1:'+s.address().port)));
 export const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{promise,resolve};};
+/**
+ * The service's waits of seconds (from `from` ms up to `to`) in the test's hands: they never end by themselves; `await due()`
+ * ends those set by now, all at once.
+ */
+export function heldTimers(t,{from=1000,to=60_000}={}){
+  const real=globalThis.setTimeout,clear=globalThis.clearTimeout,held=new Set();
+  globalThis.setTimeout=(run,ms,...args)=>{
+    if(!(ms>=from&&ms<=to))return real(run,ms,...args);
+    const timer={ms,run:()=>run(...args),unref(){return timer;},ref(){return timer;}};held.add(timer);return timer;
+  };
+  globalThis.clearTimeout=timer=>{if(!held.delete(timer))clear(timer);};
+  t.after(()=>{globalThis.setTimeout=real;globalThis.clearTimeout=clear;});
+  return Object.assign(async()=>{const now=[...held];held.clear();for(const timer of now)timer.run();await new Promise(r=>real(r,60));},{waits:()=>[...held].map(timer=>timer.ms)});
+}
 export async function haHarness(t,{clock=false}={}){
-  const realNow=Date.now;let time=realNow(),catalogGate=null,catalogEntered=null;
+  const realNow=Date.now;let time=realNow(),catalogGate=null,catalogEntered=null,audio=null;
   if(clock)Date.now=()=>time;
   const users={owner:{Id:OWNER,Policy:{IsAdministrator:true}},other:{Id:OTHER,Policy:{IsAdministrator:true}},guest:{Id:'c'.repeat(32),Policy:{IsAdministrator:false}}};
   const calls=[];
@@ -27,6 +41,7 @@ export async function haHarness(t,{clock=false}={}){
     }
     if(url.pathname.includes('/Audio/')){
       if(token!==KEY)return send(401,{});
+      if(audio)return audio(req,res,url);
       res.writeHead(200,{'Content-Type':'audio/flac','Content-Length':4});return res.end('AUDIO'.slice(0,4));
     }
     send(404,{});
@@ -55,7 +70,41 @@ export async function haHarness(t,{clock=false}={}){
     report:(state,position,extra={})=>integration('POST','/v1/ha/link/states',{players:[{entity:ENTITY,state,...(position===undefined?{}:{position}),...extra}]}),
     async words(since=0){const r=await integration('GET','/v1/ha/link/commands?wait=0&since='+since);assert.equal(r.status,200);return r.body;},
     async doc(name){return(await request('GET','/v1/docs/'+name)).body;},
-    async restart(){server.closeAllConnections();await new Promise(r=>server.close(r));server=createSyncServer({dataDir:dir,jellyfinUrl,ha:true});base=await listen(server);},
+    // `told`: stopped as Docker does it (it writes what's left first), not cut off.
+    async restart(between,{told=false}={}){if(told)await server.rest?.();server.closeAllConnections();await new Promise(r=>server.close(r));await between?.();server=createSyncServer({dataDir:dir,jellyfinUrl,ha:true});base=await listen(server);},
+    // What Jellyfin answers for a song, instead of four bytes; and a song fetched as a speaker does it.
+    audio(answer){audio=answer;},
+    fetchSong:(word,init)=>fetch(base+new URL(word.url).pathname,{...init,headers:{Connection:'close',...init?.headers}}),
+    fetch:(route,init)=>fetch(base+route,init),
     holdCatalog(){catalogGate=deferred();catalogEntered=deferred();return{entered:catalogEntered.promise,release:()=>{catalogGate.resolve();catalogGate=null;}};},
+  };
+}
+export const BED='media_player.qa_bedroom',BATH='media_player.qa_bath',PC='qa-computer';
+export const until=async(look,what,ms=4000)=>{for(const end=performance.now()+ms;performance.now()<end;await new Promise(r=>setTimeout(r,15))){const got=await look();if(got)return got;}assert.fail('waited in vain for '+what);};
+/** Three rooms (kitchen, bedroom, bath) and a computer, with the words short: `room(BED,{action:'pause'})`, `report(BED,'playing',12)`. */
+export async function home(t,options){
+  // `catalogHeld`: the server's song list isn't read before `gate.release()`.
+  const h=await haHarness(t,options),gate=options?.catalogHeld?h.holdCatalog():null;await h.pair();
+  const speaker=(entity,name,area)=>({entity,name,area,state:'idle',volume:.2});
+  const hello=(extra={})=>h.integration('POST','/v1/ha/link/hello',{base:'http://192.168.1.50:8196',players:[speaker(ENTITY,'QA speaker','Kitchen'),speaker(BED,'Bed speaker','Bedroom'),speaker(BATH,'Bath speaker','Bath')],...extra});
+  assert.equal((await hello()).status,200);
+  for(const entity of [BED,BATH])assert.equal((await h.request('PUT','/v1/ha/players/'+entity,{on:true,maxVolume:.5})).status,200);
+  let since=0;
+  return{h,gate,hello,
+    async room(entity,command){const r=await h.integration('POST','/v1/ha/commands',{room:entity,command});return r.status===200?r.body.result:r.status;},
+    report:(entity,state,position,extra={})=>h.integration('POST','/v1/ha/link/states',{players:[{entity,state,...(position===undefined?{}:{position}),...extra}]}),
+    async now(){return Object.fromEntries((await h.integration('GET','/v1/ha/now')).body.rooms.map(r=>[r.entity,r]));},
+    /** What the speakers were told since the last look, the volume aside: ['bedroom play 0', 'kitchen stop']. */
+    async words(){const said=(await h.words(since)).commands;if(said.length)since=said.at(-1).n;return said.filter(c=>c.type!=='volume').map(c=>c.entity.slice(16)+' '+c.type+(c.type==='play'?' '+c.title.slice(8)+' '+Math.round(c.positionMs/1000):''));},
+    /** The integration did everything it was told so far. */
+    async took(state='succeeded',type){await h.integration('POST','/v1/ha/link/results',{results:(await h.words()).commands.filter(c=>!type||c.type===type).map(c=>({n:c.n,state}))});},
+    /** The computer plays that song, in the shared documents and its presence. */
+    async computerPlays(song,playing=true){
+      await h.request('PUT','/v1/docs/queue',{doc:{id:'qa-queue',tracks:[song],from:0,total:1}});
+      await h.request('PUT','/v1/docs/position',{doc:{device:{id:PC,name:'PC'},at:Date.now(),playing,positionMs:30_000,track:song,queueId:'qa-queue',place:0}});
+      await h.request('PUT','/v1/devices/'+PC,{doc:{name:'PC',kind:'computer',playing,positionMs:30_000,durationMs:song.duration*1000,track:song,queueId:'qa-queue'}});
+    },
+    computerTold:async()=>(await h.request('GET','/v1/devices/'+PC+'/commands?keep=1')).body.commands.map(c=>c.action),
+    doc:async name=>(await h.doc(name)).doc,
   };
 }

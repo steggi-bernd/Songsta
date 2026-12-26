@@ -91,10 +91,15 @@ export function genresOfTrack(t: Track): string[] {
  */
 export function watchAlbumGenres(): () => void {
   let asked = false;
+  let from: readonly unknown[] = [];
   const revote = (): void => {
     const { known } = useAlbumGenres.getState();
-    const tracks = useCatalog.getState().tracks;
+    const { tracks, versions } = useCatalog.getState();
     const online = useSettings.getState().albumGenresOnline && serviceOn("musicbrainz");
+    // From the same songs and answers the same votes come out: not again for a list told twice.
+    const now = [tracks, versions, useAlbumEdits.getState().genres, online && Object.keys(known).length ? known : null];
+    if (now.length === from.length && now.every((v, i) => v === from[i])) return;
+    from = now;
     // Genres chosen by hand win (the album edits, so they go to the other devices too).
     const profiles = applyChosenGenres(buildGenreProfiles(tracks, online ? known : {}), tracks, useAlbumEdits.getState().genres, versionsOf);
     useAlbumGenres.setState({ voted: online ? votesFor(tracks, known) : new Map(), profiles });

@@ -17,7 +17,7 @@ import type { Track } from "../types";
 import { castHeard, castTrackEnded, handOverToCast, takeBackFromCast } from "./audio";
 import { requireBridge } from "./bridge";
 import { offerFirewall } from "./deviceFirewall";
-import { ipcErrorText } from "./ipcError";
+import { errorWords } from "./errorWords";
 import { playableVersions } from "./librarySource";
 import { T } from "./i18n";
 
@@ -102,7 +102,7 @@ function command(action: "play" | "pause" | "seek", value = 0): void {
   if (action === "seek") lastSeekAt = lastCommandAt;
   requireBridge()
     .castControl(action, value)
-    .catch((err: unknown) => toast(ipcErrorText(err, T("{playerName} didn't take that", { playerName: playerName() })), "error"));
+    .catch((err: unknown) => toast(errorWords(err, T("{playerName} didn't take that", { playerName: playerName() })), "error"));
 }
 
 /** Puts `track` on the player at `position`, its local file first, then a server's copy. */
@@ -139,7 +139,7 @@ async function send(track: Track, position: number, play: boolean): Promise<void
   startingSince = null;
   arrived();
   usePlayer.getState()._setBuffering(false);
-  toast(ipcErrorText(failure, T("\"{title}\" can't play on {playerName}", { title: track.title, playerName: playerName() })), "error");
+  toast(errorWords(failure, T("\"{title}\" can't play on {playerName}", { title: track.title, playerName: playerName() })), "error");
   adopt(() => usePlayer.getState().setPlaying(false));
 }
 
@@ -253,7 +253,7 @@ export async function searchCastDevices(): Promise<CastDevice[]> {
     useCast.setState({ devices });
     return devices;
   } catch (err) {
-    toast(ipcErrorText(err, T("Couldn't look for players on the network")), "error");
+    toast(errorWords(err, T("Couldn't look for players on the network")), "error");
     return useCast.getState().devices;
   } finally {
     useCast.setState({ searching: false });
@@ -302,7 +302,7 @@ export async function castTo(device: CastDevice, beforeHanding?: () => void): Pr
     offStatus?.();
     offStatus = null;
     useCast.setState({ connecting: null });
-    toast(ipcErrorText(err, T("Couldn't connect to {name}", { name: device.name })), "error");
+    toast(errorWords(err, T("Couldn't connect to {name}", { name: device.name })), "error");
   }
 }
 
@@ -333,7 +333,7 @@ export async function joinCast(device: CastDevice): Promise<void> {
     await requireBridge().castJoin("main", device.id);
     toast(T("{name} plays along", { name: device.name }));
   } catch (err) {
-    toast(ipcErrorText(err, T("{name} can't play along", { name: device.name })), "error");
+    toast(errorWords(err, T("{name} can't play along", { name: device.name })), "error");
   } finally {
     useCast.setState({ connecting: null });
   }
@@ -384,7 +384,7 @@ export function toggleCastMute(): void {
   useCast.setState({ muted });
   void requireBridge()
     .castControl("mute", muted ? 1 : 0)
-    .catch((err: unknown) => toast(ipcErrorText(err, T("{playerName} didn't take that", { playerName: playerName() })), "error"));
+    .catch((err: unknown) => toast(errorWords(err, T("{playerName} didn't take that", { playerName: playerName() })), "error"));
 }
 
 /**

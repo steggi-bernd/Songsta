@@ -15,6 +15,7 @@ import { PlaylistHero } from "../components/PlaylistHero";
 import { TrackList } from "../components/TrackList";
 import { Btn, EmptyState, Pills } from "../components/primitives";
 import { upgradeArtwork } from "../lib/artwork";
+import { coversOf } from "../lib/coversOf";
 import { plural } from "../lib/format";
 import { T } from "../lib/i18n";
 import { useArtworkPalette } from "../lib/palette";
@@ -65,15 +66,7 @@ export function HeardView() {
   const { active, playing } = useCollectionPlayback(songs, true);
   // The newest song's cover stands behind the banner, as a playlist's does; four albums' covers make the square once
   // there are four (by album: two songs of one album can carry the same picture under different addresses).
-  const covers = useMemo(() => {
-    const byAlbum = new Map<string, string>();
-    for (const t of songs) {
-      const album = t.album ? `${t.album}|${t.albumArtist || t.artist}`.toLowerCase() : t.thumb;
-      if (t.thumb && !byAlbum.has(album)) byAlbum.set(album, t.thumb);
-      if (byAlbum.size === 4) break;
-    }
-    return [...byAlbum.values()];
-  }, [songs]);
+  const covers = useMemo(() => coversOf(songs), [songs]);
   const newestThumb = covers[0] ?? null;
   useArtworkPalette(newestThumb);
 

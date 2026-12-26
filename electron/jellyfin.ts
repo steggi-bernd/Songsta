@@ -95,7 +95,7 @@ export function serverAddresses(): string[] {
 }
 
 function readConfig(): Config | null {
-  const raw = persist.readData(CONFIG_STORE) as Config | null;
+  const raw = persist.readKept(CONFIG_STORE) as Config | null;
   return raw && typeof raw.server === "string" && raw.token ? raw : null;
 }
 
@@ -313,8 +313,9 @@ export async function disconnect(): Promise<JellyfinStatus> {
   return status();
 }
 
+/** The songs as last listed; shared, so nobody changes them. */
 export function readLibrary(): JellyfinLibrary {
-  const raw = persist.readData(LIBRARY_STORE) as JellyfinLibrary | null;
+  const raw = persist.readKept(LIBRARY_STORE) as JellyfinLibrary | null;
   return raw && Array.isArray(raw.tracks) ? raw : { fetchedAt: 0, tracks: [] };
 }
 
@@ -558,17 +559,49 @@ function streamPath(itemId: string, deviceId: string): string {
   return `/Audio/${itemId}/stream.mp3?${params}`;
 }
 
-/** Upstream audio for one item, honouring the media element's Range header. */
-export async function fetchStream(itemId: string, range: string | undefined, scope?: string, signal?: AbortSignal): Promise<Response> {
+/**
+ * A smaller copy the server makes: MP3 at an even rate (stream-cache.ts works its length out from it), never
+ * above 48 kHz, which MP3 can't hold.
+ */
+function smallerPath(itemId: string, deviceId: string, kbps: number): string {
+  const rate = readLibrary().tracks.find((t) => t.itemId === itemId)?.sampleRate ?? 0;
+  const params = new URLSearchParams({
+    mediaSourceId: itemId,
+    deviceId,
+    playSessionId: `${deviceId}-${itemId}-${kbps}`,
+    static: "false",
+    audioCodec: "mp3",
+    audioBitRate: String(kbps * 1000),
+    maxAudioChannels: "2",
+    allowAudioStreamCopy: "false",
+    enableAutoStreamCopy: "false",
+    enableAudioVbrEncoding: "false",
+    ...(rate > 48_000 ? { audioSampleRate: rate % 44_100 === 0 ? "44100" : "48000" } : {}),
+  });
+  return `/Audio/${itemId}/stream.mp3?${params}`;
+}
+
+/** Upstream audio for one item, honouring the media element's Range header; `kbps`: a smaller copy of that rate. */
+export async function fetchStream(itemId: string, range: string | undefined, scope?: string, signal?: AbortSignal, kbps = 0): Promise<Response> {
   const cfg = readConfig();
   const token = openSecret(cfg?.token);
   if (!cfg || !token || !/^[a-f0-9-]{32,36}$/i.test(itemId)) return new Response(null, { status: 404 });
   const headers: Record<string, string> = { Authorization: authHeader(token, cfg.deviceId) };
   if (range) headers.Range = range;
   if (scope && scope !== analysisScope()) return new Response(null, { status: 409 });
-  const url = scope ? `/Audio/${itemId}/stream?static=true` : streamPath(itemId, cfg.deviceId);
+  const url = kbps ? smallerPath(itemId, cfg.deviceId, kbps) : scope ? `/Audio/${itemId}/stream?static=true` : streamPath(itemId, cfg.deviceId);
   if (!scope) noteListening(); // the passage scan gives way for a moment (server-line.ts)
   return fetch(`${cfg.server}${url}`, { headers, signal });
+}
+
+/** The whole song written anew by the server's FFmpeg, as FLAC: for a file the player can't read (repaired.ts). */
+export async function fetchRewritten(itemId: string, signal: AbortSignal): Promise<Response | null> {
+  const cfg = readConfig();
+  const token = openSecret(cfg?.token);
+  if (!cfg || !token || !/^[a-f0-9-]{32,36}$/i.test(itemId)) return null;
+  const params = new URLSearchParams({ mediaSourceId: itemId, deviceId: cfg.deviceId, static: "false", audioCodec: "flac", allowAudioStreamCopy: "false", enableAutoStreamCopy: "false" });
+  noteListening();
+  return fetch(`${cfg.server}/Audio/${itemId}/stream.flac?${params}`, { headers: { Authorization: authHeader(token, cfg.deviceId) }, signal });
 }
 
 /**

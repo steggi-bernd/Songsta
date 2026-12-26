@@ -5,6 +5,8 @@
  * small plus at the head's right end and by pulling a column's left edge.
  */
 import type { Track } from "../types";
+import { dateText } from "./formats";
+import { fileFormat, fileFormatRank, fileFormatText } from "./playbackFormat";
 
 export type TrackColumn = "album" | "added" | "released" | "genre" | "plays" | "format" | "tempo" | "key" | "heard" | "time";
 
@@ -129,14 +131,8 @@ export function columnsFor(choice: ColumnChoice, has: Partial<Record<TrackColumn
 
 /** "FLAC 24/96", "MP3 320", "AAC": what the file is, as short as a column needs it. */
 export function formatCell(t: Track): string {
-  const name = (t.codec || t.container || "").toUpperCase();
-  if (!name) return "";
-  if (t.lossless || /FLAC|ALAC|WAV|AIFF|APE|WV|DSD/.test(name)) {
-    const bits = t.bitsPerSample;
-    const khz = t.sampleRate ? Math.round(t.sampleRate / 100) / 10 : 0;
-    return bits && khz ? `${name} ${bits}/${khz}` : name;
-  }
-  return t.bitrate ? `${name} ${Math.round(t.bitrate / 1000)}` : name;
+  const f = fileFormat(t);
+  return f ? fileFormatText(f) : (t.codec || t.container || "").toUpperCase();
 }
 
 /** The day a song came out as its source knows it: the first release where that's told apart. */
@@ -144,7 +140,7 @@ export function releasedCell(t: Track): string {
   const day = t.originalDate || t.date;
   if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
     const d = new Date(`${day}T00:00:00`);
-    if (!Number.isNaN(d.getTime())) return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+    if (!Number.isNaN(d.getTime())) return dateText(d, { day: "numeric", month: "short", year: "numeric" });
   }
   const year = t.originalYear || t.year || (day ? Number(day.slice(0, 4)) : 0);
   return year ? String(year) : "";
@@ -208,10 +204,8 @@ export function readListSort(raw: unknown): ListSort | null {
 
 /** A file's quality as one number: lossless above lossy, more bits and a higher rate above fewer. */
 export function formatRank(t: Track): number {
-  const name = (t.codec || t.container || "").toUpperCase();
-  if (!name) return -1;
-  if (t.lossless || /FLAC|ALAC|WAV|AIFF|APE|WV|DSD/.test(name)) return 1e9 + (t.bitsPerSample ?? 16) * 1e6 + (t.sampleRate ?? 44100);
-  return t.bitrate ?? 0;
+  const f = fileFormat(t);
+  return f ? fileFormatRank(f) : t.codec || t.container ? 0 : -1;
 }
 
 /** When a song came out, as a number to order by; 0 when nobody knows. */

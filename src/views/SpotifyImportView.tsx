@@ -54,7 +54,7 @@ import { useLibrary } from "../stores/library";
 import { useSpotifyImport } from "../stores/spotifyImport";
 import { useUI } from "../stores/ui";
 import type { Track } from "../types";
-import { T } from "../lib/i18n";
+import { T, textLocale } from "../lib/i18n";
 
 type Tab = "have" | "check" | "missing";
 
@@ -71,7 +71,7 @@ const DECIDED: Record<NonNullable<ImportRow["decided"]>, string> = {
 };
 
 const likedOn = (ms: number | undefined): string =>
-  ms ? new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
+  ms ? new Date(ms).toLocaleDateString(textLocale(), { year: "numeric", month: "short", day: "numeric" }) : "";
 
 const describe = (e: SpotifyEntry): string =>
   `${e.artists.join(", ")}${e.album ? ` · ${e.album}` : ""}${e.durationMs ? ` · ${fmtTime(e.durationMs / 1000)}` : ""}`;
@@ -687,7 +687,7 @@ export function SpotifyImportView({ param }: { param?: string }) {
           {several ? T("Bring Spotify playlists over") : playlistMode ? T("Recover a Spotify playlist") : T("Import from Spotify")}
         </h1>
         <p className="text-[14px] text-ink-dim mt-2 max-w-[760px]">
-          {several ? T("Several at once: each playlist gets the songs you already have, and one list keeps the ones still to buy for all of them.") : playlistMode ? T("Bring a Spotify playlist over: see which of its songs you already have, put them in {value} in Spotify's order, and keep a list of the ones you still want to buy. Songs you get later join the playlist by themselves.", { value: target ? `“${target.name}”` : T("a playlist") }) : T("Bring your Spotify Liked Songs over: see which songs you already have, add them to your Liked Songs in Spotify's order, and keep a list of the ones you still want to buy. The import stays here until you start over, so you can come back after buying songs and add again.")}
+          {several ? T("Several at once: each playlist gets the songs you already have, and one list keeps the ones still to buy for all of them.") : playlistMode ? T("Bring a Spotify playlist over: see which of its songs you already have, put them in {value} in Spotify's order, and keep a list of the ones you still want to buy. Songs you get later join the playlist by themselves.", { value: target ? T("“{text}”", { text: target.name }) : T("a playlist") }) : T("Bring your Spotify Liked Songs over: see which songs you already have, add them to your Liked Songs in Spotify's order, and keep a list of the ones you still want to buy. The import stays here until you start over, so you can come back after buying songs and add again.")}
         </p>
       </header>
 
@@ -877,32 +877,33 @@ export function SpotifyImportView({ param }: { param?: string }) {
                       className={`h-8 px-3 rounded-full text-[12.5px] font-semibold transition-colors ${
                         showStores ? "bg-accent/20 text-ink-hi" : "bg-ink-hi/[0.06] text-ink-dim hover:text-ink-hi"
                       }`}
-                    >{T("Shop links {value}", { value: showStores ? "on" : "off" })}
+                    >{showStores ? T("Shop links on") : T("Shop links off")}
                     </button>
                   </div>
-                  <div>
+                  <div className="by-width">
                     <div className="flex items-center gap-3 px-3 pb-2.5 mb-1 border-b border-ink-hi/[0.06] text-[10.5px] font-semibold uppercase tracking-[0.14em] text-ink-ghost">
                       <div className="w-8 shrink-0">#</div>
                       <div className="flex-1 min-w-0">{T("Title")}</div>
-                      <div className="w-56 hidden lg:block">{T("Album")}</div>
-                      <div className="w-28 hidden md:block">{playlistMode ? T("Added") : T("Liked")}</div>
-                      <div className={showStores ? "w-[210px]" : "w-[150px]"} />
+                      <div className="w-56 from-860">{T("Album")}</div>
+                      <div className="w-28 from-560">{playlistMode ? T("Added") : T("Liked")}</div>
+                      <div className={`from-560 ${showStores ? "w-[210px]" : "w-[150px]"}`} />
                     </div>
                     {missing.map((row, n) => {
                       const link = spotifyLink(row.entry.uri);
                       return (
-                        <div key={entryKey(row.entry)} className="group flex items-center gap-3 h-[52px] px-3 rounded-lg hover:bg-ink-hi/[0.05]">
+                        <div key={entryKey(row.entry)} className="group flex flex-wrap items-center gap-x-3 gap-y-1 min-h-[52px] py-1 px-3 rounded-lg hover:bg-ink-hi/[0.05]">
                           <div className="w-8 shrink-0 text-[13px] text-ink-faint tabular-nums">{n + 1}</div>
-                          <div className="flex-1 min-w-0">
+                          {/* Its buttons go under it before they leave the title no room. */}
+                          <div className="flex-[1_1_140px] min-w-0">
                             <div className="text-[14.5px] font-semibold text-ink-hi truncate">{row.entry.title}</div>
                             <div className="text-[13px] text-ink-dim truncate">
                               {row.entry.artists.join(", ")}
                               {row.decided === "different" && <span className="text-ink-faint">{" "}{T("· marked different")}</span>}
                             </div>
                           </div>
-                          <div className="w-56 hidden lg:block text-[12.5px] text-ink-faint truncate">{row.entry.album}</div>
-                          <div className="w-28 hidden md:block text-[12.5px] text-ink-faint tabular-nums">{likedOn(row.entry.addedAt)}</div>
-                          <div className={`${showStores ? "w-[210px]" : "w-[150px]"} flex items-center justify-end gap-1`}>
+                          <div className="w-56 from-860 text-[12.5px] text-ink-faint truncate">{row.entry.album}</div>
+                          <div className="w-28 from-560 text-[12.5px] text-ink-faint tabular-nums">{likedOn(row.entry.addedAt)}</div>
+                          <div className={`${showStores ? "w-[210px]" : "w-[150px]"} ml-auto flex items-center justify-end gap-1`}>
                             {showStores && (
                               <button
                                 onClick={(e) => {

@@ -12,6 +12,7 @@ async function bundle() {
     "stores/devices": `export const useDevices={getState:()=>({others:[]}),setState(){}};export const isAround=()=>true;`,
     "stores/localMusic": `export const fileOfSong=()=>null;`,
     "stores/downloads": `export const useDownloads={getState:()=>({kept:{},covers:{}}),subscribe(){}};export const downloadsLine=()=>"";`,
+    "stores/heard": `export const heardCopy = () => null; export const heardMark = () => "m";`,
     "stores/library": `export const useLibrary={getState:()=>({muted:new Set(),byId:new Map(),loaded:true,data:{tracks:[],counts:{}},notePlayed(...args){globalThis.__credits.push(args)}}),subscribe(){}};`,
     "stores/playlists": `export const findSong=(t)=>({thumb:"",...t});`,
     "stores/session": `export const useSession={getState:()=>({session:null})};export const here=(u)=>u;`,
@@ -21,7 +22,7 @@ async function bundle() {
     storage: `export const readJson=async()=>null,writeJson=()=>{},removeJson=()=>{};`,
     jellyfin: `export const streamUrl=()=>"http://test/song";`,
     addresses: `export const withoutServer=(s)=>s;`,
-    quality: `export const ORIGINAL={kind:"original"},chooseStream=()=>ORIGINAL,levelGain=()=>0,sameChoice=()=>true,stepDown=()=>null;`,
+    quality: `export const withHeard = (wanted) => wanted; export const ORIGINAL={kind:"original"},chooseStream=()=>ORIGINAL,levelGain=()=>0,sameChoice=()=>true,stepDown=()=>null;`,
   };
   const result = await build({ stdin: { contents: `export {usePlayer,watchPlayer} from "./mobile/src/stores/player";export {useReplay,flushReplay} from "./mobile/src/stores/replay";`, resolveDir: root, loader: "ts" }, bundle: true, platform: "node", format: "cjs", write: false, plugins: [{ name: "phone-runtime", setup(b) {
     b.onResolve({ filter: /^react-native$|media3-player$/ }, (args) => ({ path: args.path === "react-native" ? "platform" : "native", namespace: "qa" }));

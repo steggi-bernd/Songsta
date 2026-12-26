@@ -470,9 +470,16 @@ main .page-scrollbar__thumb:active {
 }
 
 /* Side lists: the scrollbar's room on both sides, so what they hold stays
-   centred whether the list scrolls or not. */
+   centred whether the list scrolls or not. The bar is slimmer than elsewhere
+   (its pill just as thick): that room is part of the panels' side margin. */
 .scroll-center {
   scrollbar-gutter: stable both-edges;
+}
+.scroll-center::-webkit-scrollbar {
+  width: 6px;
+}
+.scroll-center::-webkit-scrollbar-thumb {
+  border-width: 1px;
 }
 
 /* hide scrollbar but keep scrolling (pills rows) */
@@ -1455,8 +1462,29 @@ html.platform-mac body {
    the title keeps its room; sized by the list's width, not the window's. */
 .fits-list { container-type: inline-size; }
 .fit-row { gap: 12px; }
-.fit-energy, .fit-wide { display: none; }
+.fit-energy, .fit-wide, .fit-tight { display: none; }
+/* Narrower still (both side panels open in a small window): the tempo stands under the title instead of beside it. */
+@container (max-width: 399.9px) {
+  .fit-row { gap: 8px; padding-inline: 4px; }
+  .fit-row .fit-roomy { display: none; }
+  .fit-tight { display: inline; }
+}
 @container (min-width: 620px) {
   .fit-row { gap: 16px; }
   .fit-energy, .fit-wide { display: block; }
+}
+/* A song list on a page narrower than its fixed parts (TrackList): the number and the file's button make room for the title. */
+[data-tight] .row-index, [data-tight] .row-file { display: none; }
+[data-tight] .row-tools { width: 58px; }
+[data-tight] .song-row { gap: 10px; padding-inline: 6px; }
+/* Columns and halves that follow the page's width, not the window's: the page can be 264 px wide in a window of 1000. */
+.by-width { container-type: inline-size; }
+.from-560, .from-860 { display: none; }
+@container (min-width: 560px) { .from-560 { display: block; } }
+@container (min-width: 860px) { .from-860 { display: block; } }
+.about-card { display: flex; flex-direction: column; }
+.about-card > img { height: 220px; }
+@container (min-width: 560px) {
+  .about-card { flex-direction: row; }
+  .about-card > img { width: 280px; height: auto; flex-shrink: 0; }
 }

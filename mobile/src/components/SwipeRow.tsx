@@ -11,18 +11,23 @@
 import { ListStart, Split, Undo2, Volume2, VolumeX, type LucideIcon } from "lucide-react-native";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { Animated, Easing, LayoutAnimation, PanResponder, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
-import { plural, type Track } from "../shared";
+import { plural, songsBeforeBranch, type Track } from "../shared";
 import { useLibrary } from "../stores/library";
 import { usePlayer } from "../stores/player";
 import { toast } from "../stores/popups";
 import { feel, useSettings, type SwipeFeel } from "../stores/settings";
 import { colors } from "../theme";
+import { toggleMuted } from "../undo";
 import { T } from "../shared";
 
 /** The list a row belongs to, and its name for the "Playing from". */
 export interface RowList {
   tracks: Track[];
   name: string;
+  /** the rows as they show, where that's more or less than what plays: found by a search, or not on this server */
+  rows?: Track[];
+  /** the playlist it is: songs picked in it can be taken out */
+  playlistId?: string;
 }
 
 /** How far a row has to go before letting go does anything. */
@@ -78,7 +83,7 @@ const FEELS: Record<
 /** `pulled` does nothing yet; `armed` is what letting go would do; `charged` is the held one's end. */
 type Stage = "pulled" | "armed" | "charged";
 
-export function SwipeRow({ track, list, children }: { track: Track; list: RowList; children: ReactNode }) {
+export function SwipeRow({ track, list, still: resting, children }: { track: Track; list: RowList; /** songs are being picked in this list: no pulling meanwhile */ still?: boolean; children: ReactNode }) {
   const x = useRef(new Animated.Value(0, { useNativeDriver: true })).current;
   const kick = useRef(new Animated.Value(0, { useNativeDriver: true })).current;
   const pop = useRef(new Animated.Value(1, { useNativeDriver: true })).current;
@@ -92,8 +97,8 @@ export function SwipeRow({ track, list, children }: { track: Track; list: RowLis
   const holding = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** How far the finger had come when the swipe was recognised: the gesture counts from zero after that. */
   const caught = useRef(0);
-  const latest = useRef({ track, list });
-  latest.current = { track, list };
+  const latest = useRef({ track, list, resting });
+  latest.current = { track, list, resting };
   const muted = useLibrary((s) => s.muted.has(track.id));
 
   // Only once there's room for it: half a word looks broken.
@@ -166,6 +171,7 @@ export function SwipeRow({ track, list, children }: { track: Track; list: RowLis
     return PanResponder.create({
       onMoveShouldSetPanResponder: (_, g) => {
         caught.current = g.dx;
+        if (latest.current.resting) return false;
         return Math.abs(g.dx) > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 1.5;
       },
       onPanResponderTerminationRequest: () => false,
@@ -229,14 +235,19 @@ export function SwipeRow({ track, list, children }: { track: Track; list: RowLis
         if (!done) return;
         const { track: song, list: songs } = latest.current;
         if (sideThen === "left") {
-          const nowMuted = useLibrary.getState().toggleMuted(song);
-          toast(nowMuted ? T("Muted: “{title}” is skipped from now on", { title: song.title }) : T("“{title}” plays again", { title: song.title }));
+          toggleMuted(song);
         } else if (isChosen()) {
           usePlayer.getState().cancelBranch(songs.name);
           toast(T("Branch taken back"));
         } else if (stageThen === "charged") {
           const count = usePlayer.getState().branchOff(songs.tracks, Math.max(0, songs.tracks.indexOf(song)), songs.name);
-          toast(T("Branching off into “{name}”: {count}", { name: songs.name, count: plural(count, T("song"), T("songs")) }));
+          const { queue, index, lineEnd, branches } = usePlayer.getState();
+          const waiting = songsBeforeBranch(queue, index, lineEnd, branches, songs.name);
+          toast(
+            waiting
+              ? T("Branching off into “{name}” after {songs}", { name: songs.name, songs: plural(waiting, T("other song"), T("other songs")) })
+              : T("Branching off into “{name}”: {count}", { name: songs.name, count: plural(count, T("song"), T("songs")) })
+          );
         } else {
           const inLine = usePlayer.getState().addToQueue([song]);
           toast(inLine > 1 ? T("Added to queue, after {count}", { count: plural(inLine - 1, T("other song"), T("other songs")) }) : T("Plays next"));

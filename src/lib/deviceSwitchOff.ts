@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { useDeviceNames } from "../stores/deviceNames";
 import { useSettings } from "../stores/settings";
 import { useUI } from "../stores/ui";
-import { leaveCast, useCast, type CastDevice } from "./cast";
+import { leaveCast, stopCasting, useCast, type CastDevice } from "./cast";
 import { bringToInput, canSwitchOff, inputName, isNetworkInput, linksToFollow, looksLikeTv, OWN_INPUT, receiverInUse, SwitchOffs, wentOffToo, type DeviceLink, type LeavingDevice } from "./devicePower";
 import { T } from "./i18n";
 import { useZones, zoneLeave, zoneStop } from "./zones";
@@ -56,7 +56,9 @@ export async function switchDeviceOff(device: CastDevice): Promise<void> {
   const zone = useZones.getState().zones.find((z) => z.device.id === device.id || z.members.some((m) => m.id === device.id));
   if (zone) await (zone.members.length > 1 ? zoneLeave(zone.id, device.id) : zoneStop(zone.id));
   const { active, members } = useCast.getState();
-  if (active?.id === device.id || members.some((m) => m.id === device.id)) await leaveCast(device.id);
+  // The last one with the music: it's back here, paused. Nobody switches a speaker off to hear it from the computer.
+  if (active?.id === device.id && members.length <= 1) await stopCasting(false);
+  else if (active?.id === device.id || members.some((m) => m.id === device.id)) await leaveCast(device.id);
   useUI.getState().toast((await asked) ? T("{name} is switching off", { name }) : T("{name} didn't take that", { name }), (await asked) ? "info" : "error");
 }
 

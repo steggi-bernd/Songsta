@@ -81,7 +81,7 @@ export function VolumeControl({ VolIcon }: { VolIcon: (p: { className?: string }
         value={shown}
         onChange={setVolume}
         step={0.05}
-        valueText={`${Math.round(shown * 100)}%`}
+        valueText={T("{n}%", { n: Math.round(shown * 100) })}
         disabled={fixed}
       />
     </div>
@@ -113,7 +113,7 @@ export function VolumeRow() {
         value={shown}
         onChange={setVolume}
         step={0.05}
-        valueText={`${Math.round(shown * 100)}%`}
+        valueText={T("{n}%", { n: Math.round(shown * 100) })}
         disabled={fixed}
       />
       <button

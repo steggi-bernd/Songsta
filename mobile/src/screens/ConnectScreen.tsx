@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalMusic } from "../stores/localMusic";
 import { useSession } from "../stores/session";
 import { colors } from "../theme";
-import { T } from "../shared";
+import { errorWords, T } from "../shared";
 
 function Field({
   label,
@@ -56,7 +56,7 @@ export function ConnectScreen() {
     try {
       await signIn(server, user, password);
     } catch (err) {
-      setError(err instanceof Error ? err.message : T("That did not work"));
+      setError(errorWords(err, T("That did not work")));
       setBusy(false);
     }
   };

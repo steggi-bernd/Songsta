@@ -35,18 +35,21 @@ import {
   Workflow,
 } from "lucide-react";
 import { PauseGlyph, PlayGlyph } from "../components/PlayGlyph";
-import { SettingsGroup, SettingsRow, Switch } from "../components/SettingsChrome";
+import { Pills } from "../components/primitives";
+import { Switch } from "../components/SettingsChrome";
 import { Slider } from "../components/Slider";
 import { haSentences } from "../lib/haSentences";
 import { isAround, otherDevices, useHomeSync } from "../lib/homeSync";
 import { offeredMixes } from "../lib/mixShare";
 import type { WireTrack } from "../lib/playlistSync";
-import { T } from "../lib/i18n";
+import { errorWords } from "../lib/errorWords";
+import { T, textLocale } from "../lib/i18n";
 import { useCatalog } from "../stores/catalog";
 import { useLibrary } from "../stores/library";
 import { setPlayHook, usePlayer } from "../stores/player";
 import { useUI, type MenuItem, type View } from "../stores/ui";
 import type { Track } from "../types";
+import { OtherSystemsPage } from "./HaOtherSystems";
 
 /* ============================================================ what the service says (GET /v1/ha) */
 
@@ -78,6 +81,8 @@ interface HaPlayer {
   /** given to Songsta: it may play there */
   on: boolean;
   startVolume: number;
+  /** it starts as loud as the speaker is set itself; a service up to 2.1.0 knows no such thing */
+  ownVolume?: boolean;
   maxVolume: number;
   format: "original" | "mp3";
   /** Home Assistant's word: playing, paused, idle, off, unavailable… */
@@ -116,13 +121,15 @@ interface HaStatus {
   /** speakers can fetch songs from the address Home Assistant gave for the service */
   reachable?: boolean;
   areas?: string[];
+  /** the service's address on the home network, as Home Assistant reaches it */
+  base?: string | null;
   recent?: HaRecent[];
   /** a code of this person's is waiting */
   pairing?: { until: number };
   players: HaPlayer[];
 }
 
-type HaLoad =
+export type HaLoad =
   | { state: "loading" }
   | { state: "ok"; status: HaStatus }
   /** a service without Home Assistant (older, or this computer's own for phones at home) */
@@ -130,13 +137,9 @@ type HaLoad =
   | { state: "no-login" }
   | { state: "error"; message: string };
 
-function errorText(err: unknown): string {
-  const msg = err instanceof Error ? err.message : String(err ?? "");
-  // IPC rejections arrive as "Error invoking remote method '…': Error: <msg>".
-  return msg.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "") || T("That didn't work");
-}
+const errorText = (err: unknown): string => errorWords(err, T("That didn't work"));
 
-async function readStatus(): Promise<HaLoad> {
+export async function readStatus(): Promise<HaLoad> {
   const bridge = window.bytune;
   if (!bridge?.homeSyncRequest) return { state: "no-login" };
   try {
@@ -210,6 +213,14 @@ const pill = "inline-flex items-center gap-1.5 h-9 px-4 rounded-full text-[13px]
 const pillQuiet = `${pill} bg-ink-hi/[0.08] hover:bg-ink-hi/[0.14] text-ink-hi`;
 const pillMain = `${pill} bg-primary text-on-primary hover:opacity-90`;
 
+/** What can be changed about a speaker; no starting volume means its own. */
+interface SpeakerChange {
+  on?: boolean;
+  startVolume?: number | null;
+  maxVolume?: number;
+  format?: HaPlayer["format"];
+}
+
 function Crumbs({ connect }: { connect?: boolean }) {
   const trail: { label: string; to: View }[] = [
     { label: T("Settings"), to: { name: "settings" } },
@@ -248,21 +259,21 @@ function Notice({ title, text, children }: { title: string; text: string; childr
 /** "at 7:02", "yesterday at 22:30", "on 3 Dec": when something was started. */
 function when(at: number): string {
   const d = new Date(at);
-  const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const time = d.toLocaleTimeString(textLocale(), { hour: "numeric", minute: "2-digit" });
   const today = new Date();
   const days = Math.round((new Date(today.toDateString()).getTime() - new Date(d.toDateString()).getTime()) / 86_400_000);
   if (days <= 0) return T("at {time}", { time });
   if (days === 1) return T("yesterday at {time}", { time });
-  return T("on {date}", { date: d.toLocaleDateString(undefined, { day: "numeric", month: "short" }) });
+  return T("on {date}", { date: d.toLocaleDateString(textLocale(), { day: "numeric", month: "short" }) });
 }
 
 /** The time column of "Recently from Home Assistant": "7:02", "yesterday", "3 Dec". */
-function shortWhen(at: number): string {
+export function shortWhen(at: number): string {
   const d = new Date(at);
   const days = Math.round((new Date(new Date().toDateString()).getTime() - new Date(d.toDateString()).getTime()) / 86_400_000);
-  if (days <= 0) return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  if (days <= 0) return d.toLocaleTimeString(textLocale(), { hour: "numeric", minute: "2-digit" });
   if (days === 1) return T("yesterday");
-  return d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  return d.toLocaleDateString(textLocale(), { day: "numeric", month: "short" });
 }
 
 /** How it was started, with when: "by voice at 7:02", "automation “Good night” yesterday at 22:30". */
@@ -313,6 +324,9 @@ function armLibrary(player: HaPlayer, room: string): void {
     setPlayHook(null);
   }, ARMED_MS);
 }
+
+/** What the service calls the liked songs is one name for every language; here it reads as everywhere else. */
+const listNamed = (what: string): string => (what === "Liked Songs" ? T("Liked Songs") : what);
 
 /** The music menu for one speaker: what plays here, mixes, Liked Songs, playlists, or anything from the library. */
 function musicItems(player: HaPlayer, room: string): MenuItem[] {
@@ -379,7 +393,7 @@ function PlayingRoom({ room, speakers, current }: { room: string; speakers: HaPl
       if (!ok) toast(T("{name} can't be reached right now", { name: room }), "error");
     });
   };
-  const list = current.last && track && current.last.what !== track.title ? current.last.what : "";
+  const list = current.last && track && current.last.what !== track.title ? listNamed(current.last.what) : "";
   return (
     <div className="flex min-w-0 flex-col rounded-2xl bg-[linear-gradient(135deg,rgb(var(--accent)/0.24),rgb(var(--accent)/0.07))] p-4 ring-1 ring-inset ring-accent/30">
       <div className="flex items-center gap-2">
@@ -426,7 +440,7 @@ function PlayingRoom({ room, speakers, current }: { room: string; speakers: HaPl
           <Slider
             value={shown}
             label={T("Volume in {room}", { room })}
-            valueText={`${percent(shown)} %`}
+            valueText={T("{n}%", { n: percent(shown) })}
             size="mini"
             onChange={(v) => {
               held.current = Date.now() + 2500;
@@ -470,7 +484,7 @@ function ReadyRoom({ room, speakers }: { room: string; speakers: HaPlayer[] }) {
           );
         })}
       </div>
-      {last && <div className="mt-2.5 truncate text-[12.5px] text-ink-dim">{T("Last: {what}, {when}", { what: last.what, when: when(last.at) })}</div>}
+      {last && <div className="mt-2.5 truncate text-[12.5px] text-ink-dim">{T("Last: {what}, {when}", { what: listNamed(last.what), when: when(last.at) })}</div>}
       <Refused speakers={speakers} />
       <div className="mt-auto flex flex-wrap gap-2 pt-3.5">
         <button onClick={(e) => chooseMusic(e, speakers, room)} className={pillMain}>
@@ -498,7 +512,7 @@ function EmptyRoom({ title, text, action }: { title: string; text: string; actio
 
 /* ============================================================ the speakers Songsta may play on */
 
-function SpeakerRow({ player, canChange, onChange }: { player: HaPlayer; canChange: boolean; onChange: (entity: string, change: Partial<Pick<HaPlayer, "on" | "startVolume" | "maxVolume" | "format">>) => void }) {
+function SpeakerRow({ player, canChange, onChange }: { player: HaPlayer; canChange: boolean; onChange: (entity: string, change: SpeakerChange) => void }) {
   const [open, setOpen] = useState(false);
   const [start, setStart] = useState(player.startVolume);
   const [max, setMax] = useState(player.maxVolume);
@@ -507,7 +521,7 @@ function SpeakerRow({ player, canChange, onChange }: { player: HaPlayer; canChan
   const off = player.state === "off" || player.state === "unavailable";
   const stateWord = player.playing ? T("Playing") : player.foreign ? T("Playing something else") : off ? T("Off") : T("Ready");
   const line = player.on
-    ? [stateWord, T("starts at {n} %", { n: percent(player.startVolume) }), T("at most {n} %", { n: percent(player.maxVolume) }), ...(player.format === "mp3" ? [T("as MP3")] : [])].join(" · ")
+    ? [stateWord, player.ownVolume ? T("starts as loud as it's set") : T("starts at {n}%", { n: percent(player.startVolume) }), T("at most {n}%", { n: percent(player.maxVolume) }), ...(player.format === "mp3" ? [T("as MP3")] : [])].join(" · ")
     : player.area
       ? T("Not given to Songsta")
       : T("No area: give it one in Home Assistant, so rooms and voice find it");
@@ -531,42 +545,60 @@ function SpeakerRow({ player, canChange, onChange }: { player: HaPlayer; canChan
         </span>
       </div>
       {player.on && open && canChange && (
-        <div className="grid gap-x-6 gap-y-3 px-4 pb-4 pl-[66px] sm:grid-cols-2">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,200px),1fr))] gap-x-6 gap-y-3 px-4 pb-4 pl-[66px]">
+          {player.ownVolume !== undefined && (
+            <div className="min-w-0 col-span-full">
+              <span className="text-[12px] font-semibold text-ink-dim">{T("How loud it starts")}</span>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {[true, false].map((own) => (
+                  <button
+                    key={String(own)}
+                    onClick={() => player.ownVolume !== own && onChange(player.entity, { startVolume: own ? null : Math.min(start, max) })}
+                    className={`min-h-8 rounded-full px-3.5 py-1 text-left text-[12.5px] font-semibold transition-colors ${player.ownVolume === own ? "bg-primary text-on-primary" : "bg-ink-hi/[0.07] text-ink-hi hover:bg-ink-hi/[0.12]"}`}
+                  >
+                    {own ? T("As loud as the speaker is set") : T("Always the same")}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {!player.ownVolume && (
+            <label className="block min-w-0">
+              <span className="text-[12px] font-semibold text-ink-dim">{T("Starts at {n}%", { n: percent(start) })}</span>
+              <Slider
+                value={start}
+                label={T("Starting volume")}
+                valueText={T("{n}%", { n: percent(start) })}
+                size="mini"
+                onChange={(v) => setStart(Math.min(v, max))}
+                onCommit={(v) => onChange(player.entity, { startVolume: Math.min(v, max) })}
+                className="mt-2"
+              />
+            </label>
+          )}
           <label className="block min-w-0">
-            <span className="text-[12px] font-semibold text-ink-dim">{T("Starts at {n} %", { n: percent(start) })}</span>
-            <Slider
-              value={start}
-              label={T("Starting volume")}
-              valueText={`${percent(start)} %`}
-              size="mini"
-              onChange={(v) => setStart(Math.min(v, max))}
-              onCommit={(v) => onChange(player.entity, { startVolume: Math.min(v, max) })}
-              className="mt-2"
-            />
-          </label>
-          <label className="block min-w-0">
-            <span className="text-[12px] font-semibold text-ink-dim">{T("At most {n} %", { n: percent(max) })}</span>
+            <span className="text-[12px] font-semibold text-ink-dim">{T("At most {n}%", { n: percent(max) })}</span>
             <Slider
               value={max}
               label={T("Highest volume")}
-              valueText={`${percent(max)} %`}
+              valueText={T("{n}%", { n: percent(max) })}
               size="mini"
               onChange={(v) => {
                 setMax(v);
                 if (start > v) setStart(v);
               }}
-              onCommit={(v) => onChange(player.entity, { maxVolume: v, ...(start > v ? { startVolume: v } : {}) })}
+              onCommit={(v) => onChange(player.entity, { maxVolume: v, ...(start > v && !player.ownVolume ? { startVolume: v } : {}) })}
               className="mt-2"
             />
           </label>
-          <div className="min-w-0 sm:col-span-2">
+          <div className="min-w-0 col-span-full">
             <span className="text-[12px] font-semibold text-ink-dim">{T("What it gets")}</span>
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {(["original", "mp3"] as const).map((f) => (
                 <button
                   key={f}
                   onClick={() => onChange(player.entity, { format: f })}
-                  className={`h-8 rounded-full px-3.5 text-[12.5px] font-semibold transition-colors ${player.format === f ? "bg-primary text-on-primary" : "bg-ink-hi/[0.07] text-ink-hi hover:bg-ink-hi/[0.12]"}`}
+                  className={`min-h-8 rounded-full px-3.5 py-1 text-left text-[12.5px] font-semibold transition-colors ${player.format === f ? "bg-primary text-on-primary" : "bg-ink-hi/[0.07] text-ink-hi hover:bg-ink-hi/[0.12]"}`}
                 >
                   {f === "original" ? T("The original file") : T("MP3, for speakers that can't play it")}
                 </button>
@@ -606,8 +638,11 @@ function LinkedPage({ status, reload, setPlayers, twoColumns }: { status: HaStat
   const roomAreas = rooms.map(([name, speakers]) => (speakers[0].area ? name : "")).filter(Boolean);
   const sentences = haSentences({ area: roomAreas[0], otherArea: roomAreas[1], song: songTitle ?? liked[0]?.title });
 
-  const change = (entity: string, patch: Partial<Pick<HaPlayer, "on" | "startVolume" | "maxVolume" | "format">>): void => {
-    setPlayers(players.map((p) => (p.entity === entity ? { ...p, ...patch } : p)));
+  const change = (entity: string, patch: SpeakerChange): void => {
+    const { startVolume, ...rest } = patch;
+    // Shown at once; a service that doesn't know a speaker's own volume isn't given the word for it.
+    const starts = (p: HaPlayer): Partial<HaPlayer> => (startVolume === undefined ? {} : startVolume === null ? { ownVolume: true } : { startVolume, ...(p.ownVolume !== undefined ? { ownVolume: false } : {}) });
+    setPlayers(players.map((p) => (p.entity === entity ? { ...p, ...rest, ...starts(p) } : p)));
     void window.bytune
       ?.homeSyncRequest("PUT", `/v1/ha/players/${entity}`, patch, 15_000)
       .then((res) => {
@@ -646,7 +681,7 @@ function LinkedPage({ status, reload, setPlayers, twoColumns }: { status: HaStat
   const unreachable = !away && status.reachable === false;
   const title = away ? T("Home Assistant isn't answering") : unreachable ? T("Speakers can't reach the sync service") : T("Connected through the sync service");
   const line = away
-    ? T("Linked on {date}. Its rooms come back by themselves when it answers again.", { date: new Date(status.pairedAt ?? Date.now()).toLocaleDateString() })
+    ? T("Linked on {date}. Its rooms come back by themselves when it answers again.", { date: new Date(status.pairedAt ?? Date.now()).toLocaleDateString(textLocale()) })
     : unreachable
       ? T("Home Assistant gave no home-network address for it. Reload the Songsta integration in Home Assistant.")
       : status.haVersion
@@ -763,8 +798,8 @@ function LinkedPage({ status, reload, setPlayers, twoColumns }: { status: HaStat
                     <span className="w-[68px] shrink-0 text-[12.5px] font-semibold tabular-nums text-ink-dim">{shortWhen(r.at)}</span>
                     <Icon className="h-4 w-4 shrink-0 text-ink-dim" />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[13.5px] font-semibold text-ink-hi">{said ? T("“{text}”", { text: said }) : `${r.what} · ${r.room}`}</div>
-                      <div className="truncate text-[12px] text-ink-dim">{said ? `${r.room} · ${how} · ${r.what}` : how}</div>
+                      <div className="truncate text-[13.5px] font-semibold text-ink-hi">{said ? T("“{text}”", { text: said }) : `${listNamed(r.what)} · ${r.room}`}</div>
+                      <div className="truncate text-[12px] text-ink-dim">{said ? `${r.room} · ${how} · ${listNamed(r.what)}` : how}</div>
                     </div>
                   </div>
                 );
@@ -787,6 +822,22 @@ function LinkedPage({ status, reload, setPlayers, twoColumns }: { status: HaStat
           <p className="px-1 pt-2 text-[12.5px] leading-relaxed text-ink-dim">
             {T("Only speakers given here play Songsta, never louder than their highest volume. Home Assistant makes a Songsta player for each, in the same room, for voice and automations.")}
           </p>
+
+          {status.mine && status.admin && (
+            <button
+              onClick={() => navigate({ name: "homeassistant", param: "other" })}
+              className="mt-5 flex w-full items-center gap-3.5 rounded-2xl bg-panel px-4 py-3.5 text-left transition-colors hover:bg-ink-hi/[0.07]"
+            >
+              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-ink-hi/[0.07] text-ink-dim">
+                <CodeXml className="h-[18px] w-[18px]" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[14px] font-semibold text-ink-hi">{T("Other systems")}</span>
+                <span className="mt-0.5 block text-[12.5px] leading-snug text-ink-dim">{T("Node-RED, n8n, ioBroker and scripts, each with a key of its own")}</span>
+              </span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-ink-dim" />
+            </button>
+          )}
         </>
       )}
     </>
@@ -812,6 +863,23 @@ function Step({ n, done, title, children }: { n: number; done?: boolean; title: 
         <div className="text-[14.5px] font-bold text-ink-hi">{title}</div>
         <div className="mt-1 text-[12.5px] leading-relaxed text-ink-dim">{children}</div>
       </div>
+    </div>
+  );
+}
+
+/** The two ways in: Songsta's integration in Home Assistant, and a key for anything else. */
+function ConnectTabs({ other }: { other?: boolean }) {
+  return (
+    <div className="mt-4">
+      <Pills
+        size="sm"
+        value={other ? "other" : "connect"}
+        onChange={(param) => navigate({ name: "homeassistant", param })}
+        options={[
+          { key: "connect", label: T("Songsta integration") },
+          { key: "other", label: T("Other systems") },
+        ]}
+      />
     </div>
   );
 }
@@ -873,6 +941,7 @@ function ConnectPage({ status, twoColumns }: { status: HaStatus; twoColumns: boo
   return (
     <>
       <h1 className="mt-1 font-display text-[34px] font-black leading-tight tracking-[-0.03em] text-ink-hi">{T("Connect to Home Assistant")}</h1>
+      <ConnectTabs />
       {status.linked && (
         <p className="mt-2 max-w-[640px] text-[13px] leading-relaxed text-ink-dim">
           {T("Home Assistant is linked. A new code links it again, for instance after reinstalling Home Assistant; the link so far ends when the code is used.")}
@@ -980,7 +1049,8 @@ export function HomeAssistantView({ param }: { param?: string }) {
     return () => seen.disconnect();
   }, []);
 
-  const connect = param === "connect";
+  const other = param === "other";
+  const connect = param === "connect" || other;
   const tooOld = load.state === "missing" || (load.state !== "ok" && !!service && !service.features?.includes("ha"));
   const linked = load.state === "ok" && load.status.linked;
 
@@ -1018,6 +1088,16 @@ export function HomeAssistantView({ param }: { param?: string }) {
     );
   } else if (load.state === "loading") {
     body = <p className="mt-6 px-1 text-[13px] text-ink-dim">{T("Asking the sync service…")}</p>;
+  } else if (other) {
+    const status = load.status;
+    const given = status.players.filter((p) => p.on);
+    body = (
+      <>
+        <h1 className="mt-1 font-display text-[34px] font-black leading-tight tracking-[-0.03em] text-ink-hi">{T("Other systems")}</h1>
+        <ConnectTabs other />
+        <OtherSystemsPage linked={status.linked} canManage={status.mine && status.admin} base={status.base} rooms={given.map((p) => p.area || p.name)} />
+      </>
+    );
   } else if (connect || !linked) {
     body = <ConnectPage status={load.status} twoColumns={twoColumns} />;
   } else {
@@ -1039,44 +1119,5 @@ export function HomeAssistantView({ param }: { param?: string }) {
       )}
       {body}
     </div>
-  );
-}
-
-/* ============================================================ the row in Settings → Extensions */
-
-export function ExtensionsBlock() {
-  const [load, setLoad] = useState<HaLoad>({ state: "loading" });
-  const service = useHomeSync((s) => s.service);
-  const home = useHomeSync((s) => s.home);
-  const address = useHomeSync((s) => s.address);
-  const needsUser = useHomeSync((s) => s.needsUser);
-  useEffect(() => {
-    let alive = true;
-    setLoad({ state: "loading" });
-    void readStatus().then((next) => alive && setLoad(next));
-    return () => {
-      alive = false;
-    };
-  }, [address, home, needsUser]);
-  const line = home
-    ? T("Needs the sync service next to your Jellyfin server")
-    : load.state === "ok"
-      ? load.status.linked
-        ? load.status.connected
-          ? T("Connected through the sync service")
-          : T("Linked, but Home Assistant isn't answering")
-        : T("Not connected")
-      : load.state === "missing" || (service && !service.features?.includes("ha"))
-        ? T("Needs a newer sync service")
-        : load.state === "loading"
-          ? T("Songsta in your rooms, by voice and in automations")
-          : T("Needs the sync service next to your Jellyfin server");
-  return (
-    <SettingsGroup
-      header={T("Built in")}
-      footer={T("Songsta plays in Home Assistant's rooms and listens to its voices and automations, through the sync service, also while this computer is off.")}
-    >
-      <SettingsRow icon={House} title="Home Assistant" subtitle={line} onClick={() => navigate({ name: "homeassistant" })} />
-    </SettingsGroup>
   );
 }

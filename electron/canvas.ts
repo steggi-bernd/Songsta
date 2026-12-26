@@ -23,14 +23,17 @@ interface CanvasHit {
 
 /* ------------------------------ matching ------------------------------- */
 
-function normalizeForMatch(s: string): string {
+/** A name as it's compared: no accents, no punctuation, every script's letters. Exported for tests. */
+export function normalizeForMatch(s: string): string {
   return s
     .toLowerCase()
+    .normalize("NFKD")
+    .replace(/\p{M}+/gu, "")
     .replace(/\(.*?\)|\[.*?]/g, " ")
     // "Song - Remastered 2011", "Album - Single", "Song - Radio Edit": the version, not the name.
     .replace(/\s+[-–]\s+[^-–]*\b(remaster(ed)?|version|edit|mix|mono|stereo|live|single|ep|deluxe|bonus|edition|anniversary)\b.*$/, "")
     .replace(/\b(feat|ft|featuring|with)\b.*$/, "")
-    .replace(/[^a-z0-9 ]+/g, " ")
+    .replace(/[^\p{L}\p{N} ]+/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
 }

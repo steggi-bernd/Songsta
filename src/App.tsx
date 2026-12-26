@@ -13,10 +13,12 @@ import { TopBar } from "./components/TopBar";
 import { engineBoot } from "./lib/audio";
 import { setAmbientFromArtwork } from "./lib/ambient";
 import { watchDiscordPresence } from "./lib/discordPresence";
+import { watchPlugins } from "./lib/pluginBridge";
 import { watchHomeSync } from "./lib/homeSync";
 import { watchMutedSongs } from "./lib/mutedSongs";
 import { watchNewVersion } from "./lib/newVersionWatch";
 import { watchAppIcon } from "./lib/appIcon";
+import { moveKeptLikedPicture } from "./lib/likedPicture";
 import { watchRelink } from "./lib/relinkSongs";
 import { watchDevicesLeaving } from "./lib/deviceSwitchOff";
 import { watchKeptLists } from "./lib/keptListsWatch";
@@ -74,6 +76,7 @@ import { SoundsLikeView } from "./views/SoundsLikeView";
 import { SetupPages } from "./components/SetupPages";
 import { SettingsView } from "./views/SettingsView";
 import { HomeAssistantView } from "./views/HomeAssistantView";
+import { PluginView } from "./views/PluginView";
 import { ProfileView } from "./views/ProfileView";
 import { TogetherView } from "./views/TogetherView";
 import { GuestStrip } from "./components/ProfileButton";
@@ -113,7 +116,7 @@ function TintWash() {
 
   // Klingt wie (with Song DNA) neither: its head has the cover and the wheel, and the user wants it plain
   // (2026-12-04: the washes of their own mockup weren't meant for the real page).
-  if (viewName === "artist" || viewName === "playlist" || viewName === "artistliked" || viewName === "heard" || viewName === "settings" || viewName === "homeassistant" || viewName === "soundslike" || viewName === "songdna" || likedPage) return null;
+  if (viewName === "artist" || viewName === "playlist" || viewName === "artistliked" || viewName === "heard" || viewName === "settings" || viewName === "homeassistant" || viewName === "plugin" || viewName === "soundslike" || viewName === "songdna" || likedPage) return null;
   return (
     <>
       {([0, 1] as const).map((i) => (
@@ -131,6 +134,10 @@ function TintWash() {
 function useKeyboardShortcuts(): void {
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
+      // A window over the app (an editor, a question) is the topmost layer and owns the keyboard: without
+      // this, Space played or paused behind it and left its focused button dead, and its Escape also closed
+      // the queue or the lyrics beneath.
+      if (document.querySelector('[role="dialog"]')) return;
       const target = e.target as HTMLElement | null;
       const typing =
         target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
@@ -151,11 +158,6 @@ function useKeyboardShortcuts(): void {
       // Chrome: in plain fullscreen, Escape leaves it — even while a field is
       // focused. (NowPlaying's own Escape path below closes the cinematic
       // view, which takes the fullscreen with it.)
-      // A modal dialog is the topmost layer and owns the keyboard (Escape /
-      // Enter via its own capture listener); without this guard Space toggled
-      // playback behind a confirm dialog, and preventDefault kept the
-      // focused Confirm button dead.
-      if (useUI.getState().dialog) return;
       if (e.key === "Escape") {
         const ui = useUI.getState();
         // A context menu is the topmost layer and owns Escape: its own
@@ -290,6 +292,8 @@ function CurrentView(): ReactNode {
   const view = useUI((s) => s.view);
   // Settings → Home with your library, off: the earlier Home and the Your Library page.
   const homeWithLibrary = useSettings((s) => s.homeWithLibrary);
+  // A page that shows one of many (this playlist, that album) starts anew for the next one (`key`): songs picked in
+  // the last one, or looked for in it, stayed picked and looked for.
   switch (view.name) {
     case "home":
       return homeWithLibrary ? <LibraryHomeView /> : <ClassicHomeView />;
@@ -302,17 +306,17 @@ function CurrentView(): ReactNode {
     case "loose":
       return <LooseSongsView />;
     case "genre":
-      return <GenreView param={view.param ?? ""} />;
+      return <GenreView key={view.param} param={view.param ?? ""} />;
     case "album":
-      return <LibraryAlbumView param={view.param ?? ""} />;
+      return <LibraryAlbumView key={view.param} param={view.param ?? ""} />;
     case "artist":
-      return <LibraryArtistView param={view.param ?? ""} />;
+      return <LibraryArtistView key={view.param} param={view.param ?? ""} />;
     case "artistliked":
-      return <ArtistLikedView param={view.param ?? ""} />;
+      return <ArtistLikedView key={view.param} param={view.param ?? ""} />;
     case "mix":
-      return <MixView param={view.param ?? ""} />;
+      return <MixView key={view.param} param={view.param ?? ""} />;
     case "smart":
-      return <SmartPlaylistView id={view.param ?? ""} />;
+      return <SmartPlaylistView key={view.param} id={view.param ?? ""} />;
     case "subsonic":
       return <SubsonicView />;
     case "search":
@@ -322,7 +326,7 @@ function CurrentView(): ReactNode {
       // Liked Songs and the downloads; the rest of what was Your Library is on Home now.
       return isLibraryPage(view.param) ? <LibraryView /> : homeWithLibrary ? <LibraryHomeView /> : <ClassicLibraryPage />;
     case "playlist":
-      return <PlaylistView playlistId={view.param ?? ""} />;
+      return <PlaylistView key={view.param} playlistId={view.param ?? ""} />;
     case "jellyfin":
       return <JellyfinView />;
     case "replay":
@@ -338,6 +342,8 @@ function CurrentView(): ReactNode {
       return <SettingsView />;
     case "homeassistant":
       return <HomeAssistantView key={view.param ?? "home"} param={view.param} />;
+    case "plugin":
+      return <PluginView key={view.param} param={view.param ?? ""} />;
     case "profile":
       return <ProfileView key={view.param} param={view.param ?? ""} />;
     case "together":
@@ -347,14 +353,17 @@ function CurrentView(): ReactNode {
   }
 }
 
+import { restoreScroll } from "./lib/restoreScroll";
 import { watchAutoPassages } from "./lib/autoPassages";
 import { watchServerLineHold } from "./lib/serverLineHold";
+import { watchServerSongs } from "./lib/serverSongs";
 import { watchPassageProgress } from "./stores/passageProgress";
 import { watchSongDna } from "./stores/songDna";
 
 export default function App() {
   useEffect(watchAutoPassages, []);
   useEffect(watchServerLineHold, []);
+  useEffect(watchServerSongs, []);
   useEffect(watchPassageProgress, []);
   useEffect(watchSongDna, []);
   const viewName = useUI((s) => s.view.name);
@@ -366,12 +375,11 @@ export default function App() {
 
   // A page opened starts at its top; back/forward land the user at the scroll
   // they left the view at. Runs as a layout effect so the offset applies before
-  // the first paint of the view — no jump. Static pages (Settings) restore
-  // exactly; pages that refetch restore as far as their skeleton allows.
+  // the first paint of the view — no jump. A page that fetches its songs first
+  // is scrolled there once they're in (lib/restoreScroll.ts).
   useLayoutEffect(() => {
     if (pendingScroll === null) return;
-    const el = document.getElementById("view-scroll");
-    if (el) el.scrollTop = pendingScroll;
+    restoreScroll(document.getElementById("view-scroll"), pendingScroll);
     useUI.getState().clearPendingScroll();
   }, [pendingScroll, viewName, viewReloadNonce]);
 
@@ -397,6 +405,7 @@ export default function App() {
 
   // The song playing now as the Discord status, when that is turned on.
   useEffect(() => watchDiscordPresence(), []);
+  useEffect(() => watchPlugins(), []);
   useEffect(() => watchServerSync(), []);
   useEffect(() => watchHomeSync(), []);
   // This computer's person, the others at home, and somebody else's world while visiting (stores/profiles.ts).
@@ -405,6 +414,8 @@ export default function App() {
   useEffect(() => watchArchiveDrops(), []);
   useEffect(() => watchNewVersion(), []);
   useEffect(() => watchAppIcon(), []);
+  // Liked Songs' picture travels now (lib/likedPicture.ts): one chosen before moves over once.
+  useEffect(() => moveKeptLikedPicture(), []);
   useEffect(() => watchRelink(), []);
   useEffect(() => watchDevicesLeaving(), []);
   useEffect(() => watchKeptLists(), []);

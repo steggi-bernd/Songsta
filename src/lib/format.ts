@@ -1,4 +1,5 @@
-import { T, textLocale } from "./i18n";
+import { T } from "./i18n";
+import { numberText } from "./formats";
 import { legacyCount } from "./counts";
 /** Small formatting helpers shared across the UI. */
 
@@ -11,7 +12,7 @@ export function fmtBytes(bytes: number): string {
     v /= 1024;
     u += 1;
   }
-  return `${v.toLocaleString(textLocale(), { maximumFractionDigits: v < 10 && u > 0 ? 1 : 0 })} ${units[u]}`;
+  return `${numberText(v, { maximumFractionDigits: v < 10 && u > 0 ? 1 : 0 })} ${units[u]}`;
 }
 
 /** How long something will take, roughly: "less than a minute", "about 25 minutes", "about 2.5 hours". */
@@ -20,7 +21,7 @@ export function fmtDuration(sec: number): string {
   const minutes = Math.round(sec / 60);
   if (minutes < 90) return T("about {count} minutes", { count: minutes });
   const hours = Math.round((sec / 3600) * 2) / 2;
-  return T("about {count} hours", { count: hours.toLocaleString(textLocale()) });
+  return T("about {count} hours", { count: numberText(hours) });
 }
 
 export function fmtTime(sec: number): string {

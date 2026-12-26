@@ -373,12 +373,6 @@ export function copyPlaylist(list: WirePlaylist, owner: ProfileDoc): void {
   useUI.getState().toast(T("Copied “{name}” to your playlists", { name: p.name }), "success", undefined, { label: T("Open"), run: () => useUI.getState().navigate({ name: "playlist", param: p.id }) });
 }
 
-/** The person whose world this computer shows: the one visited, or this computer's own. */
-export function shownProfile(): ProfileDoc {
-  const { guest, others } = useProfiles.getState();
-  return (guest && others[guest]?.profile) || ownProfile();
-}
-
 /**
  * Mount once (App): the first profile, the service asked whether it keeps profiles, the own profile
  * settled with it, the home asked now and then, and the visited person's colour on the app.

@@ -56,7 +56,7 @@ class SongstaNowPlaying(SensorEntity):
 
     def _current(self) -> tuple[str, dict[str, Any]] | None:
         rooms = [(speaker, room) for speaker, room in self.link.rooms.items() if room.get("title")]
-        playing = [pair for pair in rooms if pair[1].get("playing")]
+        playing = [pair for pair in rooms if self.link.plays(pair[0])]
         return (playing or rooms or [None])[0]
 
     @property
@@ -76,7 +76,7 @@ class SongstaNowPlaying(SensorEntity):
         return {
             "artist": room.get("artist"),
             "album": room.get("album"),
-            "playing": room.get("playing") is True,
+            "playing": self.link.plays(speaker),
             "room": room.get("area") or room.get("player"),
             "list": room.get("list"),
             "speaker": speaker,

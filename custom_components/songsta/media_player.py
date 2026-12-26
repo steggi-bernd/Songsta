@@ -27,7 +27,6 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
-from homeassistant.util import dt as dt_util
 
 from .api import SongstaError
 from .const import DOMAIN, SCHEME
@@ -53,6 +52,8 @@ SUPPORTED = (
     | MediaPlayerEntityFeature.PLAY_MEDIA
     | MediaPlayerEntityFeature.BROWSE_MEDIA
     | MediaPlayerEntityFeature.SEARCH_MEDIA
+    # Rooms that play together ("spiel hier auch"), as Home Assistant groups its players.
+    | MediaPlayerEntityFeature.GROUPING
 )
 # A play this soon after a search, in the same context, is a voice's (HassMediaSearchAndPlay searches, then plays).
 VOICE_SEARCH_SECONDS = 15
@@ -101,9 +102,23 @@ async def async_setup_entry(
                 registry.async_remove(room.entity_id)
                 if reg.device_id and not er.async_entries_for_device(registry, reg.device_id, True):
                     dr.async_get(hass).async_remove_device(reg.device_id)
+        for speaker in known:
+            stand_with(hass, link, speaker)
 
     follow()
     entry.async_on_unload(link.async_add_listener(follow))
+
+
+@callback
+def stand_with(hass: HomeAssistant, link: SongstaLink, speaker: str) -> None:
+    """A Songsta player that's in no area goes where its speaker was put meanwhile (a new one begins there): Home
+    Assistant's voice finds what to play on by the area one is in."""
+    registry = er.async_get(hass)
+    songsta = registry.async_get_entity_id("media_player", DOMAIN, f"{link.entry.entry_id}-{speaker}")
+    if songsta is None or link.area_id_of(songsta) or not (area_id := link.area_id_of(speaker)):
+        return
+    if (entry := registry.async_get(songsta)) and entry.device_id:
+        dr.async_get(hass).async_update_device(entry.device_id, area_id=area_id)
 
 
 class SongstaRoom(MediaPlayerEntity):
@@ -132,14 +147,12 @@ class SongstaRoom(MediaPlayerEntity):
             entry_type=DeviceEntryType.SERVICE,
             suggested_area=area or None,
         )
-        self._at = dt_util.utcnow()
 
     async def async_added_to_hass(self) -> None:
         self.async_on_remove(self.link.async_add_listener(self._changed))
 
     @callback
     def _changed(self) -> None:
-        self._at = dt_util.utcnow()
         self.async_write_ha_state()
 
     # ------------------------------------------------------------------ what it shows
@@ -154,13 +167,8 @@ class SongstaRoom(MediaPlayerEntity):
 
     @property
     def state(self) -> MediaPlayerState:
-        room = self._room
-        if room.get("playing") and room.get("state") == "buffering":
-            return MediaPlayerState.BUFFERING
-        if room.get("playing") and room.get("state") == "playing":
-            return MediaPlayerState.PLAYING
-        if room.get("track"):
-            return MediaPlayerState.PAUSED
+        if self._room.get("track"):
+            return MediaPlayerState(self.link.shows(self.speaker))
         return MediaPlayerState.IDLE
 
     @property
@@ -196,7 +204,7 @@ class SongstaRoom(MediaPlayerEntity):
 
     @property
     def media_position_updated_at(self):
-        return self._at if self.media_position is not None else None
+        return self.link.placed_at(self.speaker) if self.media_position is not None else None
 
     @property
     def media_image_url(self) -> str | None:
@@ -220,6 +228,21 @@ class SongstaRoom(MediaPlayerEntity):
         return RepeatMode(mode) if mode in ("off", "all", "one") else RepeatMode.OFF
 
     @property
+    def group_members(self) -> list[str]:
+        """The Songsta players that play together, the one whose music it is first; none while it plays alone."""
+        room = self._room
+        leader = room.get("follows") or (self.speaker if room.get("with") else None)
+        if not leader:
+            return []
+        speakers = [leader, *(self.link.rooms.get(leader, {}).get("with") or [])]
+        registry = er.async_get(self.hass)
+        return [
+            entity
+            for speaker in speakers
+            if (entity := registry.async_get_entity_id("media_player", DOMAIN, f"{self.link.entry.entry_id}-{speaker}"))
+        ]
+
+    @property
     def extra_state_attributes(self) -> dict[str, Any]:
         room = self._room
         out: dict[str, Any] = {"speaker": self.speaker}
@@ -232,9 +255,37 @@ class SongstaRoom(MediaPlayerEntity):
 
     async def _command(self, command: dict[str, Any], via: dict[str, Any] | None = None) -> None:
         try:
-            await self.link.api.command(self.speaker, command, via)
+            await self.link.async_command(self.speaker, command, via)
         except SongstaError as err:
             raise HomeAssistantError(f"Songsta: {err}") from err
+
+    def _speaker_of(self, entity_id: str) -> str | None:
+        """One of Songsta's rooms, by its own player or by its speaker."""
+        if entity_id in self.link.rooms:
+            return entity_id
+        entry = er.async_get(self.hass).async_get(entity_id)
+        prefix = f"{self.link.entry.entry_id}-"
+        if entry and entry.platform == DOMAIN and (entry.unique_id or "").startswith(prefix):
+            speaker = entry.unique_id.removeprefix(prefix)
+            return speaker if speaker in self.link.rooms else None
+        return None
+
+    async def async_join_players(self, group_members: list[str]) -> None:
+        """These players play along with this one: the same song, paused and skipped with it."""
+        speakers = [self._speaker_of(e) for e in group_members]
+        if not all(speakers):
+            raise ServiceValidationError("Songsta: only Songsta's own rooms can play along")
+        for speaker in dict.fromkeys(s for s in speakers if s and s != self.speaker):
+            try:
+                result = await self.link.async_command(speaker, {"action": "join", "to": self.speaker})
+            except SongstaError as err:
+                raise HomeAssistantError(f"Songsta: {err}") from err
+            if result.get("result") != "done":
+                raise HomeAssistantError(f"Songsta: nothing plays here to play along with ({result.get('result')})")
+
+    async def async_unjoin_player(self) -> None:
+        """This player no longer plays along (where its music is the others', they go on without it)."""
+        await self._command({"action": "leave"})
 
     async def async_media_play(self) -> None:
         await self._command({"action": "play"})
@@ -256,6 +307,18 @@ class SongstaRoom(MediaPlayerEntity):
 
     async def async_set_volume_level(self, volume: float) -> None:
         await self._command({"action": "volume", "level": round(min(1.0, max(0.0, volume)), 3)})
+
+    async def async_volume_up(self) -> None:
+        await self._turn(self.volume_step)
+
+    async def async_volume_down(self) -> None:
+        await self._turn(-self.volume_step)
+
+    async def _turn(self, step: float) -> None:
+        """A step from where the last one led, also right after it (a knob, a script that turns it up three times)."""
+        level = self.link.volume_of(self.speaker)
+        if level is not None and (to := min(1.0, max(0.0, level + step))) != level:
+            await self.async_set_volume_level(to)
 
     async def async_set_shuffle(self, shuffle: bool) -> None:
         await self._command({"action": "shuffle", "on": bool(shuffle)})

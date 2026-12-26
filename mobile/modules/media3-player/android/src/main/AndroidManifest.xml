@@ -17,8 +17,30 @@
       android:foregroundServiceType="mediaPlayback">
       <intent-filter>
         <action android:name="androidx.media3.session.MediaSessionService" />
+        <action android:name="androidx.media3.session.MediaLibraryService" />
+        <action android:name="android.media.browse.MediaBrowserService" />
       </intent-filter>
     </service>
+    <!-- Android Auto lists the app among the ones with music. -->
+    <meta-data
+      android:name="com.google.android.gms.car.application"
+      android:resource="@xml/automotive_app_desc" />
+    <!-- Covers for a car's lists: read by the car itself, by names that can't be guessed. -->
+    <provider
+      android:name="expo.modules.media3player.OutsidePicturesProvider"
+      android:authorities="${applicationId}.pictures"
+      android:exported="true" />
+    <receiver
+      android:name="expo.modules.media3player.SongWidget"
+      android:exported="false"
+      android:label="@string/widget_name">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+      </intent-filter>
+      <meta-data
+        android:name="android.appwidget.provider"
+        android:resource="@xml/song_widget" />
+    </receiver>
     <service
       android:name="expo.modules.media3player.ZoneKeepAliveService"
       android:exported="false"

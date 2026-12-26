@@ -52,8 +52,8 @@ function Row({ icon: Icon, title, count, line, note, end }: { icon: ComponentTyp
         <Icon className="h-5 w-5" />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="flex items-baseline justify-between gap-3">
-          <span className="truncate text-[14.5px] font-bold text-ink-hi">{title}</span>
+        <span className="flex flex-wrap items-baseline justify-between gap-x-3">
+          <span className="text-[14.5px] font-bold text-ink-hi">{title}</span>
           <span className="whitespace-nowrap text-[12.5px] tabular-nums text-ink-dim">{count}</span>
         </span>
         <span className="mt-1.5 block">{line}</span>
@@ -138,7 +138,7 @@ export function AudioAnalysis({ source, index }: { source: PassageSource; index:
       ? T("Your folders' songs need FFmpeg (Settings → Library).")
       : !a.started && !soundDone
         ? T("{count} songs, about {time} the first time. After that, only new songs are measured.", { count: n(mine.total - mine.done), time: fmtDuration(a.left) })
-        : T("For Klingt wie, mixes that flow and smooth transitions");
+        : T("For Song DNA, mixes that flow and smooth transitions");
 
   const retry = !status?.running && !!status?.failed && passDone + status.failed >= passTotal;
   const passEnd =

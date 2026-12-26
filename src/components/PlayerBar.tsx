@@ -56,11 +56,14 @@ import { useCatalog } from "../stores/catalog";
 import { upgradeArtwork } from "../lib/artwork";
 import { useDrag } from "../lib/dnd";
 import { isLibraryTrack } from "../lib/libraryTracks";
+import { takeOutOfPlaylist } from "../lib/undo";
 import { ArtistLinks } from "./ArtistLinks";
 import { describePlayback, formatLine } from "../lib/playbackFormat";
 import { getPlaybackPosition } from "../lib/audio";
 import { changeOver, passageHere, useSongDna, type DnaEntry } from "../stores/songDna";
-import { otherDevices, useHomeSync } from "../lib/homeSync";
+import { isAround, otherDevices, useHomeSync } from "../lib/homeSync";
+import { deviceName, leaveAllRooms } from "../lib/playTogether";
+import { roomsWith } from "../lib/roomGroups";
 import { stopCasting, useCast, useVolumeTarget } from "../lib/cast";
 import { useDeviceNames } from "../stores/deviceNames";
 import type { Track } from "../types";
@@ -77,7 +80,7 @@ function PlaybackFormatLine({ track }: { track: Track }) {
   const playingFrom = usePlayer((s) => s.sources[track.id]) ?? track;
   // The catalogue's copy carries the media info a queue entry saved by an older version may lack.
   const listed = useCatalog((s) => s.byId.get(playingFrom.id));
-  const version = listed ?? playingFrom;
+  const version = listed && playingFrom.streamKbps ? { ...listed, streamKbps: playingFrom.streamKbps } : (listed ?? playingFrom);
   const format = describePlayback(version);
   if (!format) return null;
   const tier = format.hiRes ? "Hi-Res" : format.lossless ? T("Lossless") : T("Lossy");
@@ -171,19 +174,22 @@ function RollingLine({ id, children }: { id: string; children: React.ReactNode }
     setBefore(shown);
     setShown({ id, node: children });
   }
+  // Both lines share one grid cell and stay in the flow: the line is as wide as its text again, up to the
+  // player's middle, rather than as wide as the title above it (absolute lines gave the column no width;
+  // the user, 2026-12-18: "abgeschnitten bzw zu kurz").
   return (
-    <span className="relative block h-[17px] overflow-hidden">
+    <span className="grid h-[17px] grid-cols-[minmax(0,1fr)] grid-rows-[17px] overflow-hidden">
       {before && (
         <span
           key={`out-${before.id}`}
           aria-hidden
-          className="pointer-events-none absolute inset-0 flex flex-col justify-end animate-ticker-out"
+          className="pointer-events-none col-start-1 row-start-1 flex min-w-0 flex-col justify-end animate-ticker-out"
           onAnimationEnd={() => setBefore(null)}
         >
           {before.node}
         </span>
       )}
-      <span key={id} className={`absolute inset-0 flex flex-col justify-end ${before ? "animate-ticker-in" : ""}`}>
+      <span key={id} className={`col-start-1 row-start-1 flex min-w-0 flex-col justify-end ${before ? "animate-ticker-in" : ""}`}>
         {children}
       </span>
     </span>
@@ -284,22 +290,31 @@ function BarButton({
   );
 }
 
-/** Where the music is, by the names you gave your devices: "Kitchen + Patio". */
-function useCastingLabel(): string | undefined {
+/** Where the music is, by the names you gave your devices: "Kitchen + Patio". Nothing while it's on this computer only. */
+function usePlayingOn(): string | undefined {
   const active = useCast((s) => s.active);
   const members = useCast((s) => s.members);
   const names = useDeviceNames((s) => s.names);
-  if (!active) return undefined;
-  return (members.length > 1 ? members : [active]).map((d) => names[d.id] ?? d.name).join(" + ");
+  const followed = useHomeSync((s) => s.followed);
+  // Home Assistant's rooms with this music.
+  const rooms = useHomeSync((s) => roomsWith(s.others.filter(isAround), s.followed?.id ?? s.deviceId).map(deviceName).join("\n"))
+    .split("\n")
+    .filter(Boolean);
+  if (!active && followed) {
+    // One room goes by its whole name ("Kitchen · Echo Dot"), several by where they are.
+    if (followed.kind === "room") return rooms.length > 1 ? rooms.join(" + ") : followed.name;
+    return [followed.name, ...rooms].join(" + ");
+  }
+  if (!active && !rooms.length) return undefined;
+  const speakers = active ? (members.length > 1 ? members : [active]).map((d) => names[d.id] ?? d.name) : [T("this computer")];
+  return [...speakers, ...rooms].join(" + ");
 }
 
 /** Opens the devices: where the music plays, here or anywhere else. */
 function DevicesButton() {
   const connecting = useCast((s) => s.connecting);
-  const followed = useHomeSync((s) => s.followed);
   const open = useUI((s) => s.rightPanel === "devices");
-  const castingLabel = useCastingLabel();
-  const elsewhere = castingLabel ?? followed?.name;
+  const elsewhere = usePlayingOn();
   return (
     <button
       onPointerDown={(e) => e.stopPropagation()}
@@ -337,8 +352,8 @@ export function PlayerBar() {
   // While a network player has the music, its volume (lib/cast.ts).
   const { value: volume, muted } = useVolumeTarget();
   const castingTo = useCast((s) => s.active);
-  const castingLabel = useCastingLabel();
   const followed = useHomeSync((s) => s.followed);
+  const elsewhere = usePlayingOn();
 
   const liked = useLibrary((s) => (track ? s.liked.some((t) => t.id === track.id) : false));
   const hideVolumeBar = useSettings((s) => s.hideVolumeBar);
@@ -376,8 +391,7 @@ export function PlayerBar() {
               label: inList ? T("Remove from \"{name}\"", { name: p.name }) : T("Add to \"{name}\"", { name: p.name }),
               action: () => {
                 if (inList) {
-                  useLibrary.getState().removeFromPlaylist(p.id, track.id);
-                  useUI.getState().toast(T("Removed from \"{name}\"", { name: p.name }));
+                  takeOutOfPlaylist(p.id, [track.id], T("Removed from \"{name}\"", { name: p.name }));
                 } else {
                   const added = useLibrary.getState().addToPlaylist(p.id, track);
                   useUI.getState().toast(added ? T("Added to \"{name}\"", { name: p.name }) : T("Already in this playlist"));
@@ -443,15 +457,19 @@ export function PlayerBar() {
 
   return (
     <footer className="shrink-0 z-30 bg-black px-2">
-      {(castingTo || followed) && (
+      {elsewhere && (
         <div className="mt-1.5 flex h-8 items-center gap-2 rounded-lg bg-accent/[0.16] pl-3 pr-1 text-[12.5px] font-semibold text-ink-hi ring-1 ring-inset ring-accent/40">
-          {castingTo || followed?.kind === "room" ? <Speaker className="h-3.5 w-3.5 shrink-0 text-accent" /> : followed?.kind === "computer" ? <Laptop className="h-3.5 w-3.5 shrink-0 text-accent" /> : <Smartphone className="h-3.5 w-3.5 shrink-0 text-accent" />}
-          <span className="min-w-0 flex-1 truncate">{castingTo ? T("Playing on {castingLabel}", { castingLabel }) : T("Playing on {name}", { name: followed?.name ?? "" })}</span>
+          {castingTo || !followed || followed.kind === "room" ? <Speaker className="h-3.5 w-3.5 shrink-0 text-accent" /> : followed.kind === "computer" ? <Laptop className="h-3.5 w-3.5 shrink-0 text-accent" /> : <Smartphone className="h-3.5 w-3.5 shrink-0 text-accent" />}
+          <span className="min-w-0 flex-1 truncate">{T("Playing on {elsewhere}", { elsewhere })}</span>
           <button
-            onClick={() => (followed && !castingTo ? otherDevices.takeHere() : void stopCasting())}
+            onClick={() => {
+              if (followed && !castingTo) return otherDevices.takeHere();
+              leaveAllRooms();
+              if (castingTo) void stopCasting();
+            }}
             className="h-6 shrink-0 rounded-full bg-accent px-3 text-[12px] font-bold text-black transition hover:brightness-110 active:scale-95"
           >
-            {T("Play here")}
+            {castingTo || followed ? T("Play here") : T("Only here")}
           </button>
         </div>
       )}

@@ -68,3 +68,21 @@ test("an old journal privacy cursor cannot hide newly heard time after a restore
 test("restored public epochs cannot consume private time when an old shared epoch was removed",async()=>{
   const h=await fixture();try{const a=h.load();a.stats.recordListening(track,10000);const old=await a.stats.readReplay("service","Original","original-id");a.stats.recordListening(track,90000);await a.stats.keepReplayHere("service");a.stats.recordListening(track,5000);await a.stats.readReplay("service","Original","original-id");await a.backupExport(null);const b=h.load("target");await b.backupImport(null);await b.stats.readReplay("service","Fresh","new-id");a.stats.recordListening(track,100000);const later=await a.stats.readReplay("service","Original","original-id");later.removedBefore=old.at+1;await b.stats.takeReplay("service",{devices:{"original-id":later}},"new-id");assert.equal(b.stats.summary("all").totalMs,205000);const removed={...later,at:later.at+1,removedBefore:later.at+1,removed:true,buckets:[]};await b.stats.takeReplay("service",{devices:{"original-id":removed}},"new-id");assert.equal(b.stats.summary("all").totalMs,205000,"time already received stays after source removal");}finally{await h.close();}
 });
+test("corrected keys, skipped songs, genres set by hand and muted songs come back as they were",async()=>{
+  const h=await fixture();try{const a=h.load();
+    const values={
+      "key-edits":{state:{keys:{"local:one":{key:9,minor:true,at:1700000000000}},gone:{"jf:two":1700000001000}},version:1},
+      skips:{state:{skips:{"local:one":{n:2.5,at:1700000002000}}},version:1},
+      "genre-edits":{state:{songs:{"local:one":{genre:"Dub",at:1700000003000}}},version:1},
+      muted:{state:{muted:["local:three"]},version:0},
+      "list-dates":{state:{lists:{liked:{"local:one":1700000004000}}},version:0},
+    };
+    for(const [name,value]of Object.entries(values))await a.persist.writeData(name,value);
+    await a.backupExport(null);
+    const b=h.load("fresh");
+    // What's there already gives way: a backup replaces.
+    await b.persist.writeData("skips",{state:{skips:{"local:other":{n:9,at:1}}},version:1});
+    await b.backupImport(null);
+    for(const [name,value]of Object.entries(values))assert.deepEqual(copy(b.persist.readData(name)),value,name);
+  }finally{await h.close();}
+});

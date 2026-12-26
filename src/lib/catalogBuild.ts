@@ -82,8 +82,17 @@ export function buildAlbums(tracks: Track[], artistEdits: Record<string, string>
   for (const [key, list] of groups) {
     // Parts merged into this album follow its own songs ("Disc 2" after
     // "Disc 1"), each part in disc/track order.
-    const part = (t: Track): string => (albumKeyOf(t) === key ? "" : albumKeyOf(t) ?? "");
-    list.sort((a, b) => part(a).localeCompare(part(b), undefined, { numeric: true }) || discTrack(a, b));
+    const parts = new Map<Track, string>();
+    for (const t of list) {
+      const own = albumKeyOf(t) ?? "";
+      if (own && own !== key) parts.set(t, own);
+    }
+    const byPart = (a: Track, b: Track): number => {
+      const pa = parts.get(a) ?? "";
+      const pb = parts.get(b) ?? "";
+      return pa === pb ? 0 : pa.localeCompare(pb, undefined, { numeric: true });
+    };
+    list.sort(parts.size ? (a, b) => byPart(a, b) || discTrack(a, b) : discTrack);
     const first = list[0];
     // The user's artist line, else the album artist when tagged, else the most common lead artist.
     const counts = new Map<string, number>();

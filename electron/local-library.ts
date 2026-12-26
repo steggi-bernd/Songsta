@@ -24,8 +24,10 @@ import { joinGenreFields } from "../src/lib/genres";
 import * as path from "path";
 import * as persist from "./persist";
 import { titleFromFile } from "./file-title";
-import { foldPathCase, isUnderPath } from "./local-paths";
+import { foldPathCase, isUnderPath, platformName } from "./local-paths";
+import { knownAway, reachable } from "./reach";
 import { isoDate } from "./release-date";
+import { songsById } from "./song-index";
 
 export interface LocalTrack {
   /** stable id — hash of the absolute path */
@@ -472,8 +474,26 @@ async function removeLibraryFolderExclusive(p: string): Promise<LocalLibrary> {
  * Existence of each imported folder's directory — the renderer marks moved/
  * deleted/unmounted roots instead of crashing on them.
  */
-export function folderStatuses(): FolderStatus[] {
-  return readLocalLibrary().folders.map((f) => ({ path: f.path, exists: isDirectory(f.path) }));
+export function folderStatuses(): Promise<FolderStatus[]> {
+  const lib = readLocalLibrary();
+  return Promise.all(lib.folders.map(async (f) => ({ path: f.path, exists: await folderThere(f.path, lib) })));
+}
+
+/**
+ * Whether an imported folder can be read right now. On Linux a drive that isn't mounted leaves its folder
+ * standing there empty: one that held songs is away then, not emptied.
+ */
+async function folderThere(dir: string, lib: LocalLibrary): Promise<boolean> {
+  if (!(await reachable(dir))) return false;
+  if (!platformName().startsWith("linux")) return true;
+  try {
+    const listing = await fs.promises.opendir(dir);
+    const first = await listing.read();
+    await listing.close();
+    return !!first || !lib.tracks.some((t) => isUnderPath(t.path, dir));
+  } catch {
+    return true;
+  }
 }
 
 /** Records read with an older scan schema: one rescan fills in the fields they lack. */
@@ -540,45 +560,95 @@ function extractArt(
   }
 }
 
-export async function scanLibrary(
-  filterNonMusic: boolean,
-  onProgress?: (done: number, total: number) => void
-): Promise<LocalLibrary> {
-  const generation = libraryGeneration;
-  const existing = readLocalLibrary();
-  const folders = existing.folders;
-  const files: { abs: string; rel: string }[] = [];
-  const seen = new Set<string>();
-  for (const folder of folders) {
-    const walk = (dir: string, depth: number): void => {
-      if (depth > MAX_WALK_DEPTH) return;
-      let entries: fs.Dirent[];
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const e of entries) {
-        if (e.name.startsWith(".")) continue;
-        const abs = path.join(dir, e.name);
-        if (e.isDirectory()) {
-          walk(abs, depth + 1);
-        } else if (e.isFile() && AUDIO_EXT.has(path.extname(e.name).toLowerCase())) {
-          // One physical file reachable through two imported roots (a parent
-          // and its child both added) is indexed once.
-          const key = foldPathCase(abs);
-          if (seen.has(key)) continue;
-          seen.add(key);
-          files.push({ abs, rel: path.relative(folder.path, abs) });
-        }
-      }
-    };
+/** At most `n` at a time: the system has four workers for files, and a playing song needs one of them. */
+function atMost(n: number): <T>(work: () => Promise<T>) => Promise<T> {
+  let free = n;
+  const waiting: (() => void)[] = [];
+  return async (work) => {
+    if (free > 0) free--;
+    else await new Promise<void>((go) => waiting.push(go));
     try {
-      walk(folder.path, 0);
-    } catch {
-      /* unreadable folder → skip */
+      return await work();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else free++;
+    }
+  };
+}
+
+/** An error of the disk or the network, not of the file's contents: what was known of the song still holds. */
+const outOfReach = (err: unknown): boolean => typeof (err as NodeJS.ErrnoException)?.code === "string";
+
+/**
+ * The audio files of the imported folders in the order of their folders, and the folders that couldn't be read:
+ * a drive that isn't plugged in, a share that is away, a folder this user may not open.
+ */
+async function audioFiles(lib: LocalLibrary): Promise<{ files: { abs: string; rel: string }[]; unread: string[] }> {
+  const files: { abs: string; rel: string }[] = [];
+  const unread: string[] = [];
+  const seen = new Set<string>();
+  const inTurn = atMost(3);
+  const walk = async (dir: string, depth: number): Promise<string[]> => {
+    if (depth > MAX_WALK_DEPTH) return [];
+    let entries: fs.Dirent[];
+    try {
+      entries = await inTurn(() => fs.promises.readdir(dir, { withFileTypes: true }));
+    } catch (err) {
+      // Deleted meanwhile, it's gone with its songs; anything else says nothing about them.
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") unread.push(dir);
+      return [];
+    }
+    const inside = await Promise.all(
+      entries.map((e): string[] | Promise<string[]> => {
+        if (e.name.startsWith(".")) return [];
+        const abs = path.join(dir, e.name);
+        if (e.isDirectory()) return walk(abs, depth + 1);
+        return e.isFile() && AUDIO_EXT.has(path.extname(e.name).toLowerCase()) ? [abs] : [];
+      })
+    );
+    return inside.flat();
+  };
+  for (const folder of lib.folders) {
+    if (!(await folderThere(folder.path, lib))) {
+      unread.push(folder.path);
+      continue;
+    }
+    for (const abs of await walk(folder.path, 0)) {
+      // One physical file reachable through two imported roots (a parent
+      // and its child both added) is indexed once.
+      const key = foldPathCase(abs);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      files.push({ abs, rel: path.relative(folder.path, abs) });
     }
   }
+  return { files, unread };
+}
+
+/** What a scan found; `changed` says whether it's any different from what was known. */
+export type ScanResult = LocalLibrary & { changed: boolean };
+
+let scans: Promise<unknown> = Promise.resolve();
+
+/**
+ * Read the imported folders anew. One scan after the other: one that started before a folder was added must not
+ * finish after that folder's own scan and drop its songs again. Songs whose folder can't be reached stay in the
+ * library (they show greyed out until it's back, src/stores/availability.ts); the folder removed takes them along.
+ */
+export function scanLibrary(filterNonMusic: boolean, onProgress?: (done: number, total: number) => void): Promise<ScanResult> {
+  const run = scans.catch(() => undefined).then(() => scan(filterNonMusic, onProgress));
+  scans = run.catch(() => undefined);
+  return run;
+}
+
+/** So many files are looked at at once. */
+const STAT_BATCH = 8;
+
+async function scan(filterNonMusic: boolean, onProgress?: (done: number, total: number) => void): Promise<ScanResult> {
+  const generation = libraryGeneration;
+  const existing = readLocalLibrary();
+  const { files, unread } = await audioFiles(existing);
 
   const { parseFile } = await import("music-metadata");
   checkGeneration(generation);
@@ -594,16 +664,21 @@ export async function scanLibrary(
     typeof value === "number" && Number.isFinite(value) ? Math.round(value) : 0;
 
   const prevByPath = new Map(existing.tracks.map((t) => [t.path, t]));
+  let goneMeanwhile = false;
+  let looked: { from: number; stats: (fs.Stats | NodeJS.ErrnoException)[] } = { from: 0, stats: [] };
   let done = 0;
-  for (const f of files) {
+  for (const [i, f] of files.entries()) {
+    if (i >= looked.from + looked.stats.length) {
+      looked = { from: i, stats: await Promise.all(files.slice(i, i + STAT_BATCH).map((x) => fs.promises.stat(x.abs).catch((err: NodeJS.ErrnoException) => err))) };
+    }
     checkGeneration(generation);
     done++;
     if (onProgress && done % 10 === 0) onProgress(done, files.length);
     const prev = prevByPath.get(f.abs);
-    let stat: fs.Stats;
-    try {
-      stat = fs.statSync(f.abs);
-    } catch {
+    const stat = looked.stats[i - looked.from];
+    if (stat instanceof Error) {
+      if (stat.code === "ENOENT") goneMeanwhile = true;
+      else if (prev) tracks.push(prev);
       continue;
     }
     // Unchanged since the last scan — carry the previous record forward
@@ -667,6 +742,11 @@ export async function scanLibrary(
       };
     } catch (err) {
       checkGeneration(generation);
+      // Held by another program, or the drive is gone: the song stays as it was and is read next time.
+      if (prev && outOfReach(err)) {
+        tracks.push(prev);
+        continue;
+      }
       /* untagged or unreadable — filename fallback stands */
     }
     // Mobile parity: sub-30s clips are ineligible, and a track whose duration
@@ -676,19 +756,46 @@ export async function scanLibrary(
     tracks.push(track);
   }
 
+  // Gone while the scan ran. A drive pulled out meanwhile looks the same: its songs stay.
+  for (const folder of goneMeanwhile ? existing.folders : []) {
+    if (!(await folderThere(folder.path, existing))) unread.push(folder.path);
+  }
+  if (unread.length) {
+    const have = new Set(tracks.map((t) => t.id));
+    for (const t of existing.tracks) if (!have.has(t.id) && unread.some((dir) => isUnderPath(t.path, dir))) tracks.push(t);
+  }
+
   checkGeneration(generation);
-  const lib: LocalLibrary = { folders, scannedAt: Date.now(), tracks };
   // The scan is long-lived; a rename/add/remove that ran while files were
   // being parsed must survive the scan's save. Serialized with the other
   // mutations, and the folder list is re-read at commit time — the scan
   // contributes its tracks, never a stale folder snapshot.
-  await mutateLibrary(async () => {
-    await saveLocalLibrary({ ...lib, folders: readLocalLibrary().folders }, generation);
+  const result = await mutateLibrary(async (): Promise<ScanResult> => {
+    const now = readLocalLibrary();
+    let found = tracks;
+    if (now.tracks !== existing.tracks) {
+      // Covers and albums filled in while the scan ran stay with the files that didn't change.
+      const filled = new Map(now.tracks.map((t) => [t.id, t]));
+      found = tracks.map((t) => {
+        const current = prevByPath.get(t.path) === t ? filled.get(t.id) : undefined;
+        return current && current.mtime === t.mtime && current.v === t.v ? current : t;
+      });
+    }
+    const same = (a: LocalFolderEntry[], b: LocalFolderEntry[]): boolean => a.length === b.length && a.every((f, i) => f.path === b[i].path);
+    if (!same(now.folders, existing.folders)) found = found.filter((t) => now.folders.some((f) => isUnderPath(t.path, f.path)));
+    const changed = found.length !== now.tracks.length || found.some((t, i) => t !== now.tracks[i]);
+    const lib: LocalLibrary = { folders: now.folders, scannedAt: Date.now(), tracks: changed ? found : now.tracks };
+    // With nothing new only the day of the last scan is worth writing down again.
+    if (changed || lib.scannedAt - now.scannedAt > SCAN_NOTED_MS) await saveLocalLibrary(lib, generation);
+    return { ...lib, changed };
   });
   checkGeneration(generation);
   onProgress?.(files.length, files.length);
-  return lib;
+  return result;
 }
+
+/** Local Music shows the day of the last scan. */
+const SCAN_NOTED_MS = 12 * 60 * 60_000;
 
 /**
  * Store a cover fetched from an open database in the same cache the tag
@@ -763,12 +870,23 @@ export function readLocalArtThumb(thumb: string): { data: Buffer; mime: string }
 }
 
 export function localTrackById(id: string): LocalTrack | null {
-  return readLocalLibrary().tracks.find((t) => t.id === id) ?? null;
+  const tracks = readRawLibrary()?.tracks;
+  return (tracks && songsById(tracks).get(id)) ?? null;
+}
+
+/**
+ * Ask whether a song's folder is there before its file is opened: `localStreamPath` then answers at once for one
+ * that is away, instead of holding the app up until the network gives in.
+ */
+export async function lookForSong(id: string): Promise<void> {
+  const t = localTrackById(id);
+  const folder = t && readLocalLibrary().folders.find((f) => isUnderPath(t.path, f.path));
+  if (folder) await reachable(folder.path);
 }
 
 export function localStreamPath(id: string): string | null {
   const t = localTrackById(id);
-  if (!t) return null;
+  if (!t || knownAway(t.path)) return null;
   try {
     fs.accessSync(t.path);
     return t.path;

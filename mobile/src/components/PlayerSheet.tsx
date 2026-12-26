@@ -18,8 +18,10 @@ import { useCoverColor, useLibrary } from "../stores/library";
 import { usePlayer } from "../stores/player";
 import { usePlaylists } from "../stores/playlists";
 import { feel, useSettings } from "../stores/settings";
+import { useRoomsAlong } from "../stores/rooms";
 import { useZones } from "../stores/zones";
 import { colors, MINI_PLAYER_HEIGHT, qualityColors, TAB_BAR_HEIGHT } from "../theme";
+import { toggleMuted } from "../undo";
 import { PlayerPage } from "./PlayerPage";
 import { MenuSheet, SheetFrame, SheetHead } from "./Sheet";
 import { useDownloadAction } from "./SongMenu";
@@ -74,7 +76,9 @@ function MiniPlayer({ width, onOpen }: { width: number; onOpen: () => void }) {
   const toggle = usePlayer((s) => s.toggle);
   const remote = usePlayer((s) => s.remote);
   const device = usePlayer((s) => s.device);
-  const elsewhere = device?.name ?? remote?.name;
+  const roomsAlong = useRoomsAlong();
+  const playedOn = device?.name ?? remote?.name;
+  const elsewhere = playedOn && roomsAlong ? `${playedOn} + ${roomsAlong}` : playedOn;
   const nav = useNavigation<any>();
   const color = useCoverColor(track?.thumb);
   const stripWidth = width - MINI_MARGIN * 2 - MINI_BUTTON_ROOM;
@@ -100,7 +104,7 @@ function MiniPlayer({ width, onOpen }: { width: number; onOpen: () => void }) {
           </TrackStrip>
         </View>
         <Pressable onPress={() => nav.navigate("Devices")} style={styles.miniDevices} accessibilityLabel={T("Devices")}>
-          {device?.tv ? <Tv size={21} color={elsewhere ? colors.accent : colors.ink} /> : <Speaker size={21} color={elsewhere ? colors.accent : colors.ink} />}
+          {device?.tv ? <Tv size={21} color={colors.accent} /> : <Speaker size={21} color={elsewhere || roomsAlong ? colors.accent : colors.ink} />}
         </Pressable>
         <Pressable
           onPress={() => {
@@ -368,13 +372,17 @@ export function PlayerSheet({
             <TrackStrip width={width}>{renderCover}</TrackStrip>
           </Animated.View>
 
-          {/* What scrolls up fades out before the clock and the battery. */}
-          <LinearGradient
+          {/* What scrolls up fades out before the clock and the battery; at the top it isn't there, over the first line. */}
+          <Animated.View
             pointerEvents="none"
-            colors={[tinted(color, 0.24), tinted(color, 0.24), seeThrough(tinted(color, 0.24))]}
-            locations={[0, 0.7, 1]}
-            style={[styles.statusFade, { height: insets.top + 16 }]}
-          />
+            style={[styles.statusFade, { height: insets.top + 16, opacity: pageY.interpolate({ inputRange: [-24, 0], outputRange: [1, 0], extrapolate: "clamp" }) }]}
+          >
+            <LinearGradient
+              colors={[tinted(color, 0.24), tinted(color, 0.24), seeThrough(tinted(color, 0.24))]}
+              locations={[0, 0.7, 1]}
+              style={StyleSheet.absoluteFill}
+            />
+          </Animated.View>
         </Animated.View>
       </View>
 
@@ -385,10 +393,10 @@ export function PlayerSheet({
         subtitle={track.artist}
         onClose={() => setMenu(false)}
         rows={[
-          { label: T("Add to playlist"), Icon: ListPlus, run: () => usePlaylists.getState().setPicking(track) },
+          { label: T("Add to playlist"), Icon: ListPlus, run: () => usePlaylists.getState().setPicking([track]) },
           ...(download ? [{ label: download.label, Icon: CircleArrowDown, run: download.run }] : []),
           { label: T("Quality: {title}", { title: QUALITIES.find((q) => q.mode === quality)?.title }), Icon: AudioLines, run: () => setQualityOpen(true) },
-          { label: muted ? T("Play again (unmute)") : T("Mute song"), Icon: muted ? Volume2 : VolumeX, run: () => void useLibrary.getState().toggleMuted(track) },
+          { label: muted ? T("Play again (unmute)") : T("Mute song"), Icon: muted ? Volume2 : VolumeX, run: () => toggleMuted(track) },
           ...(track.album && albumKey ? [{ label: T("Go to album"), Icon: Disc3, run: () => openPage("Album", { albumKey }) }] : []),
           { label: T("Go to artist"), Icon: User, run: () => openPage("Artist", { name: leadArtist(track.artist) }) },
         ]}

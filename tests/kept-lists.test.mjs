@@ -264,7 +264,7 @@ const phone = await build({
           jellyfin: `export const authHeader = () => ""; export const downloadPlan = () => ({ url: "", fileName: "", compact: false });`,
           lyrics: `export const keepLyrics = () => undefined;`,
           storage: `export const readJson = async () => globalThis.__phone.saved ?? null; export const writeJson = () => undefined;`,
-          shared: `export * from "../../../src/lib/keptLists"; export { T } from "../../../src/lib/i18n";`,
+          shared: `export * from "../../../src/lib/keptLists"; export { T } from "../../../src/lib/i18n"; export { errorWords } from "../../../src/lib/errorWords";`,
           "stores/popups": `export const toast = (text) => { globalThis.__phone.toasts.push(text); };`,
           "stores/connection": `export const useConnection = { getState: () => ({ reach: "offline", metered: false }), subscribe() {} };`,
           "stores/session": `export const useSession = { getState: () => ({ session: null }) }; export const here = (x) => x;`,

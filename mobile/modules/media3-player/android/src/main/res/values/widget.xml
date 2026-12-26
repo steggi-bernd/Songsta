@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_name">Now playing</string>
+    <string name="widget_description">What’s playing, with its buttons; larger, also what you played last</string>
+    <string name="widget_empty">Tap to play</string>
+    <string name="widget_play">Play or pause</string>
+    <string name="widget_previous">Previous song</string>
+    <string name="widget_next">Next song</string>
+    <string name="widget_like">Like</string>
+    <style name="SongWidget" parent="@android:style/Theme.DeviceDefault" />
+</resources>

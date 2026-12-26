@@ -1,5 +1,5 @@
 import type { MonthBucket } from "./stats";
-import { combineBuckets, mergeReplayDocs, readReplayDoc, retainedReplay, snapshotBuckets, type ReplayDoc, type ReplaySnapshot } from "../src/lib/replayStats";
+import { combineBuckets, mergeReplayDocs, readReplayDoc, retainedReplay, type ReplayDoc, type ReplaySnapshot } from "../src/lib/replayStats";
 
 /** Local retained observations keep epoch identity even after a source removes shared history. */
 export function rememberRestoredReplay(before: ReplayDoc, incoming: ReplayDoc, origins: ReplayDoc): ReplayDoc {

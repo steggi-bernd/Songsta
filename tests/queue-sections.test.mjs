@@ -13,7 +13,7 @@ const out = await build({
   format: "esm",
   write: false,
 });
-const { handRows, jumpTarget, lineInList, listAround, placeOf, putBack, tendedBranches, withoutSongs } = await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString("base64")}`);
+const { handRows, jumpTarget, lineInList, listAround, listRows, nextRows, placeOf, songsBeforeBranch, putBack, tendedBranches, withoutSongs } = await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString("base64")}`);
 
 const songs = (...ids) => ids.map((id) => ({ id }));
 const branch = (name, ...ids) => ({ name, trackId: ids[0], started: false, ids });
@@ -58,6 +58,47 @@ test("the places in the queue stay right past what's folded", () => {
 test("branches one after the other, with a song between them", () => {
   const rows = handRows(songs("a", "x", "q", "r", "b"), 0, 4, [branch("One", "x"), branch("Two", "r")]);
   assert.deepEqual(shape(rows), ["[One 1]", "x", "q", "[Two 1]", "r"]);
+});
+
+test("a branch's line says whether it's mixed, and whether there's anything to mix", () => {
+  const row = (b, ...ids) => handRows(songs("a", ...ids, "b"), 0, ids.length + 1, [b]).find((r) => r.kind === "branch");
+  assert.deepEqual([row(branch("Mix", "x", "y", "z"), "x", "y", "z")].map((r) => [r.mixed, r.mixes]), [[false, true]]);
+  assert.equal(row({ ...branch("Mix", "x", "y", "z"), mixed: true }, "x", "z", "y").mixed, true);
+  assert.equal(row(branch("Mix", "x", "y"), "x", "y").mixes, false, "the chosen one is first either way");
+  assert.equal(row({ ...branch("Mix", "w", "x", "y"), started: true }, "x", "y").mixes, true, "it has come on: two left can go either way round");
+  assert.equal(row({ ...branch("Mix", "w", "x"), started: true }, "x").mixes, false);
+});
+
+test("a branch dropped further down has its line there, with all of its songs; one song put there from the line doesn't make one", () => {
+  const five = branch("Mix", "1", "2", "3", "4", "5");
+  const queue = songs("a", "b", "1", "2", "3", "4", "5", "c");
+  assert.deepEqual(shape(handRows(queue, 0, 0, [five])), []);
+  assert.deepEqual(shape(listRows(queue, 0, 0, [five])), ["b", "[Mix 5]", "1", "2", "3", "4", "5", "c"]);
+  assert.equal(listRows(queue, 0, 0, [five]).at(-1).at, 7, "each says where it stands");
+  assert.deepEqual(shape(listRows(songs("a", "1", "2", "b", "3"), 0, 3, [branch("Mix", "1", "2", "3")])), ["b", "3"]);
+  assert.deepEqual(shape(listRows(songs("a", "b"), 0, 0, [])), ["b"]);
+});
+
+test("the next few songs: a branch has its line over them, and one that begins behind them is named", () => {
+  const next = (queue, lineEnd, ...branches) => {
+    const { rows, waiting } = nextRows(songs(...queue), 0, lineEnd, branches, 3);
+    return [shape(rows), waiting.map((b) => `${b.branch} ${b.count} @${b.at}`)];
+  };
+  assert.deepEqual(next(["a", "b", "c", "d", "e"], 0), [["b", "c", "d"], []]);
+  const mix = branch("Mix", "x", "y", "z", "w");
+  assert.deepEqual(next(["a", "x", "y", "z", "w", "b"], 5, mix), [["[Mix 4]", "x", "y", "z"], []]);
+  assert.deepEqual(next(["a", "q", "x", "y", "z", "w", "b"], 6, mix), [["q", "[Mix 4]", "x", "y"], []]);
+  assert.deepEqual(next(["a", "q", "r", "s", "x", "y", "z", "w", "b"], 8, mix), [["q", "r", "s"], ["Mix 4 @4"]]);
+  // Two waiting, in the order they come.
+  const two = branch("Two", "1", "2");
+  assert.deepEqual(next(["a", "q", "r", "s", "1", "2", "x", "y", "z", "w"], 10, mix, two), [["q", "r", "s"], ["Two 2 @4", "Mix 4 @6"]]);
+  assert.deepEqual(next(["a"], 0), [[], []]);
+  // Dropped further down in the list.
+  assert.deepEqual(next(["a", "b", "x", "y", "z", "w", "c"], 0, mix), [["b", "[Mix 4]", "x", "y"], []]);
+  const before = (queue, lineEnd, name) => songsBeforeBranch(songs(...queue), 0, lineEnd, [mix, two], name);
+  assert.equal(before(["a", "x", "y", "z", "w"], 5, "Mix"), 0);
+  assert.equal(before(["a", "q", "r", "s", "1", "2", "x", "y", "z", "w"], 10, "Mix"), 5);
+  assert.equal(before(["a", "q"], 0, "Nobody"), 0);
 });
 
 test("a branch stays until all its songs are behind", () => {

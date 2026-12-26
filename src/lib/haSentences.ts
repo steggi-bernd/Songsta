@@ -12,7 +12,7 @@ export interface HaSentence {
   note?: string;
 }
 
-/** The part of the day as Songsta's mix of the moment is called by voice ("den Morgen-Mix", voice.py MOMENT_DE). */
+/** The part of the day as Songsta's mix of the moment is called by voice ("den Morgen-Mix", voice.py MOMENT). */
 function dayPart(hour: number, german: boolean): string {
   if (hour < 5) return german ? "Nacht" : "night";
   if (hour < 11) return german ? "Morgen" : "morning";
@@ -39,8 +39,8 @@ export function inRoomGerman(area: string): string {
 const inRoomEnglish = (area: string): string => `in the ${area.trim().toLowerCase()}`;
 
 /**
- * Three examples, as in the mockup: the mix of the moment in a room, any song where you're speaking, and what
- * Home Assistant itself understands about what plays. `area` and `otherArea` are rooms with a speaker.
+ * Three examples, as in the mockup: the mix of the moment in a room, any song where you're speaking, and the
+ * short ones that steer what plays. `area` and `otherArea` are rooms with a speaker.
  */
 export function haSentences({ area, otherArea, song, hour = new Date().getHours() }: { area?: string; otherArea?: string; song?: string; hour?: number }): HaSentence[] {
   const german = currentLanguage() === "de";
@@ -50,12 +50,12 @@ export function haSentences({ area, otherArea, song, hour = new Date().getHours(
     return [
       { said: `„Spiel den ${part}-Mix${area ? ` ${inRoomGerman(area)}` : ""}“`, note: T("Songsta's mix of the moment, whatever the part of the day") },
       { said: `„Spiel ${song?.trim() || "‹Titel›"}“`, note: T("Any song on your server, where you're speaking. Needs a voice that understands free text (Whisper).") },
-      { said: `„Pause${where ? ` ${inRoomGerman(where)}` : ""}“ · „Was läuft?“` },
+      { said: `„Nächstes Lied“ · „Pause${where ? ` ${inRoomGerman(where)}` : ""}“ · „Was läuft?“` },
     ];
   }
   return [
     { said: `“Play the ${part} mix${area ? ` ${inRoomEnglish(area)}` : ""}”`, note: T("Songsta's mix of the moment, whatever the part of the day") },
     { said: `“Play ${song?.trim() || "‹title›"}”`, note: T("Any song on your server, where you're speaking. Needs a voice that understands free text (Whisper).") },
-    { said: `“Pause${where ? ` ${inRoomEnglish(where)}` : ""}” · “What's playing?”` },
+    { said: `“Next song” · “Pause${where ? ` ${inRoomEnglish(where)}` : ""}” · “What's playing?”` },
   ];
 }

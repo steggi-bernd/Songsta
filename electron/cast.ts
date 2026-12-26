@@ -25,6 +25,7 @@ import { randomBytes } from "crypto";
 import type { AddressInfo } from "net";
 import * as jellyfin from "./jellyfin";
 import { jellyfinStreamPlan } from "./jellyfin-stream";
+import { songStore } from "./song-store";
 import { scanMdns } from "./net-scan";
 import * as subsonic from "./subsonic";
 import * as locallib from "./local-library";
@@ -178,7 +179,7 @@ async function playerFor(deviceId: string): Promise<Player> {
   const d = knownNet.get(deviceId);
   if (d?.kind === "cast") return castPlayer(d, castSocketTo);
   if (d) throw new Error(`${d.name} can only be reached over Bluetooth`);
-  throw new Error("That player isn't on the network anymore — search again");
+  throw new Error("That device isn't on the network anymore — search again");
 }
 
 /** This computer's IPv4 address on the player's network. */
@@ -303,7 +304,10 @@ class Session {
       res.writeHead(404).end();
       return;
     }
-    const { song, file } = current;
+    const { song } = current;
+    // A server song heard before lies here (stream-library.ts).
+    const kept = current.file ? null : songStore()?.whole(song.id);
+    const file = current.file ?? kept?.file;
     if (!this.status.fetched) this.set({ fetched: true });
     if (file) {
       const size = (await fs.promises.stat(file)).size;
@@ -313,7 +317,7 @@ class Session {
         return;
       }
       res.writeHead(range.partial ? 206 : 200, {
-        "Content-Type": mimeOf(path.extname(file), "application/octet-stream"),
+        "Content-Type": kept?.type || mimeOf(path.extname(file), "application/octet-stream"),
         "Content-Length": String(range.end - range.start + 1),
         "Accept-Ranges": "bytes",
         ...(range.partial ? { "Content-Range": `bytes ${range.start}-${range.end}/${size}` } : {}),
@@ -409,6 +413,7 @@ class Session {
 
   async load(song: CastSong, positionSec: number, play: boolean): Promise<void> {
     if (!this.players.length || !this.server) throw new Error("Not casting");
+    if (song.id.startsWith("local:")) await locallib.lookForSong(song.id);
     const file = song.id.startsWith("local:") ? locallib.localStreamPath(song.id) : null;
     if (song.id.startsWith("local:") && !file) throw new Error("That file can't be reached right now");
     const ext = file ? path.extname(file).toLowerCase() : serverStreamExt(song);

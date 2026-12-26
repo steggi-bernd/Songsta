@@ -29,6 +29,7 @@ import { MediaAnalysis } from "../components/MediaAnalysis";
 import { Strand } from "../components/SongStrand";
 import { TrackGenreTags } from "../components/TrackGenreTags";
 import { passageFinished } from "../lib/autoPassages";
+import { coversOf } from "../lib/coversOf";
 import { useLibraryGenres, useLibraryIndex } from "../lib/catalogIndex";
 import { albumOfTrack } from "../lib/catalogBuild";
 import { namedVersions, namesOf, otherVersionLabel, type OtherVersionKind } from "../lib/otherVersions";
@@ -36,7 +37,7 @@ import { genresOfTrack } from "../lib/albumGenres";
 import { flowOrder } from "../lib/flowOrder";
 import { familyOf, GENRE_FAMILIES, type GenreFamily } from "../lib/genres";
 import { fmtTime, plural } from "../lib/format";
-import { T } from "../lib/i18n";
+import { T, textLocale } from "../lib/i18n";
 import { isServerSong, measureSoon } from "../lib/serverSound";
 import type { DnaRelative } from "../lib/songDna";
 import { camelotLabel, camelotOf, DEFAULT_MATCH, keyLabel, keyOfCamelot, matchSong, mixRules, sameCamelot, songsInKey, type Camelot, type EnergyRule, type KeyRule, type MatchMode, type MatchOptions, type MatchResult, type MixRule } from "../lib/soundMatch";
@@ -129,9 +130,9 @@ function SongSpot({
               <>
                 <Fact value={facts.bpm ? String(Math.round(facts.bpm)) : "–"} label={T("BPM")} />
                 <Fact value={keyLabel(facts.key, facts.minor) || "–"} label={keyNote} />
-                <Fact value={`${Math.round(facts.energy * 100)}%`} label={T("Energy")}>
+                <Fact value={T("{n}%", { n: Math.round(facts.energy * 100) })} label={T("Energy")}>
                   <div className="h-1.5 w-24 rounded-full bg-white/[0.1] mt-2">
-                    <div className="h-1.5 rounded-full bg-accent" style={{ width: `${Math.round(facts.energy * 100)}%` }} />
+                    <div className="h-1.5 rounded-full bg-accent" style={{ width: T("{n}%", { n: Math.round(facts.energy * 100) }) }} />
                   </div>
                 </Fact>
               </>
@@ -368,14 +369,7 @@ export function SoundsLikeView({ id }: { id?: string }) {
         return !!f && rule.fits(f);
       });
       if (pool.length < MIX_MIN) continue;
-      const covers: string[] = [];
-      const albums = new Set<string>();
-      for (const t of pool) {
-        if (!t.thumb || albums.has(t.album ?? t.id)) continue;
-        albums.add(t.album ?? t.id);
-        covers.push(t.thumb);
-        if (covers.length === 4) break;
-      }
+      const covers = coversOf(pool);
       const name =
         rule.id === "late" ? T("Late night") : rule.id === "run" ? T("Run") : rule.id === "focus" ? T("Focus") : rule.id === "sunlit" ? T("Sunlit") : T("In {key}", { key: aimedFacts ? keyLabel(aimedFacts.key, aimedFacts.minor) : "" });
       const line =
@@ -452,7 +446,8 @@ export function SoundsLikeView({ id }: { id?: string }) {
   const keep = (): void => {
     if (!seed || !fits.length) return;
     const lib = useLibrary.getState();
-    const p = lib.createPlaylist(T("Sounds like {title}", { title: seed.title }));
+    // Its songs go with it by tempo, key and energy: that's Song DNA; "sounds like" is for shared passages (the user, 2026-12-04).
+    const p = lib.createPlaylist(`${T("Song DNA")} · ${seed.title}`);
     lib.setPlaylistTracks(p.id, asMix().filter((t) => !sameSong(t.id, seed.id)));
     toast(T("Saved as “{name}”", { name: p.name }), "success", undefined, { label: T("Open"), run: () => navigate({ name: "playlist", param: p.id }) });
   };
@@ -501,7 +496,7 @@ export function SoundsLikeView({ id }: { id?: string }) {
     return (
       <div className="pt-6">
         <div className="text-[13px] font-black tracking-[0.3em] text-accent">{T("SOUNDS LIKE")}</div>
-        <EmptyState icon={AudioLines} title={T("Play a song first")} body={T("Klingt wie finds the songs in your library that sound like the one playing: by tempo, key and energy.")} />
+        <EmptyState icon={AudioLines} title={T("Play a song first")} body={T("Songs that share a passage with the one playing show up here, and songs that go with it by tempo, key and energy.")} />
       </div>
     );
   }
@@ -641,7 +636,7 @@ export function SoundsLikeView({ id }: { id?: string }) {
           <section className="mt-7 flex flex-wrap items-center gap-3">
             <Pills options={modes} value={mode} onChange={setPicked} />
             <span className="text-[13.5px] font-semibold text-zinc-400 ml-1">
-              {fits.length === 1 ? T("1 fits") : T("{count} fit", { count: fits.length.toLocaleString() })}
+              {fits.length === 1 ? T("1 fits") : T("{count} fit", { count: fits.length.toLocaleString(textLocale()) })}
               {aim && (mode === "key" || mode === "both") && options.keyRule !== "any"
                 ? ` · ${options.keyRule === "same" ? T("in {key}", { key: camelotLabel(aim) }) : T("in {key} and next to it", { key: camelotLabel(aim) })}`
                 : ""}
@@ -665,7 +660,7 @@ export function SoundsLikeView({ id }: { id?: string }) {
           </section>
 
           {advanced && (
-            <section className="mt-4 rounded-2xl bg-ink-hi/[0.04] p-5 grid gap-x-10 gap-y-5" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))" }}>
+            <section className="mt-4 rounded-2xl bg-ink-hi/[0.04] p-5 grid gap-x-10 gap-y-5" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))" }}>
               <div>
                 <div className="text-[13px] font-bold text-ink-hi mb-2">{T("Tempo window ± {bpm} BPM", { bpm: options.window })}</div>
                 <input type="range" min={1} max={12} value={options.window} onChange={(e) => set({ window: Number(e.target.value) })} className="w-full accent-[rgb(var(--accent))]" aria-label={T("Tempo window")} />
@@ -676,7 +671,6 @@ export function SoundsLikeView({ id }: { id?: string }) {
               <div>
                 <div className="text-[13px] font-bold text-ink-hi mb-2">{T("Key")}</div>
                 <Pills<KeyRule>
-                  wrap
                   size="sm"
                   options={[
                     { key: "same", label: T("The same only") },
@@ -688,7 +682,6 @@ export function SoundsLikeView({ id }: { id?: string }) {
                 />
                 <div className="text-[13px] font-bold text-ink-hi mt-4 mb-2">{T("Energy")}</div>
                 <Pills<EnergyRule>
-                  wrap
                   size="sm"
                   options={[
                     { key: "any", label: T("Any") },
@@ -870,9 +863,12 @@ export function SoundsLikeView({ id }: { id?: string }) {
                       </button>
                       <div className="min-w-0 flex-1">
                         <div className={`text-[14.5px] font-bold truncate ${on ? "text-accent" : "text-white"}`}>{f.track.title}</div>
-                        <div className="text-[12.5px] text-zinc-400 truncate">{f.track.artist}</div>
+                        <div className="text-[12.5px] text-zinc-400 truncate">
+                          {f.facts.bpm ? <span className="fit-tight tabular-nums">{Math.round(f.facts.bpm)} BPM · </span> : null}
+                          {f.track.artist}
+                        </div>
                       </div>
-                      <div className="w-[96px] shrink-0 text-right tabular-nums whitespace-nowrap">
+                      <div className="fit-roomy w-[96px] shrink-0 text-right tabular-nums whitespace-nowrap">
                         <div className="text-[13.5px] font-bold text-white">{f.facts.bpm ? `${Math.round(f.facts.bpm)} BPM` : "–"}</div>
                         <div className="text-[11.5px] text-zinc-500">{f.result.tempoNote === "½" ? T("half time") : f.result.tempoNote === "2×" ? T("double time") : f.result.tempoNote}</div>
                       </div>
@@ -891,12 +887,12 @@ export function SoundsLikeView({ id }: { id?: string }) {
                           <div className="h-1.5 rounded-full bg-white/50" style={{ width: `${Math.round(f.facts.energy * 100)}%` }} />
                         </div>
                       </div>
-                      <div className="w-[48px] shrink-0 text-right text-[13.5px] font-black text-accent tabular-nums">{Math.round(f.result.score * 100)}%</div>
+                      <div className="w-[48px] shrink-0 text-right text-[13.5px] font-black text-accent tabular-nums">{T("{n}%", { n: Math.round(f.result.score * 100) })}</div>
                       <button
                         onClick={() => navigate({ name: "soundslike", param: f.track.id })}
                         title={T("Sounds like this one")}
                         aria-label={T("Sounds like {title}", { title: f.track.title })}
-                        className="w-8 h-8 shrink-0 rounded-full grid place-items-center text-zinc-500 hover:text-white hover:bg-ink-hi/[0.08] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                        className="fit-roomy w-8 h-8 shrink-0 rounded-full grid place-items-center text-zinc-500 hover:text-white hover:bg-ink-hi/[0.08] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
                       >
                         <Search className="w-4 h-4" />
                       </button>
@@ -934,7 +930,7 @@ export function SoundsLikeView({ id }: { id?: string }) {
               {T("Mix for you")}
             </Btn>
           </div>
-          <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))" }}>
+          <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 240px), 1fr))" }}>
             {together.slice(0, 12).map((t, i, list) => (
               <button key={t.id} onClick={() => play(list, i)} title={T("Play {title}", { title: t.title })} className="flex items-center gap-3 p-2 pr-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] transition-colors text-left min-w-0">
                 <Artwork src={t.thumb} className="w-12 h-12 shrink-0" rounded="rounded-lg" alt="" />
@@ -993,7 +989,7 @@ export function SoundsLikeView({ id }: { id?: string }) {
           <p className="text-[13.5px] text-zinc-400 mt-1.5 max-w-[720px]">
             {T("Tags that mean the same are one genre (“Hip Hop”, “Hip-Hop”, “HipHop”), “Singer/Songwriter” stays whole, and every genre belongs to one family. An album's songs share its genre where they carry none.")}
           </p>
-          <div className="grid gap-4 mt-5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))" }}>
+          <div className="grid gap-4 mt-5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 240px), 1fr))" }}>
             {familyCards.map((card) => (
               <div key={card.family} className="relative rounded-2xl overflow-hidden bg-[#141418] p-4 min-h-[132px]">
                 {card.cover && <img src={card.cover} alt="" aria-hidden className="absolute -right-6 -top-6 w-32 h-32 object-cover rounded-2xl opacity-30 blur-[2px] rotate-12" />}
@@ -1025,7 +1021,7 @@ export function SoundsLikeView({ id }: { id?: string }) {
       )}
 
       <p className="text-[12.5px] text-zinc-500 mt-10">
-        {T("Measured: {done} of {total} songs. Server songs are measured from a short stretch in the background.", { done: measured.toLocaleString(), total: tracks.length.toLocaleString() })}
+        {T("Measured: {done} of {total} songs. Server songs are measured from a short stretch in the background.", { done: measured.toLocaleString(textLocale()), total: tracks.length.toLocaleString(textLocale()) })}
       </p>
     </div>
   );

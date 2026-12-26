@@ -22,8 +22,7 @@
  * motion) is untouched.
  */
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { ChevronDown, Heart, Music2 } from "lucide-react";
-import { PlayerBar } from "./PlayerBar";
+import { ChevronDown, EyeOff, Heart, Music2 } from "lucide-react";
 import { LookSwitch, VisualizerControls, VisualizerStage } from "./NowPlayingVisualizer";
 import { QueuePanel } from "./RightRail";
 import { LyricsView } from "./SyncedLyrics";
@@ -175,25 +174,39 @@ function FsVisualizer({ playing }: { playing: boolean }) {
 
 function FsModeSwitch({
   mode,
+  side,
   onChange,
+  onHide,
 }: {
   mode: "lyrics" | "queue";
+  /** lyrics or queue beside the cover; off: both put away, the title beside the cover */
+  side: boolean;
   onChange: (m: "lyrics" | "queue") => void;
+  onHide: () => void;
 }) {
+  const pill = (on: boolean): string =>
+    `h-8 rounded-full transition-all active:scale-[0.97] ${on ? "bg-white/[0.14] text-white" : "text-white/55 hover:text-white/90"}`;
   return (
     <div className="inline-flex items-center gap-1 rounded-full bg-white/[0.06] p-1">
       {(["lyrics", "queue"] as const).map((m) => (
         <button
           key={m}
           onClick={() => onChange(m)}
-          aria-pressed={mode === m}
-          className={`h-8 rounded-full px-4 text-[13px] font-semibold transition-all active:scale-[0.97] ${
-            mode === m ? "bg-white/[0.14] text-white" : "text-white/55 hover:text-white/90"
-          }`}
+          aria-pressed={side && mode === m}
+          className={`px-4 text-[13px] font-semibold ${pill(side && mode === m)}`}
         >
           {m === "lyrics" ? T("Lyrics") : T("Queue")}
         </button>
       ))}
+      <button
+        onClick={onHide}
+        aria-pressed={!side}
+        title={T("Hide lyrics and queue")}
+        aria-label={T("Hide lyrics and queue")}
+        className={`w-10 grid place-items-center ${pill(!side)}`}
+      >
+        <EyeOff className="w-4 h-4" />
+      </button>
     </div>
   );
 }
@@ -316,6 +329,13 @@ export function NowPlaying() {
   }, [track?.id, open]);
 
   const [mode, setMode] = useState<"lyrics" | "queue">("lyrics");
+  // Lyrics and queue can be put away in the classic look; the choice is kept for next time.
+  const side = useSettings((st) => st.nowPlayingSide);
+  const setSide = useSettings((st) => st.setNowPlayingSide);
+  const showSide = (m: "lyrics" | "queue"): void => {
+    setMode(m);
+    setSide(true);
+  };
 
   // The live lyric line rests at the album cover's centre height. The panel
   // is measured against the artwork tile (boxes move with the viewport and
@@ -326,7 +346,7 @@ export function NowPlaying() {
   const lyricsPanelRef = useRef<HTMLDivElement | null>(null);
   const [lyricsAnchor, setLyricsAnchor] = useState(0.5);
   useEffect(() => {
-    if (mode !== "lyrics" || !open) return;
+    if (mode !== "lyrics" || !open || !side) return;
     const measure = (): void => {
       const art = artRef.current;
       const panel = lyricsPanelRef.current;
@@ -349,7 +369,7 @@ export function NowPlaying() {
       window.removeEventListener("resize", measure);
       settles.forEach((t) => window.clearTimeout(t));
     };
-  }, [mode, open, track?.id]);
+  }, [mode, open, side, track?.id]);
 
   // Spotify's entry hint: "To exit full screen, press Esc" — fades in with the
   // view, lingers ~3s, fades back out.
@@ -389,6 +409,34 @@ export function NowPlaying() {
     };
   }, [open, party]);
   const fade = `transition-opacity duration-500 ${idle ? "opacity-0" : "opacity-100"}`;
+
+  // Title, artist and the heart: under the cover, or beside it (larger, left-aligned) when the lyrics are put away.
+  const meta = (beside: boolean) =>
+    track && (
+      <div
+        key={`fsmeta-${track.id}`}
+        className={`flex flex-col max-w-full animate-meta-in ${beside ? "items-center text-center beside:items-start beside:text-left" : "mt-7 low:mt-4 items-center text-center"}`}
+      >
+        <div
+          className={`font-display font-extrabold tracking-[-0.03em] text-white max-w-full ${
+            beside ? "text-[34px] xl:text-[46px] leading-[1.12] pb-[0.08em] line-clamp-2" : "text-[26px] xl:text-[30px] truncate"
+          }`}
+          title={track.title}
+        >
+          {track.title}
+        </div>
+        <div className={`text-white/55 truncate max-w-full ${beside ? "text-[16px] xl:text-[19px] mt-2" : "text-[14px] xl:text-[15px] mt-1.5"}`}>{track.artist}</div>
+        <button
+          onClick={() => toggleLike(track)}
+          title={liked ? T("Remove from Liked Songs") : T("Add to Liked Songs")}
+          aria-pressed={liked}
+          className="mt-4 inline-flex items-center gap-2 h-8 px-4 rounded-full bg-white/[0.06] hover:bg-white/[0.11] text-white/60 hover:text-white text-[12.5px] font-semibold transition-all active:scale-95"
+        >
+          <Heart className={`w-3.5 h-3.5 shrink-0 ${liked ? "fill-accent text-accent" : ""}`} />
+          {liked ? T("In Liked Songs") : T("Add to Liked Songs")}
+        </button>
+      </div>
+    );
 
   if (!mounted) return null;
 
@@ -448,15 +496,29 @@ export function NowPlaying() {
         ) : (
           /* Body — artwork column and lyrics column share the space between
              the header and the play bar. Percent-based widths + min() sizing,
-             so the composition holds from 16:9 laptops to ultrawides. */
-          <div className="flex-1 min-h-0 min-w-0 flex flex-col lg:flex-row items-stretch justify-center gap-8 lg:gap-12 xl:gap-20 px-8 lg:px-14 pb-4">
+             so the composition holds from 16:9 laptops to ultrawides. With the
+             lyrics and the queue put away, the title and artist step beside a
+             larger cover. */
+          <div
+            className={`flex-1 min-h-0 min-w-0 flex flex-col beside:flex-row justify-center gap-8 beside:gap-[clamp(32px,6vw,80px)] px-8 beside:px-[clamp(32px,4.4vw,56px)] pb-4 ${
+              side ? "items-stretch" : "items-center"
+            }`}
+          >
             {/* LEFT — the artwork is the hero; info and visualizer stay compact. */}
-            <div className="flex-1 lg:flex-none lg:w-[44%] xl:w-[42%] max-w-[640px] min-w-0 min-h-0 flex flex-col items-center justify-center">
+            <div
+              className={
+                side
+                  ? "flex-none beside:w-[42%] w-full max-w-[640px] self-center beside:self-stretch min-w-0 min-h-0 flex flex-col items-center justify-center"
+                  : "shrink-0 min-w-0 flex flex-col items-center justify-center"
+              }
+            >
               <div className="relative w-full flex justify-center fs-enter">
                 {/* Ambient glow — the sleeve's own accent, spilling behind it. */}
                 <div
                   aria-hidden
-                  className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 aspect-square w-[min(52vh,44vw,660px)] rounded-full"
+                  className={`pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 aspect-square rounded-full ${
+                    side ? "w-[min(52vh,44vw,660px)]" : "w-[min(72vh,52vw,840px)]"
+                  }`}
                   style={{
                     background: `radial-gradient(50% 50% at 50% 52%, rgb(${palette.accent} / 0.13), transparent 70%)`,
                     filter: "blur(48px)",
@@ -470,7 +532,7 @@ export function NowPlaying() {
                   <div
                     ref={artRef}
                     {...heroDrag.props}
-                    className={`relative rounded-[calc(20px*var(--radius-scale))] overflow-hidden shadow-art art-hairline aspect-square w-[min(38vh,32vw,480px)] grid place-items-center bg-white/[0.04] ${
+                    className={`relative rounded-[calc(20px*var(--radius-scale))] overflow-hidden shadow-art art-hairline aspect-square ${side ? "w-[min(38vh,32vw,480px)]" : "w-[min(54vh,38vw,620px)]"} grid place-items-center bg-white/[0.04] ${
                       heroDrag.dragging ? "opacity-60" : ""
                     }`}
                     title={T("Drag to a playlist to add this song")}
@@ -504,75 +566,67 @@ export function NowPlaying() {
                 </div>
               </div>
 
-              {/* Song information — keyed per track so a song change replays
-                  the small fade instead of hard-swapping the words. */}
-              <div
-                key={`fsmeta-${track.id}`}
-                className="mt-7 flex flex-col items-center text-center max-w-full animate-meta-in"
-              >
-                <div
-                  className="font-display text-[26px] xl:text-[30px] font-extrabold tracking-[-0.03em] text-white truncate max-w-full"
-                  title={track.title}
-                >
-                  {track.title}
-                </div>
-                <div className="text-[14px] xl:text-[15px] text-white/55 mt-1.5 truncate max-w-full">
-                  {track.artist}
-                </div>
-                <button
-                  onClick={() => toggleLike(track)}
-                  title={liked ? T("Remove from Liked Songs") : T("Add to Liked Songs")}
-                  aria-pressed={liked}
-                  className="mt-4 inline-flex items-center gap-2 h-8 px-4 rounded-full bg-white/[0.06] hover:bg-white/[0.11] text-white/60 hover:text-white text-[12.5px] font-semibold transition-all active:scale-95"
-                >
-                  <Heart className={`w-3.5 h-3.5 shrink-0 ${liked ? "fill-accent text-accent" : ""}`} />
-                  {liked ? T("In Liked Songs") : T("Add to Liked Songs")}
-                </button>
-              </div>
-
-              {/* Full-width row so the visualizer's percentage width resolves
-                  against the column, not a fit-content wrapper — a fit-content
-                  parent made the container resolve narrow and hug left. */}
-              <div className="mt-7 w-full flex justify-center fs-enter fs-d2">
-                <FsVisualizer playing={playing} />
-              </div>
-            </div>
-
-            {/* RIGHT — the mode switch over the existing lyrics / queue views. */}
-            <div className="flex-1 min-w-0 min-h-0 max-w-[780px] flex flex-col py-1">
-              <div className="shrink-0 flex justify-center lg:justify-start fs-enter fs-d1">
-                <FsModeSwitch mode={mode} onChange={setMode} />
-              </div>
-              <div className="flex-1 min-h-0 mt-5 flex flex-col">
-                {mode === "lyrics" ? (
-                  <div ref={lyricsPanelRef} className="flex-1 min-h-0 flex">
-                    {/* Same LyricsView the centre pane uses, hero scale —
-                        keyed per track so the scroll position resets with the
-                        song, exactly like LyricsCenter. The anchor keeps the
-                        live line resting at the cover's centre height. */}
-                    <LyricsView
-                      key={track.id}
-                      trackKey={track.id}
-                      lyrics={lyrics}
-                      loading={lyricsLoading}
-                      hero
-                      anchor={lyricsAnchor}
-                    />
+              {side && (
+                <>
+                  {meta(false)}
+                  {/* Full-width row so the visualizer's percentage width resolves
+                      against the column, not a fit-content wrapper — a fit-content
+                      parent made the container resolve narrow and hug left. */}
+                  <div className="mt-7 low:hidden w-full flex justify-center fs-enter fs-d2">
+                    <FsVisualizer playing={playing} />
                   </div>
-                ) : (
-                  /* The exact queue sheet from the right rail — same data,
-                     tabs and actions; its close returns to the lyrics view. */
-                  <QueuePanel onClose={() => setMode("lyrics")} />
-                )}
-              </div>
+                </>
+              )}
             </div>
+
+            {side ? (
+              /* RIGHT — the mode switch over the existing lyrics / queue views. */
+              <div className="flex-1 min-w-0 min-h-0 max-w-[780px] flex flex-col py-1">
+                <div className="shrink-0 flex justify-center beside:justify-start fs-enter fs-d1">
+                  <FsModeSwitch mode={mode} side onChange={showSide} onHide={() => setSide(false)} />
+                </div>
+                <div className="flex-1 min-h-0 mt-5 flex flex-col">
+                  {mode === "lyrics" ? (
+                    <div ref={lyricsPanelRef} className="flex-1 min-h-0 flex">
+                      {/* Same LyricsView the centre pane uses, hero scale —
+                          keyed per track so the scroll position resets with the
+                          song, exactly like LyricsCenter. The anchor keeps the
+                          live line resting at the cover's centre height. */}
+                      <LyricsView
+                        key={track.id}
+                        trackKey={track.id}
+                        lyrics={lyrics}
+                        loading={lyricsLoading}
+                        hero
+                        anchor={lyricsAnchor}
+                      />
+                    </div>
+                  ) : (
+                    /* The exact queue sheet from the right rail — same data,
+                       tabs and actions; its close returns to the lyrics view. */
+                    <QueuePanel onClose={() => showSide("lyrics")} />
+                  )}
+                </div>
+              </div>
+            ) : (
+              /* RIGHT, put away — title, artist and the switch to bring the lyrics back. */
+              <div className="min-w-0 w-full beside:w-auto beside:max-w-[min(620px,42vw)] flex flex-col items-center beside:items-start">
+                {meta(true)}
+                <div className="mt-7 w-full flex justify-center beside:justify-start fs-enter fs-d2">
+                  <FsVisualizer playing={playing} />
+                </div>
+                <div className="mt-6 fs-enter fs-d1">
+                  <FsModeSwitch mode={mode} side={false} onChange={showSide} onHide={() => setSide(false)} />
+                </div>
+              </div>
+            )}
           </div>
         )}
 
-        {/* The existing play bar — the exact component the shell renders,
-            unchanged; fullscreen adds nothing to it. No top border: the bar's
-            black and the backdrop's near-black floor meet seamlessly. */}
-        <div className={`shrink-0 ${party ? fade : ""}`}>{party ? <VisualizerControls /> : <PlayerBar />}</div>
+        {/* The visualizer's small transport in both looks (the user's wish, 2026-12-22): where in the song, back, play, on. */}
+        <div className={`shrink-0 ${party ? fade : ""}`}>
+          <VisualizerControls />
+        </div>
       </div>
     </div>
   );

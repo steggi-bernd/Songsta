@@ -53,7 +53,7 @@ const LIST = { name: "Mixtape", tracks: [t("x1"), t("x2"), t("x3"), t("b")], ind
 beforeEach(() => {
   globalThis.__toasts = [];
   usePlayer.getState().clearUpcoming();
-  usePlayer.setState({ queue: [t("a"), t("b"), t("c")], index: 0, playing: true, position: 0, lineEnd: 0, branches: [] });
+  usePlayer.setState({ queue: [t("a"), t("b"), t("c")], index: 0, playing: true, position: 0, lineEnd: 0, branches: [], shuffle: false, unshuffled: null });
 });
 
 test("a song goes in where it is put — never before the playing one", () => {
@@ -126,4 +126,114 @@ test("on the chosen song the menu takes the branch back", () => {
   assert.deepEqual(ids(), ["a", "b", "c"]);
   assert.deepEqual(usePlayer.getState().branches, []);
   assert.equal(globalThis.__toasts.at(-1), "Branch taken back");
+});
+
+/* Shuffle and a branch (the user, 2026-12-25): the branch, the song chosen and its place in the queue stay; its
+   other songs are mixed too, and a button puts one branch back in its own order. */
+const MIX = { name: "Mixtape", tracks: Array.from({ length: 8 }, (_, i) => t(`x${i + 1}`)), index: 0 };
+const MIXED = MIX.tracks.map((x) => x.id);
+const player = () => usePlayer.getState();
+
+test("shuffle switched on while a branch waits: the song chosen comes next, then the branch's others, mixed, then the list", () => {
+  m.branchOff(MIX);
+  assert.deepEqual(ids(), ["a", ...MIXED, "b", "c"]);
+  // Eight songs come out in the very same order once in 5,040 times: again until they don't.
+  for (let i = 0; i < 5 && (i === 0 || ids().slice(1, 9).join() === MIXED.join()); i++) {
+    if (player().shuffle) player().toggleShuffle();
+    player().toggleShuffle();
+  }
+  assert.equal(ids()[1], "x1", "the song it was chosen by");
+  assert.deepEqual(ids().slice(1, 9).sort(), MIXED, "all of the branch before anything else");
+  assert.notDeepEqual(ids().slice(1, 9), MIXED, "and mixed");
+  assert.deepEqual(ids().slice(9).sort(), ["b", "c"]);
+  assert.equal(player().branches[0].mixed, true);
+  // Its button: this branch in its own order, the rest shuffled as it was.
+  const rest = ids().slice(9);
+  player().mixBranch("Mixtape", false);
+  assert.deepEqual(ids(), ["a", ...MIXED, ...rest]);
+  assert.equal(player().shuffle, true, "shuffle itself stays on");
+  assert.equal(!!player().branches[0].mixed, false);
+  player().mixBranch("Mixtape", true);
+  assert.equal(ids()[1], "x1");
+  assert.deepEqual(ids().slice(1, 9).sort(), MIXED);
+  player().toggleShuffle();
+  assert.deepEqual(ids(), ["a", ...MIXED, "b", "c"], "off: everything in its own order");
+});
+
+test("branched off while shuffle is on: mixed behind the song chosen, and taken back whole", () => {
+  player().toggleShuffle();
+  const list = ids();
+  m.branchOff(MIX);
+  assert.equal(ids()[1], "x1");
+  assert.deepEqual(ids().slice(1, 9).sort(), MIXED);
+  assert.equal(player().branches[0].mixed, true);
+  player().cancelBranch("Mixtape");
+  assert.deepEqual(ids(), list);
+});
+
+test("shuffled, a song picked in a branch that plays in its own order: it goes on from there", () => {
+  m.branchOff(MIX);
+  player().toggleShuffle();
+  player().mixBranch("Mixtape", false);
+  player().jumpTo(ids().indexOf("x4"));
+  assert.equal(player().queue[player().index].id, "x4");
+  assert.deepEqual(ids().slice(player().index + 1, player().index + 5), ["x5", "x6", "x7", "x8"]);
+  // Mixed, it comes up and what it jumped stays to come.
+  player().mixBranch("Mixtape", true);
+  const at = player().index;
+  const third = ids()[at + 3];
+  const between = ids().slice(at + 1, at + 3);
+  player().jumpTo(at + 3);
+  assert.equal(player().index, at + 1);
+  assert.equal(ids()[at + 1], third);
+  assert.deepEqual(ids().slice(at + 2, at + 4), between);
+});
+
+test("a branch that's through doesn't come again when shuffle goes off, wherever the list goes on", () => {
+  usePlayer.setState({ queue: ["a", "b", "c", "d", "e"].map(t), index: 0 });
+  player().toggleShuffle();
+  m.branchOff(MIX);
+  player().jumpTo(ids().length - 1);
+  const on = player().queue[player().index].id;
+  while (player().branches.length) usePlayer.setState({ index: player().index + 1 });
+  player().toggleShuffle();
+  const coming = ids().slice(player().index + 1);
+  assert.deepEqual(coming.filter((id) => MIXED.includes(id)), [], `after ${on}`);
+});
+
+test("dropped into the queue and branched off there: a branch like any other, with its undo", () => {
+  player().insertInQueue([t("x2")], 2);
+  m.branchOffAfterDrop(LIST);
+  assert.deepEqual(player().branches.map((b) => [b.name, b.trackId]), [["Mixtape", "x2"]]);
+  player().cancelBranch("Mixtape");
+  assert.deepEqual(ids(), ["a", "b", "x2", "c"], "the dropped song stays where it was put");
+});
+
+test("the note says what comes before a branch when something was asked for already", () => {
+  player().addToQueue([t("q")]);
+  m.branchOff(LIST);
+  assert.equal(globalThis.__toasts.at(-1), "Branching off into “Mixtape” after 1 other song");
+  assert.deepEqual(ids().slice(0, 3), ["a", "q", "x2"]);
+});
+
+test("Clear on what was asked for by hand leaves a branch dropped further down", () => {
+  player().addToQueue([t("q")]);
+  player().insertInQueue([t("x2")], 3);
+  m.branchOffAfterDrop({ ...LIST, tracks: LIST.tracks.slice(0, 3) });
+  assert.deepEqual(ids(), ["a", "q", "b", "x2", "x3", "c"]);
+  player().clearLine();
+  assert.deepEqual(ids(), ["a", "b", "x2", "x3", "c"]);
+  assert.deepEqual(player().branches.map((b) => b.name), ["Mixtape"]);
+});
+
+test("round again with repeat: a branch heard on the way is the list's from then on, not one waiting", () => {
+  usePlayer.setState({ repeat: "all" });
+  m.branchOff(LIST);
+  assert.deepEqual(ids(), ["a", "x2", "x3", "b", "c"]);
+  for (let i = 0; i < 5; i++) player().next();
+  assert.equal(player().index, 0);
+  assert.deepEqual(ids(), ["a", "x2", "x3", "b", "c"]);
+  assert.equal(player().lineEnd, 0);
+  assert.deepEqual(player().branches, []);
+  usePlayer.setState({ repeat: "off" });
 });

@@ -36,6 +36,7 @@ export function useHoldDrag<R>({
   dropOn,
   onDrop,
   onHold,
+  pastEnd = false,
 }: {
   rows: readonly R[];
   rowHeight: number;
@@ -45,6 +46,8 @@ export function useHoldDrag<R>({
   onDrop: (held: R, target: R, drop: Drop, after: boolean) => void;
   /** held and let go without moving: the row's menu */
   onHold: (row: R) => void;
+  /** below the last row counts as on it (a list that only changes its order) */
+  pastEnd?: boolean;
 }) {
   const [held, setHeld] = useState<R | null>(null);
   const [over, setOver] = useState<Over | null>(null);
@@ -63,8 +66,8 @@ export function useHoldDrag<R>({
   const taken = useRef(false);
   const frame = useRef<number | null>(null);
   // The latest of what the screen passes in, for the gesture's handlers made once.
-  const now = useRef({ rows, rowHeight, keyOf, dropOn, onDrop, onHold });
-  now.current = { rows, rowHeight, keyOf, dropOn, onDrop, onHold };
+  const now = useRef({ rows, rowHeight, keyOf, dropOn, onDrop, onHold, pastEnd });
+  now.current = { rows, rowHeight, keyOf, dropOn, onDrop, onHold, pastEnd };
 
   const place = (pageY: number): void => {
     finger.current = pageY;
@@ -73,7 +76,8 @@ export function useHoldDrag<R>({
     if (!lifted) return;
     const { rows: list_, rowHeight: h, keyOf: key, dropOn: drop } = now.current;
     const y = pageY - top.current + scrolled.current;
-    const target = y >= 0 ? list_[Math.floor(y / h)] : undefined;
+    const at = Math.floor(y / h);
+    const target = y >= 0 ? list_[now.current.pastEnd ? Math.min(at, list_.length - 1) : at] : undefined;
     const lower = y - Math.floor(y / h) * h > h / 2;
     const what = target !== undefined && key(target) !== key(lifted) ? drop(lifted, target, lower) : null;
     const next: Over | null = what && target !== undefined ? { key: key(target), drop: what, after: what === "place" && lower } : null;

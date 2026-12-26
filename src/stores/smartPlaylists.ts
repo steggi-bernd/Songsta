@@ -7,6 +7,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { storage } from "../lib/persist";
+import { takeBack } from "../lib/savedState";
 
 export type RuleField =
   | "genre"
@@ -70,7 +71,7 @@ export const useSmartPlaylists = create<SmartState>()(
         })),
       remove: (id) => set((s) => ({ playlists: s.playlists.filter((x) => x.id !== id) })),
     }),
-    { name: "smart-playlists", storage: createJSONStorage(() => storage) }
+    { name: "smart-playlists", storage: createJSONStorage(() => storage), merge: takeBack }
   )
 );
 

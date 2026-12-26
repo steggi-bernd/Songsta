@@ -6,6 +6,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { storage } from "../lib/persist";
+import { takeBack } from "../lib/savedState";
 import { withAlias, withMerge, withSplit, type AlbumEdits, type SongEdit } from "../lib/albumEdits";
 
 interface AlbumEditsState extends AlbumEdits {
@@ -105,6 +106,7 @@ export const useAlbumEdits = create<AlbumEditsState>()(
     {
       name: "album-edits",
       storage: createJSONStorage(() => storage),
+      merge: takeBack,
       partialize: (s) => ({ artists: s.artists, mergedInto: s.mergedInto, aliases: s.aliases, songs: s.songs, titles: s.titles, covers: s.covers, genres: s.genres }) as unknown as AlbumEditsState,
     }
   )

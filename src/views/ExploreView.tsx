@@ -11,11 +11,13 @@
  * a raster that fills the width evenly. While a list runs alphabetically an
  * A–Z rail jumps through it; albums sorted by release turn into a timeline.
  */
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type HTMLAttributes, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, DiscAlbum, LayoutGrid, List, Play, Search, Shuffle, User, X } from "lucide-react";
+import { albumMenuItems, playlistEntryItems, songsMenuItems } from "../lib/collectionMenu";
 import { AlbumTile, ArtistTile, CoverCollage, GenreTile, openPlaylistEntry, playCollection, PlaylistTile, useArtistPhoto, useSeen } from "../components/LibraryCards";
 import { CoverStack, DrawerSlot, DropLine, GroupButton, GroupCard, GroupDrawer, useDrawerLinger, useExploreGroups, type ExploreGroupsUi } from "../components/ExploreGroups";
-import { AzRail, azFirsts, azLetter } from "../components/AzRail";
+import { AzRail, railLetters } from "../components/AzRail";
+import { azLetter } from "../lib/azLetters";
 import { LikedListCover } from "../components/LikedCover";
 import { YearTimeline } from "../components/YearTimeline";
 import { albumListKey, LIKED_LIST, playlistListKey } from "../lib/keptLists";
@@ -26,6 +28,7 @@ import { Artwork, EmptyState, Pills } from "../components/primitives";
 import { artistTracks, useLibraryGenres, useLibraryIndex, type LibArtist } from "../lib/catalogIndex";
 import {
   addedLabel,
+  albumFormat,
   albumOrders,
   albumRowsOf,
   artistOrders,
@@ -57,7 +60,9 @@ import { skipsOf } from "../stores/skips";
 import { useSmartPlaylists } from "../stores/smartPlaylists";
 import { soundOf, useSound } from "../stores/sound";
 import { useUI, type MenuItem } from "../stores/ui";
-import { T } from "../lib/i18n";
+import { inSentence, T } from "../lib/i18n";
+import { useNear } from "../lib/near";
+import { useRowWindow } from "../lib/rowWindow";
 
 /** How an order looks as a table column. */
 interface ColumnLook<T> {
@@ -85,10 +90,15 @@ interface TabGroups<T> {
   line: (count: number) => string;
   /** everything in the group, in its order: also what a filter hides */
   songs: (group: Group) => Track[];
+  /** a row's own menu, around the entries for its group (lib/collectionMenu.ts) */
+  menu: (row: T, between: MenuItem[]) => MenuItem[];
   /** groups stand open while a filter is typed, to show what matched */
   forceOpen: boolean;
   round?: boolean;
 }
+
+/** A row's height, a group's too (h-14). */
+const ROW_PX = 56;
 
 /** What a list knows something standing in it by: a row's own key, or the group's. */
 const standingKey = <T,>(e: Arranged<T>, keyOf: (row: T) => string): string => ("entry" in e ? keyOf(e.entry) : `group:${e.group.id}`);
@@ -106,6 +116,7 @@ function Table<T>({
   play,
   groups,
   az,
+  onHides,
 }: {
   label: string;
   /** the rows, with the groups standing among them (lib/libraryGroups.ts arrangeGroups) */
@@ -120,6 +131,8 @@ function Table<T>({
   groups: TabGroups<T>;
   /** the first of each letter, a row or a group (standingKey), for the A–Z rail */
   az?: Map<string, string> | null;
+  /** whether it's too narrow for some of its columns: those can't be sorted by from their heads */
+  onHides: (some: boolean) => void;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(1200);
@@ -132,8 +145,22 @@ function Table<T>({
   }, []);
   // The column the list is sorted by always shows, however narrow: "New on the wall" opens it sorted by date added.
   const shown = columns.filter((c) => !c.from || width >= c.from || c.key === sort.by);
+  const hides = shown.length < columns.length;
+  useEffect(() => onHides(hides), [hides, onHides]);
+  /** what stands in the list, one under the other: rows, groups, and what's in the open ones */
+  const lines: ({ row: T; inGroup?: string } | { group: Group; members: T[]; open: boolean })[] = [];
+  for (const e of entries) {
+    if ("entry" in e) lines.push({ row: e.entry });
+    else {
+      const isOpen = groups.forceOpen || groups.ui.isOpen(e.group.id);
+      lines.push({ group: e.group, members: e.members, open: isOpen });
+      if (isOpen) for (const m of e.members) lines.push({ row: m, inGroup: e.group.id });
+    }
+  }
+  const body = useRef<HTMLDivElement | null>(null);
+  const rows = useRowWindow(lines.length, ROW_PX, body);
   return (
-    <div ref={ref} role="table" aria-label={label}>
+    <div ref={ref} role="table" aria-label={label} aria-rowcount={lines.length + 1}>
       <div role="row" className="flex items-center gap-4 px-3 pb-2.5 mb-1 border-b border-ink-hi/[0.06] text-[10.5px] font-semibold uppercase tracking-[0.14em] text-ink-ghost">
         <div className="w-10 shrink-0" />
         {shown.map((c) => {
@@ -144,7 +171,7 @@ function Table<T>({
               role="columnheader"
               aria-sort={active ? (sort.desc ? "descending" : "ascending") : "none"}
               onClick={() => onSort(c)}
-              title={T("Sort by {toLowerCase}", { toLowerCase: c.label.toLowerCase() })}
+              title={T("Sort by {toLowerCase}", { toLowerCase: inSentence(c.label) })}
               className={`${c.className} flex items-center gap-1 uppercase transition-colors hover:text-ink-hi ${c.right ? "justify-end" : ""} ${
                 active ? "text-ink-hi" : ""
               }`}
@@ -155,55 +182,59 @@ function Table<T>({
           );
         })}
       </div>
-      {entries.map((e) => {
-        if ("entry" in e) return rowOf(e.entry);
-        const { group, members } = e;
-        const isOpen = groups.forceOpen || groups.ui.isOpen(group.id);
-        return (
-          <Fragment key={`group:${group.id}`}>
-            <div
-              role="row"
-              data-az={az?.get(standingKey(e, groups.keyOf))}
-              aria-expanded={isOpen}
-              onClick={() => groups.ui.toggle(group.id)}
-              {...groups.ui.groupProps(group, () => groups.songs(group))}
-              className={`group flex items-center gap-4 h-14 px-3 rounded-lg cursor-pointer select-none hover:bg-ink-hi/[0.05] transition-colors ${
-                isOpen ? "bg-ink-hi/[0.035]" : ""
-              } ${groups.ui.groupLook(group)}`}
-            >
-              <CoverStack covers={members.map(groups.cover)} round={groups.round} className="w-11" />
-              <div role="cell" className="min-w-0 flex-1 flex items-baseline gap-3">
-                <span className="text-[15px] font-semibold text-ink-hi truncate">{group.name}</span>
-                <span className="text-[13.5px] text-ink-dim truncate">{groups.line(members.length)}</span>
-              </div>
-              <div className="flex items-center gap-0.5 shrink-0">
-                <GroupButton label={T("Play in order")} onPress={() => groups.ui.play(group, groups.songs(group), false)}>
-                  <Play className="w-4 h-4 fill-current" />
-                </GroupButton>
-                <GroupButton label={T("Shuffle")} onPress={() => groups.ui.play(group, groups.songs(group), true)}>
-                  <Shuffle className="w-4 h-4" />
-                </GroupButton>
-                {isOpen ? <ChevronDown className="w-4 h-4 text-ink-hi/45" /> : <ChevronRight className="w-4 h-4 text-ink-hi/45" />}
-              </div>
-            </div>
-            {isOpen && members.map((m) => rowOf(m, group.id))}
-          </Fragment>
-        );
-      })}
+      <div ref={body} className="relative">
+        {/* Where each letter starts, for the A–Z rail: also of rows that aren't on the page now. */}
+        {az && lines.map((l, i) => {
+          const letter = "group" in l ? az.get(`group:${l.group.id}`) : l.inGroup === undefined ? az.get(groups.keyOf(l.row)) : undefined;
+          return letter ? <span key={`az:${i}`} aria-hidden data-az={letter} className="absolute left-0" style={{ top: i * ROW_PX }} /> : null;
+        })}
+        {rows.from > 0 && <div aria-hidden style={{ height: rows.from * ROW_PX }} />}
+        {lines.slice(rows.from, rows.to).map((l, at) => ("group" in l ? groupRow(l.group, l.members, l.open, rows.from + at) : rowOf(l.row, l.inGroup, rows.from + at)))}
+        {rows.to < lines.length && <div aria-hidden style={{ height: (lines.length - rows.to) * ROW_PX }} />}
+      </div>
     </div>
   );
 
-  function rowOf(r: T, inGroup?: string) {
+  function groupRow(group: Group, members: T[], isOpen: boolean, line: number) {
+    return (
+      <div
+        key={`group:${group.id}`}
+        role="row"
+        aria-rowindex={line + 2}
+        aria-expanded={isOpen}
+        onClick={() => groups.ui.toggle(group.id)}
+        {...groups.ui.groupProps(group, () => groups.songs(group))}
+        className={`group flex items-center gap-4 h-14 px-3 rounded-lg cursor-pointer select-none hover:bg-ink-hi/[0.05] transition-colors ${
+          isOpen ? "bg-ink-hi/[0.035]" : ""
+        } ${groups.ui.groupLook(group)}`}
+      >
+        <CoverStack covers={members.map(groups.cover)} round={groups.round} className="w-11" />
+        <div role="cell" className="min-w-0 flex-1 flex items-baseline gap-3">
+          <span className="text-[15px] font-semibold text-ink-hi truncate">{group.name}</span>
+          <span className="text-[13.5px] text-ink-dim truncate">{groups.line(members.length)}</span>
+        </div>
+        <div className="flex items-center gap-0.5 shrink-0">
+          <GroupButton label={T("Play in order")} onPress={() => groups.ui.play(group, groups.songs(group), false)}>
+            <Play className="w-4 h-4 fill-current" />
+          </GroupButton>
+          <GroupButton label={T("Shuffle")} onPress={() => groups.ui.play(group, groups.songs(group), true)}>
+            <Shuffle className="w-4 h-4" />
+          </GroupButton>
+          {isOpen ? <ChevronDown className="w-4 h-4 text-ink-hi/45" /> : <ChevronRight className="w-4 h-4 text-ink-hi/45" />}
+        </div>
+      </div>
+    );
+  }
+
+  function rowOf(r: T, inGroup: string | undefined, line: number) {
     const key = groups.keyOf(r);
     return (
       <div
         key={`${inGroup ?? ""}:${key}`}
         role="row"
-        data-az={inGroup === undefined ? az?.get(key) : undefined}
+        aria-rowindex={line + 2}
         onClick={() => open(r)}
-        {...groups.ui.itemProps(key, inGroup)}
-        // Thousands of rows: only those on screen are laid out and painted.
-        style={{ contentVisibility: "auto", containIntrinsicSize: "auto 56px" }}
+        {...groups.ui.itemProps(key, inGroup, (between) => groups.menu(r, between))}
         className={`group relative flex items-center gap-4 h-14 px-3 rounded-lg cursor-pointer select-none hover:bg-ink-hi/[0.05] transition-colors ${
           inGroup ? "pl-10 bg-ink-hi/[0.025]" : ""
         } ${groups.ui.look(key)}`}
@@ -244,6 +275,24 @@ function Table<T>({
 /** Columns that stretch to fill the row, so the raster stands centred with even edges. */
 const RASTER = { gridTemplateColumns: "repeat(auto-fill, minmax(168px, 1fr))" } as const;
 
+/** How much taller a tile is than wide: its lines under the cover. Every tile's is the same; measured on the first one made. */
+let tileLines = 68;
+
+/** A tile's place in the raster. The tile itself is made once it comes near what's in sight (lib/near.ts). */
+function TileCell({ now, line, tile, ...box }: { now: boolean; line: ComponentProps<typeof DropLine>["at"]; tile: () => ReactNode } & HTMLAttributes<HTMLDivElement>) {
+  const [ref, near] = useNear<HTMLDivElement>(now);
+  useLayoutEffect(() => {
+    const made = near ? ref.current?.lastElementChild?.getBoundingClientRect() : null;
+    if (made?.width) tileLines = made.height - made.width;
+  }, [near, ref]);
+  return (
+    <div ref={ref} {...box}>
+      <DropLine at={line} across />
+      {near ? tile() : <div aria-hidden style={{ aspectRatio: "1", marginBottom: tileLines }} />}
+    </div>
+  );
+}
+
 /** The tiles, with the groups standing among them; an open group shows what's in it right under it, across the page. */
 function Tiles<T>({ entries, tile, groups }: { entries: Arranged<T>[]; tile: (row: T) => ReactNode; groups: TabGroups<T> }) {
   const grid = useRef<HTMLDivElement | null>(null);
@@ -262,15 +311,15 @@ function Tiles<T>({ entries, tile, groups }: { entries: Arranged<T>[]; tile: (ro
   const cell = (r: T, inGroup?: string, at?: number) => {
     const key = groups.keyOf(r);
     return (
-      <div
+      <TileCell
         key={`${inGroup ?? ""}:${key}`}
-        {...groups.ui.itemProps(key, inGroup)}
+        {...groups.ui.itemProps(key, inGroup, (between) => groups.menu(r, between))}
         className={`relative min-w-0 rounded-xl ${inGroup === undefined ? "mb-2" : ""} ${at !== undefined ? "animate-drawer-item" : ""} ${groups.ui.look(key)}`}
         style={at !== undefined ? { animationDelay: `${Math.min(at, 12) * 35}ms` } : undefined}
-      >
-        <DropLine at={groups.ui.lineAt(key)} across />
-        {tile(r)}
-      </div>
+        now={at !== undefined}
+        line={groups.ui.lineAt(key)}
+        tile={() => tile(r)}
+      />
     );
   };
   // An open group's drawer comes out under the whole row its card stands in, not right after the card: the
@@ -359,6 +408,8 @@ function TilesDrawer<T>({ group, members, open, groups, cell }: { group: Group; 
  * The tiles sorted A–Z, as the release timeline runs but downwards (the user's wish, 2026-11-23): a
  * line on the left with a dot for each letter, the letter large and upright over the first row of
  * what files under it, its lower part behind the covers. A group stands under its own name's letter.
+ * Sorted by kind, count, length, date or plays, the same line runs with words over each stretch
+ * ("Single", "2–4 songs", "March 2026"; the user, 2026-12-18), smaller and above the covers.
  */
 function LetterTimeline<T>({
   entries,
@@ -366,12 +417,14 @@ function LetterTimeline<T>({
   groups,
   letterOf,
   unit,
+  words = false,
 }: {
   entries: Arranged<T>[];
   tile: (row: T) => ReactNode;
   groups: TabGroups<T>;
   letterOf: (entry: Arranged<T>) => string;
   unit: (n: number) => string;
+  words?: boolean;
 }) {
   const sections: { letter: string; entries: Arranged<T>[]; count: number }[] = [];
   for (const e of entries) {
@@ -389,8 +442,16 @@ function LetterTimeline<T>({
       {sections.map((s, i) => (
         // "#" can come twice: digits stand before A, names in other scripts after Z.
         <section key={`${s.letter}${sections.findIndex((o) => o.letter === s.letter) === i ? "" : i}`} data-az={s.letter} className="relative pl-12 pb-5">
-          <h2 className="sr-only">{s.letter}</h2>
-          <span aria-hidden className="absolute left-[9px] top-[52px] z-[2] w-3.5 h-3.5 rounded-full border-[3px] border-surface bg-accent" />
+          {!words && <h2 className="sr-only">{s.letter}</h2>}
+          <span aria-hidden className={`absolute left-[9px] z-[2] w-3.5 h-3.5 rounded-full border-[3px] border-surface bg-accent ${words ? "top-[30px]" : "top-[52px]"}`} />
+          {words ? (
+            <div className="flex items-end gap-4 h-[60px] mb-3 select-none pointer-events-none">
+              <h2 className="font-display font-black text-[44px] leading-none tracking-[-0.03em] whitespace-nowrap text-transparent bg-clip-text bg-gradient-to-b from-ink-hi/[0.62] to-ink-hi/[0.22] pb-[0.08em] -mb-[0.08em]">
+                {s.letter}
+              </h2>
+              <span className="pb-[6px] text-[12px] font-semibold text-ink-dim whitespace-nowrap">{unit(s.count)}</span>
+            </div>
+          ) : (
           <div aria-hidden className="flex items-end gap-4 h-[104px] -mb-11 select-none pointer-events-none">
             <span
               // The gradient paints only inside the letter's own box: room around it, or a wide letter
@@ -403,6 +464,7 @@ function LetterTimeline<T>({
             </span>
             <span className="pb-[52px] text-[12px] font-semibold text-ink-dim whitespace-nowrap">{unit(s.count)}</span>
           </div>
+          )}
           <div className="relative z-[1]">
             <Tiles entries={s.entries} tile={tile} groups={groups} />
           </div>
@@ -447,6 +509,7 @@ const albumColumns = columnsOf<AlbumRow>(albumOrders, {
     cell: (r) => <span title={r.album.date ?? undefined}>{dayLabel(r.album.date, r.album.year)}</span>,
   },
   type: { className: "w-24 shrink-0", from: 820, cell: (r) => RELEASE_LABEL[r.album.kind] },
+  format: { className: "w-32 shrink-0", from: 1190, cell: (r) => albumFormat(r.album).text },
   songs: { className: "w-16 shrink-0", from: 710, right: true, cell: (r) => r.album.tracks.length },
   length: { className: "w-20 shrink-0", from: 920, right: true, cell: (r) => fmtTime(r.album.duration) },
   added: { className: "w-28 shrink-0", from: 1050, cell: (r) => addedLabel(r.album.addedAt) },
@@ -573,6 +636,7 @@ export function ExploreView() {
   const sorts = useSettings((s) => s.exploreSort);
   const setSort = useSettings((s) => s.setExploreSort);
   const [query, setQuery] = useState("");
+  const [hidesColumns, setHidesColumns] = useState(false);
   const sortButton = useRef<HTMLButtonElement | null>(null);
   const ui = useExploreGroups(tab, layout === "grid");
 
@@ -627,12 +691,13 @@ export function ExploreView() {
       return genreByKey.get(k)?.genre.tracks ?? [];
     });
   const groupLine = (n: number): string => T("Group · {count}", { count: unitOf(tab, n) });
-  const groupsOf = <R,>(keyOf: (row: R) => string, cover: (row: R) => string, round = false): TabGroups<R> => ({
+  const groupsOf = <R,>(keyOf: (row: R) => string, cover: (row: R) => string, menu: TabGroups<R>["menu"], round = false): TabGroups<R> => ({
     ui,
     keyOf,
     cover,
     line: groupLine,
     songs: groupSongs,
+    menu,
     forceOpen: !!q,
     round,
   });
@@ -662,10 +727,10 @@ export function ExploreView() {
     return <EmptyState icon={DiscAlbum} title={T("Nothing to explore yet")} body={T("Add a music folder or connect a server — your albums, artists and genres show up here.")} />;
   }
 
-  const albumGroups = groupsOf(albumKeyOf, (r) => r.album.thumb);
-  const artistGroups = groupsOf(artistKeyOf, (r) => r.artist.thumb, true);
-  const genreGroups = groupsOf(genreKeyOf, (r) => r.genre.tracks.find((t) => t.thumb)?.thumb ?? "");
-  const playlistGroups = groupsOf(playlistKeyOf, (r) => r.list.cover ?? r.list.tracks.find((t) => t.thumb)?.thumb ?? "");
+  const albumGroups = groupsOf(albumKeyOf, (r) => r.album.thumb, (r, between) => albumMenuItems(r.album, between));
+  const artistGroups = groupsOf(artistKeyOf, (r) => r.artist.thumb, (r, between) => songsMenuItems(artistTracks(tracks, r.artist.name), r.artist.name, between), true);
+  const genreGroups = groupsOf(genreKeyOf, (r) => r.genre.tracks.find((t) => t.thumb)?.thumb ?? "", (r, between) => songsMenuItems(r.genre.tracks, r.genre.name, between));
+  const playlistGroups = groupsOf(playlistKeyOf, (r) => r.list.cover ?? r.list.tracks.find((t) => t.thumb)?.thumb ?? "", (r, between) => playlistEntryItems(r.list, between));
 
   const counts = { albums: albums.length, artists: artists.length, genres: genres.length, playlists: playlistEntries.length };
   // The tab as the interface names it ("Alben"), for the filter's placeholder and the empty answer.
@@ -680,20 +745,28 @@ export function ExploreView() {
     const textOf = columns.find((c) => c.key === sort.by)?.textOf;
     // A group goes by its own name here as well, open or folded.
     const nameOf = (e: Arranged<R>): string => ("entry" in e ? textOf?.(e.entry) ?? "" : e.group.name);
-    const az = textOf ? azFirsts(entries, (e) => standingKey(e, groups.keyOf), nameOf) : null;
+    const letters = textOf ? railLetters(entries, (e) => standingKey(e, groups.keyOf), nameOf, sort.desc) : null;
+    const az = letters?.firsts ?? null;
+    // Other orders stand in stretches on the same line: a group under its first one's in this order.
+    const section = textOf ? undefined : columns.find((c) => c.key === sort.by)?.section;
+    const place = new Map(rows.map((r, i) => [groups.keyOf(r), i]));
+    const firstOf = (e: Arranged<R>): R =>
+      "entry" in e ? e.entry : e.members.reduce((a, b) => ((place.get(groups.keyOf(b)) ?? Infinity) < (place.get(groups.keyOf(a)) ?? Infinity) ? b : a));
     return (
       <div className="flex items-start gap-3">
         <div className="flex-1 min-w-0">
           {layout === "list" ? (
-            <Table label={label} az={az} entries={entries} columns={columns} sort={sort} onSort={sortBy} lead={lead} open={open} play={play} groups={groups} />
+            <Table label={label} az={az} entries={entries} columns={columns} sort={sort} onSort={sortBy} lead={lead} open={open} play={play} groups={groups} onHides={setHidesColumns} />
           ) : az ? (
             // Tiles sorted A–Z stand under their letters, on a timeline that runs down.
             <LetterTimeline entries={entries} tile={tile} groups={groups} letterOf={(e) => azLetter(nameOf(e))} unit={(n) => unitOf(tab, n)} />
+          ) : section ? (
+            <LetterTimeline words entries={entries} tile={tile} groups={groups} letterOf={(e) => section(firstOf(e))} unit={(n) => unitOf(tab, n)} />
           ) : (
             <Tiles entries={entries} groups={groups} tile={tile} />
           )}
         </div>
-        {az && rows.length >= 20 && <AzRail letters={new Set(az.values())} />}
+        {letters && rows.length >= 20 && <AzRail letters={letters} />}
       </div>
     );
   };
@@ -707,7 +780,7 @@ export function ExploreView() {
       </header>
 
       <div className="flex flex-col items-center gap-3">
-        <Pills options={TABS.map((t) => ({ ...t, count: counts[t.key] }))} value={tab} onChange={setTab} wrap />
+        <Pills options={TABS.map((t) => ({ ...t, count: counts[t.key] }))} value={tab} onChange={setTab} />
         <div className="flex flex-wrap items-center justify-center gap-2">
           <label className="relative flex items-center">
             <Search className="absolute left-3 w-4 h-4 text-ink-hi/45 pointer-events-none" />
@@ -724,8 +797,8 @@ export function ExploreView() {
               </button>
             )}
           </label>
-          {/* The list sorts by its column heads; the tiles have none. */}
-          {layout === "grid" && (
+          {/* The list sorts by its column heads; the tiles have none, and a narrow list not all of them. */}
+          {(layout === "grid" || hidesColumns) && (
             <button
               ref={sortButton}
               onPointerDown={(e) => e.stopPropagation()}
@@ -733,8 +806,8 @@ export function ExploreView() {
                 e.stopPropagation();
                 openSortMenu();
               }}
-              title={T("Sorted by {toLowerCase}, {value}", { toLowerCase: sortLabel.toLowerCase(), value: sort.desc ? T("descending") : T("ascending") })}
-              aria-label={T("Sorted by {toLowerCase}", { toLowerCase: sortLabel.toLowerCase() })}
+              title={T("Sorted by {toLowerCase}, {value}", { toLowerCase: inSentence(sortLabel), value: sort.desc ? T("descending") : T("ascending") })}
+              aria-label={T("Sorted by {toLowerCase}", { toLowerCase: inSentence(sortLabel) })}
               className="h-9 px-3 rounded-full flex items-center gap-1.5 text-[13px] font-medium text-ink-hi/80 hover:text-ink-hi bg-ink-hi/[0.06] hover:bg-ink-hi/[0.09] transition-colors"
             >
               <ArrowUpDown className="w-4 h-4" />
@@ -788,7 +861,8 @@ export function ExploreView() {
           columns: albumColumns,
           groups: albumGroups,
           lead: (r) => <Artwork src={r.album.thumb} rounded="rounded-md" className="w-10 h-10" iconClassName="w-4 h-4" />,
-          tile: (r) => <AlbumTile fluid album={r.album} />,
+          // By format, each says its own: one stretch holds several.
+          tile: (r) => <AlbumTile fluid plain album={r.album} subtitle={sort.by === "format" ? `${albumFormat(r.album).text} · ${r.album.artist}` : undefined} />,
           open: (r) => navigate({ name: "album", param: r.album.route }),
           play: (r) => playCollection(r.album.tracks),
         })
@@ -799,7 +873,7 @@ export function ExploreView() {
           columns: artistColumns,
           groups: artistGroups,
           lead: (r) => <ArtistPhoto artist={r.artist} />,
-          tile: (r) => <ArtistTile fluid name={r.artist.name} route={r.artist.route} subtitle={plural(r.artist.trackCount, T("song"), T("songs"))} fallbackThumb={r.artist.thumb} />,
+          tile: (r) => <ArtistTile fluid plain name={r.artist.name} route={r.artist.route} subtitle={plural(r.artist.trackCount, T("song"), T("songs"))} fallbackThumb={r.artist.thumb} />,
           open: (r) => navigate({ name: "artist", param: r.artist.route }),
           play: (r) => playCollection(artistTracks(tracks, r.artist.name)),
         })

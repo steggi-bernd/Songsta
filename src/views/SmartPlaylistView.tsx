@@ -16,6 +16,7 @@ import { skipsOf } from "../stores/skips";
 import { useSmartPlaylists } from "../stores/smartPlaylists";
 import { useUI } from "../stores/ui";
 import { T } from "../lib/i18n";
+import { deleteSmartPlaylist } from "../lib/undo";
 
 const NO_COUNTS: PlayCounts = {};
 
@@ -42,10 +43,7 @@ export function SmartPlaylistView({ id }: { id: string }) {
       body: T("Only the rules are deleted — your songs stay where they are."),
       confirmLabel: T("Delete"),
       danger: true,
-      onConfirm: () => {
-        useSmartPlaylists.getState().remove(sp.id);
-        useUI.getState().navigate({ name: "home" });
-      },
+      onConfirm: () => deleteSmartPlaylist(sp),
     });
 
   return (

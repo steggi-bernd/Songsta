@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_name">Gerade läuft</string>
+    <string name="widget_description">Was gerade läuft, mit den Tasten dazu; größer gezogen auch, was du zuletzt gehört hast</string>
+    <string name="widget_empty">Zum Abspielen tippen</string>
+    <string name="widget_play">Abspielen oder pausieren</string>
+    <string name="widget_previous">Voriger Song</string>
+    <string name="widget_next">Nächster Song</string>
+    <string name="widget_like">Gefällt mir</string>
+</resources>

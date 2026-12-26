@@ -76,6 +76,8 @@ export function albumRunOf(album: { kind?: string; tracks: { id: string }[] } | 
 }
 
 export interface ReplayFacts {
+  /** how many days the period had so far */
+  periodDays: number;
   minutes: number;
   plays: number;
   activeDays: number;
@@ -97,6 +99,7 @@ export interface ReplayFacts {
   distinctGenres: number;
   topGenreShare: number;
   peakHour: number;
+  /** the peak hour against the most played hour at least three hours away from it: nine in the evening is no second time beside eight */
   peakHourRatio: number;
   bestWeekday: number;
   bestDayIsWeekend: boolean;
@@ -162,6 +165,7 @@ export function replayFacts(i: ReplayInput): ReplayFacts {
   const dayMinutes = active.map((d) => d.ms / 60000).sort((a, b) => a - b);
   const largest = active.reduce<{ date: string; ms: number } | null>((best, d) => (!best || d.ms > best.ms ? d : best), null);
   const hourOrder = i.hours.map((ms, h) => [h, ms] as const).sort((a, b) => b[1] - a[1]);
+  const otherHour = hourOrder.find(([h]) => Math.min(Math.abs(h - hourOrder[0][0]), 24 - Math.abs(h - hourOrder[0][0])) >= 3);
   // The days of the week: time on each, and how many of each the period had so far.
   const perDay = new Array(7).fill(0);
   for (const d of i.days) perDay[new Date(`${d.date}T12:00:00`).getDay()] += d.ms;
@@ -209,6 +213,7 @@ export function replayFacts(i: ReplayInput): ReplayFacts {
     genreShifts.sort((a, b) => b.now - a.now || b.before - a.before);
   }
   return {
+    periodDays: count,
     minutes: Math.round(i.totalMs / 60000),
     plays,
     activeDays: active.length,
@@ -230,7 +235,7 @@ export function replayFacts(i: ReplayInput): ReplayFacts {
     distinctGenres: i.genres.length,
     topGenreShare: share(i.genres[0]?.[1] ?? 0, i.totalMs),
     peakHour: hourOrder[0]?.[0] ?? 0,
-    peakHourRatio: (hourOrder[1]?.[1] ?? 0) > 0 ? hourOrder[0][1] / hourOrder[1][1] : Infinity,
+    peakHourRatio: (otherHour?.[1] ?? 0) > 0 ? hourOrder[0][1] / otherHour![1] : Infinity,
     bestWeekday: dayOrder[0][0],
     bestDayIsWeekend: dayOrder[0][0] === 0 || dayOrder[0][0] === 6,
     weekdayTopTwoDiff: share(dayOrder[0][1] - dayOrder[1][1], i.totalMs),
@@ -281,8 +286,8 @@ const WHEN: Record<string, (f: ReplayFacts) => boolean> = {
   "intro.discover": (f) => f.firstListens >= 20 && f.firstListensRatio >= 0.35,
   "intro.low": (f) => f.minutes < 60,
   "listeningTime.high": (f) => f.minutes >= 1500,
-  "listeningTime.steady": (f) => f.activeDays >= 20,
-  "listeningTime.few": (f) => f.activeDays <= 5,
+  "listeningTime.steady": (f) => f.activeDays >= 5 && f.activeDays >= f.periodDays * 0.66,
+  "listeningTime.few": (f) => f.activeDays <= Math.min(5, f.periodDays * 0.4),
   "topTrack.repeat": (f) => f.topTrackPlays >= 10,
   "topTrack.close": (f) => f.secondTrackPlays >= 3 && f.topTrackPlays - f.secondTrackPlays <= 2,
   "topTrack.loyal": (f) => f.topTrackShare >= 0.2 && f.topTrackPlays >= 7,
@@ -319,9 +324,10 @@ const WHEN: Record<string, (f: ReplayFacts) => boolean> = {
   "weekday.weekend": (f) => f.bestDayIsWeekend,
   "weekday.weekday": (f) => !f.bestDayIsWeekend,
   "weekday.close": (f) => f.weekdayTopTwoDiff < 0.05,
-  "pulse.steady": (f) => f.activeDays >= 22,
+  // Of the days there were: a month's 22, a week's 6, not 22 of a year's.
+  "pulse.steady": (f) => f.activeDays >= 5 && f.activeDays >= f.periodDays * 0.73,
   "pulse.spike": (f) => f.activeDays >= 3 && f.largestDayMinutes >= 3 * f.medianActiveDayMinutes,
-  "pulse.quiet": (f) => f.activeDays <= 7,
+  "pulse.quiet": (f) => f.activeDays <= f.periodDays * 0.25,
   "sound.lossless": (f) => f.formatCoverage >= 0.5 && f.losslessShare >= 0.7,
   "sound.mixed": (f) => f.formatCoverage >= 0.5 && f.losslessShare >= 0.2 && f.losslessShare < 0.7,
   "sound.hires": (f) => f.formatCoverage >= 0.5 && f.hiresShare >= 0.2,
@@ -446,42 +452,4 @@ export function replayLineOf(id: string, facts: ReplayFacts, values: Record<stri
       return typeof x === "number" ? x.toLocaleString(textLocale()) : String(x ?? "");
     });
   return { id, headline: fill(v[lang].headline), body: fill(v[lang].body) };
-}
-
-type Said = { headline: string; body: string };
-
-/**
- * The change card's lines. Codex named the card ("Was sich verändert hat": two months that are over, the
- * same footing, an honest comparison of time or genres) and gave it no lines; these are written like his,
- * German and English, by which way the time went. Plain about it: more or less music is no judgement.
- */
-const CHANGE: Record<"up" | "down" | "same", { de: Said; en: Said }[]> = {
-  up: [
-    { de: { headline: "Mehr Musik als im {month}.", body: "Diesmal {minutes} Minuten, im {month} waren es {before}." }, en: { headline: "More music than in {month}.", body: "{minutes} minutes this time, {before} in {month}." } },
-    { de: { headline: "Der {month} war ruhiger.", body: "Von {before} auf {minutes} Minuten." }, en: { headline: "{month} was quieter.", body: "From {before} to {minutes} minutes." } },
-  ],
-  down: [
-    { de: { headline: "Etwas ruhiger als im {month}.", body: "Diesmal {minutes} Minuten, im {month} waren es {before}." }, en: { headline: "A little quieter than in {month}.", body: "{minutes} minutes this time, {before} in {month}." } },
-    { de: { headline: "Weniger Minuten als im {month}.", body: "Von {before} auf {minutes} Minuten." }, en: { headline: "Fewer minutes than in {month}.", body: "From {before} to {minutes} minutes." } },
-  ],
-  same: [
-    { de: { headline: "Ungefähr so viel wie im {month}.", body: "Diesmal {minutes} Minuten, im {month} waren es {before}." }, en: { headline: "About as much as in {month}.", body: "{minutes} minutes this time, {before} in {month}." } },
-    { de: { headline: "Ganz ähnlich wie im {month}.", body: "{minutes} Minuten diesmal, {before} im {month}." }, en: { headline: "Much like {month}.", body: "{minutes} minutes this time, {before} in {month}." } },
-  ],
-};
-
-/**
- * The change card's line (`month`: the month before, named), or null: the periods aren't comparable, or the
- * language has no lines for the card yet. The card stays away then, so no story mixes languages.
- */
-export function replayChange(facts: ReplayFacts, period: string, month: string): ReplayLine | null {
-  const lang = currentLanguage();
-  if ((lang !== "de" && lang !== "en") || !facts.comparable || facts.beforeMinutes <= 0) return null;
-  const ratio = facts.minutes / facts.beforeMinutes - 1;
-  const way = ratio >= 0.15 ? "up" : ratio <= -0.15 ? "down" : "same";
-  const list = CHANGE[way];
-  const n = variantIndex(`change.${way}`, period, list.length);
-  const values: Record<string, string> = { month, minutes: facts.minutes.toLocaleString(textLocale()), before: facts.beforeMinutes.toLocaleString(textLocale()) };
-  const fill = (s: string): string => s.replace(/\{(\w+)\}/g, (_, k: string) => values[k] ?? "");
-  return { id: `change.${way}${n + 1}`, headline: fill(list[n][lang].headline), body: fill(list[n][lang].body) };
 }

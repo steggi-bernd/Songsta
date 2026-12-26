@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pause, Play } from "lucide-react";
 import type { LibAlbum } from "../lib/catalogIndex";
 import type { AlbumRow } from "../lib/exploreRows";
+import { albumMenuItems, menuAt } from "../lib/collectionMenu";
 import { plural } from "../lib/format";
 import { T } from "../lib/i18n";
 import { usePlayer } from "../stores/player";
@@ -42,6 +43,7 @@ function TimelineAlbum({ album }: { album: LibAlbum }) {
       role="button"
       tabIndex={0}
       onClick={open}
+      onContextMenu={menuAt(() => albumMenuItems(album))}
       onKeyDown={(e) => {
         if (e.key !== "Enter" && e.key !== " ") return;
         e.preventDefault();

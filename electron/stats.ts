@@ -28,11 +28,12 @@ import { app } from "electron";
 import * as fs from "fs";
 import * as path from "path";
 import * as persist from "./persist";
-import { dropPendingListens, flushListens, flushListensSync, noteListen, remoteListensForReplay } from "./listens";
+import { dropPendingListens, flushListens, flushListensSync, listensForReplay, noteListen, remoteListensForReplay } from "./listens";
 import type { Track } from "../src/types";
-import { comebacksOf, newFacesOf, type Comeback, type NewFace } from "../src/lib/replayStories";
+import type { Comeback, NewFace } from "../src/lib/replayStories";
 import { summarizeBuckets } from "../src/lib/replaySummary";
-import { addReplaySpan, bucketsWithSnapshots, combineBuckets, emptyReplay, listeningSpans, mergeReplayDocs, readReplayBuckets, readReplayDoc, retainReplay, retainedReplay, type ReplayDoc, type ReplaySnapshot } from "../src/lib/replayStats";
+import { rollingSummary, type RollingPeriod, type RollingSummary } from "../src/lib/replayWindow";
+import { addReplaySpan, bucketsWithSnapshots, combineBuckets, emptyReplay, listeningSpans, mergeReplayDocs, readReplayBuckets, readReplayDoc, retainReplay, type ReplayDoc, type ReplaySnapshot } from "../src/lib/replayStats";
 import { rememberRestoredReplay, replayAfterRestore } from "./replay-restore";
 
 export interface TrackEntry {
@@ -74,8 +75,8 @@ export interface ReplaySummary {
   tracks: (TrackEntry & { id: string })[];
   /** the most played, by plays (then time) */
   topPlayed: (TrackEntry & { id: string })[];
-  /** every song of the period, by id: how long and how often (genres, formats and sources are worked out from the library) */
-  every: { id: string; ms: number; plays: number }[];
+  /** every song of the period, by id and name: how long and how often (genres, formats and sources are worked out from the library) */
+  every: { id: string; title: string; artist: string; ms: number; plays: number }[];
   /** how many different songs, artists and albums */
   counts: { tracks: number; artists: number; albums: number };
   /** songs first heard in this period (nothing kept from before it had them) — the most listened first */
@@ -110,12 +111,6 @@ export interface PeriodBefore {
   artists: NameEntry[];
   /** every song of it, by id: how long */
   every: { id: string; ms: number }[];
-}
-
-/** Where a month key ("2026-11") starts, local time. */
-function monthStart(key: string): number {
-  const [y, m] = key.split("-").map(Number);
-  return new Date(y, (m || 1) - 1, 1).getTime();
 }
 
 const PLAY_FLOOR_MS = 30_000;
@@ -272,12 +267,6 @@ export function noteTrackStart(trackId: string): void {
 
 function monthKey(d = new Date()): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-}
-
-function lastMonthKey(): string {
-  // From the first of the month: on the 31st, going back a month by setMonth lands in this month again.
-  const d = new Date();
-  return monthKey(new Date(d.getFullYear(), d.getMonth() - 1, 1));
 }
 
 function newBucket(month: string): MonthBucket {
@@ -587,6 +576,12 @@ export function playCounts(): Record<string, { plays: number; lastAt: number }> 
 export function summary(period: ReplayPeriod): ReplaySummary {
   if (!ready) initStats();
   return summarizeBuckets(replayBuckets(), period);
+}
+
+/** The last 7 days, 4 weeks or 12 months up to now, or `back` steps before (Replay's page). */
+export function rolling(period: RollingPeriod, back = 0): RollingSummary {
+  if (!ready) initStats();
+  return rollingSummary(replayBuckets(), listensForReplay(), period, back);
 }
 
 /** Synchronous persist for shutdown paths: `before-quit` cannot await. */

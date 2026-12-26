@@ -101,6 +101,8 @@ export interface HomeLink {
   openPairing(offer?: PairingOffer): { code: string; until: number } & PairingOffer;
   closePairing(): void;
   pairing(): ({ code: string; until: number } & PairingOffer) | null;
+  /** What its devices said last is on the disk: Songsta quits. */
+  rest(): Promise<void>;
 }
 
 /** "artist|title" as liked songs are counted once across two devices. */
@@ -353,9 +355,13 @@ export function createHomeLink(host: HomeLinkHost): HomeLink {
     else if (!token || !sameText(hashOf(token), hashOf(host.read().ownToken))) delete req.headers["x-songsta-device"];
     sync(req, res);
   });
+  // As the service on its own (sync-server/server.mjs): Node hangs up a quiet line after five seconds, and what a phone
+  // sends over it just then is lost.
+  server.keepAliveTimeout = 75_000;
 
   return {
     server,
+    rest: () => sync.rest(),
     openPairing(offer) {
       const suggest = offer?.suggest === "new" ? "new" : "same";
       const name = suggest === "new" && typeof offer?.name === "string" ? offer.name.trim().slice(0, 40) : "";

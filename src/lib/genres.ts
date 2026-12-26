@@ -23,8 +23,19 @@ export function joinGenreFields(fields: unknown): string | undefined {
 const WHOLE = ["singer/songwriter", "r&b/soul", "hip-hop/rap", "hip hop/rap", "rap/hip-hop", "dance/electronic", "electronic/dance", "christian/gospel", "children's music/kids", "new age/meditation", "reggae/dancehall"];
 const WHOLE_KEYS = new Set(WHOLE.map((w) => w.replace(/\s+/g, "")));
 
+/** Asked for every song, and a library has a few hundred names at most: each is worked out once. */
+const keys = new Map<string, string>();
+
 /** One key for the spellings of one genre: "Hip-Hop", "hip hop", "HipHop" → "hiphop". */
 export function genreKey(name: string): string {
+  const known = keys.get(name);
+  if (known !== undefined) return known;
+  const key = keyOf(name);
+  if (keys.size >= 5000) keys.clear();
+  keys.set(name, key);
+  return key;
+}
+function keyOf(name: string): string {
   return name
     .toLowerCase()
     .normalize("NFKD")

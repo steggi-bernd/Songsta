@@ -1,15 +1,15 @@
 /**
  * Home, with what the Your Library page had (the user's wish of 2026-11-21, after their mockup B2): the
  * library's cover wall behind the greeting and its numbers, what plays as a cover with Play/Pause beside
- * what was played last (albums, playlists, artists, Liked Songs, as on Spotify); then Liked Songs, this
- * week, Downloads and Local Music; the albums that joined last, the playlists, the top artists, the
- * genres and the mixes (components/LibraryFront.tsx and views/LibraryView.tsx hold the parts). An empty
- * library gets a start screen pointing at Local Music, Jellyfin and Navidrome.
+ * what was played last (albums, playlists, artists, Liked Songs, as on Spotify); then the albums that
+ * joined last, the playlists, the top artists, the genres and the mixes (components/LibraryFront.tsx and
+ * views/LibraryView.tsx hold the parts). An empty library gets a start screen pointing at Local Music,
+ * Jellyfin and Navidrome.
  */
 import { useMemo } from "react";
 import { FolderPlus, Server } from "lucide-react";
 import { ArtistTile } from "../components/LibraryCards";
-import { ByGenre, HomeHead, LibraryTiles, NewOnTheWall } from "../components/LibraryFront";
+import { ByGenre, HomeHead, NewOnTheWall } from "../components/LibraryFront";
 import { MixGallery } from "../components/MixGallery";
 import { ShelfScroller } from "../components/primitives";
 import { useLibraryIndex } from "../lib/catalogIndex";
@@ -17,7 +17,7 @@ import { splitCredits } from "../lib/libraryTracks";
 import { useCatalog, useFreshPlayCounts } from "../stores/catalog";
 import { useUI } from "../stores/ui";
 import { T } from "../lib/i18n";
-import { PlaylistsSection, useDownloadedCount } from "./LibraryView";
+import { PlaylistsSection } from "./LibraryView";
 
 function greeting(): string {
   const h = new Date().getHours();
@@ -30,7 +30,6 @@ export function LibraryHomeView() {
   const { tracks, artists, loaded } = useLibraryIndex();
   const playCounts = useCatalog((s) => s.playCounts);
   const navigate = useUI((s) => s.navigate);
-  const downloaded = useDownloadedCount();
   useFreshPlayCounts();
 
   const topArtists = useMemo(() => {
@@ -81,7 +80,8 @@ export function LibraryHomeView() {
   return (
     <div className="pb-12">
       <HomeHead />
-      <LibraryTiles downloaded={downloaded} />
+      {/* Right under what was played last (the user, 2026-12-25): Liked Songs, this week, Downloads and Local Music
+          had big tiles between them, and were a click away in the side panel and the top bar anyway. */}
       <NewOnTheWall />
       <PlaylistsSection />
       {/* The top artists right under the playlists, above the genres (the user's wish, 2026-11-22). */}

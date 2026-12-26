@@ -225,7 +225,15 @@ if (parentPort) {
   const ctrl = new AbortController();
   port.once("message", () => ctrl.abort());
   const { file, tracks, request } = workerData;
-  runIndex(file, tracks, request, status => port.postMessage({ status }), ctrl.signal, sound => port.postMessage({ sound }), track => port.postMessage({ failed: track }))
-    .then(value => port.postMessage({ value }), () => port.postMessage({ error: true }))
+  // What's known already comes all at once at the start of a pass (a whole library): by the hundred, and
+  // before anything else is said, so the order stays.
+  let sounds: AnalysedSound[] = [];
+  const say = (message?: object) => {
+    if (sounds.length) port.postMessage({ sounds });
+    sounds = [];
+    if (message) port.postMessage(message);
+  };
+  runIndex(file, tracks, request, status => say({ status }), ctrl.signal, sound => { if (sounds.push(sound) >= 100) say(); }, track => say({ failed: track }))
+    .then(value => say({ value }), () => say({ error: true }))
     .finally(() => port.close());
 }

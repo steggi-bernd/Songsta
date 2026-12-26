@@ -4,7 +4,8 @@
  * artists and albums come first as shelves (they open their pages), then the
  * songs, then the songs whose lyrics hold the query ("In lyrics", from the
  * lyrics already on this computer — electron/lyrics-index.ts). A source
- * filter appears once more than one source has songs.
+ * filter appears once more than one source has songs. A tempo or a key ("120–130 bpm", "8A") finds the
+ * songs that measured so (lib/soundQuery.ts).
  */
 import { useEffect, useMemo, useState } from "react";
 import { Search } from "lucide-react";
@@ -16,8 +17,10 @@ import { fmtTime } from "../lib/format";
 import { countText } from "../lib/counts";
 import { matchesQuery } from "../lib/libraryTracks";
 import { scopeLibrary, type SearchScope } from "../lib/searchScope";
+import { askedText, searchSongs, soundQuery } from "../lib/soundQuery";
 import { songKey, useCatalog } from "../stores/catalog";
 import { usePlayer } from "../stores/player";
+import { NO_FACTS, soundOf, useSound } from "../stores/sound";
 import { useUI } from "../stores/ui";
 import type { Track } from "../types";
 import type { LyricMatch } from "../../electron/lyrics-index";
@@ -38,7 +41,11 @@ export function LibrarySearchView() {
   // Every copy of a song counts, and the albums and artists come from the same songs (lib/searchScope.ts).
   const scoped = useMemo(() => scopeLibrary({ tracks, albums, artists }, versions, scope), [tracks, albums, artists, versions, scope]);
   const { sources, tracks: pool } = scoped;
-  const songs = useMemo(() => (q ? pool.filter((t) => matchesQuery(t, q)) : []), [pool, q]);
+  const asked = useMemo(() => soundQuery(q), [q]);
+  const facts = useSound((s) => (asked ? s.facts : NO_FACTS));
+  const songs = useMemo(() => (q ? searchSongs(pool, q, { factsOf: (t) => soundOf(t, facts), textFits: matchesQuery }) : []), [pool, q, facts]);
+  // Asked for a tempo or key before anything was measured: that's why nothing comes.
+  const unmeasured = !!asked && !Object.keys(facts).length;
   const matchingArtists = useMemo(
     () => (q ? scoped.artists.filter((a) => fold(a.name).includes(fold(q))).slice(0, 12) : []),
     [scoped, q]
@@ -94,9 +101,10 @@ export function LibrarySearchView() {
       <div className="flex items-end justify-between gap-4 flex-wrap animate-slide-up">
         <div className="min-w-0">
           <h1 className="font-display text-[30px] font-bold tracking-[-0.03em] text-ink-hi truncate">
-            {q ? `“${q}”` : T("Search")}
+            {q ? T("“{text}”", { text: q }) : T("Search")}
           </h1>
           <p className="text-[13px] text-ink-faint mt-1">
+            {asked && <span className="text-ink-dim font-semibold">{askedText(asked)} · </span>}
             {resultsLine(songs.length, lyricSongs.length)}
           </p>
         </div>
@@ -108,7 +116,7 @@ export function LibrarySearchView() {
           <h2 className="section-title text-[21px] mb-4">{T("Artists")}</h2>
           <ShelfScroller>
             {matchingArtists.map((a) => (
-              <ArtistTile key={a.name} name={a.name} route={a.route} fallbackThumb={a.thumb} subtitle={`${a.trackCount} song${a.trackCount === 1 ? "" : "s"}`} />
+              <ArtistTile key={a.name} name={a.name} route={a.route} fallbackThumb={a.thumb} subtitle={countText(a.trackCount, "song")} />
             ))}
           </ShelfScroller>
         </section>
@@ -128,7 +136,7 @@ export function LibrarySearchView() {
       {songs.length > 0 && (
         <section>
           <h2 className="section-title text-[21px] mb-3">{T("Songs")}</h2>
-          <TrackList tracks={songs.slice(0, MAX_RESULTS)} showAlbum emptyLabel={T("No songs.")} />
+          <TrackList tracks={songs.slice(0, MAX_RESULTS)} showAlbum showSound={!!asked} emptyLabel={T("No songs.")} />
         </section>
       )}
 
@@ -154,7 +162,13 @@ export function LibrarySearchView() {
           icon={Search}
           title={q ? T("Nothing in your library matches") : T("Search your library")}
           body={
-            q ? T("Search looks through titles, artists and albums of your local files and your servers, and through the lyrics already on this computer.") : T("Type a song, artist or album in the search field above.")
+            unmeasured
+              ? T("Nothing is measured yet. Settings → Media analysis finds the tempo and key of your songs.")
+              : asked
+                ? undefined
+                : q
+                ? T("Search looks through titles, artists and albums of your local files and your servers, and through the lyrics already on this computer.")
+                : `${T("Type a song, artist or album in the search field above.")} ${T("Tempo and key work too: “120–130 bpm” or “8A”.")}`
           }
         />
       )}
@@ -186,6 +200,8 @@ function marked(line: string, query: string): React.ReactNode {
 
 /** A song found by its lyrics: the line with the query in it, and where in the song it is sung. */
 function LyricHitRow({ track, hit, query, onPlay }: { track: Track; hit: LyricMatch; query: string; onPlay: () => void }) {
+  // The language's own quotation marks around the line.
+  const [before, after] = T("“{text}”", { text: "\n" }).split("\n");
   return (
     <button
       onClick={onPlay}
@@ -198,7 +214,11 @@ function LyricHitRow({ track, hit, query, onPlay }: { track: Track; hit: LyricMa
           {track.title}
           <span className="font-normal text-ink-dim"> · {track.artist}</span>
         </div>
-        <div className="text-[13.5px] text-ink-dim truncate mt-0.5">“{marked(hit.line, query)}”</div>
+        <div className="text-[13.5px] text-ink-dim truncate mt-0.5">
+          {before}
+          {marked(hit.line, query)}
+          {after}
+        </div>
       </div>
       {typeof hit.time === "number" && <span className="text-xs text-ink-faint tabular-nums shrink-0">{fmtTime(hit.time)}</span>}
     </button>

@@ -2,7 +2,7 @@
 // service for the devices paired with it. A phone finds it, pairs once with the code shown here, and
 // gets in with its token from then on; wrong codes close the pairing, a removed phone is out.
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -162,4 +162,16 @@ test("a paired phone fetches this computer's songs with its files key, and nothi
   // Taken off: its key is out too.
   state = { ...state, devices: state.devices.filter((d) => d.id !== "phone-files") };
   assert.equal((await fetch(songAt("local:abc", paired.filesKey))).status, 401);
+});
+
+test("what a phone said last is kept when Songsta quits", async () => {
+  const { code } = link.openPairing();
+  const { body } = await ask("POST", "/v1/pair", { code, device: phone("phone-last", "Last") });
+  const say = (positionMs) => ask("PUT", "/v1/devices/phone-last", { doc: { name: "Last", kind: "phone", playing: false, positionMs, durationMs: 200_000, track: { id: "t", title: "Night Ferry", artist: "Lumen Harbor" } } }, body.token);
+  assert.equal((await say(1000)).status, 200);
+  assert.equal((await say(42_000)).status, 200);
+  await link.rest();
+  const kept = await readFile(path.join(dir, "users", state.userId, "devices.json"), "utf8");
+  assert.equal(JSON.parse(kept).devices["phone-last"].doc.positionMs, 42_000);
+  assert.equal(link.server.keepAliveTimeout, 75_000, "a quiet line isn't hung up on after five seconds");
 });

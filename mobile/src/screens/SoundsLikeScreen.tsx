@@ -40,7 +40,7 @@ import {
   type OtherVersionKind,
   type SharedRelative,
   type SoundFacts,
-  type Track,
+  type Track, textLocale,
 } from "../shared";
 import { sharedRelativesFor, useDnaShare } from "../stores/dnaShare";
 import { useLibrary } from "../stores/library";
@@ -404,17 +404,19 @@ export function SoundsLikeScreen() {
       )
     : [];
 
+  /** The songs that go with it by tempo, key and energy: Song DNA. "Sounds like" is for shared passages (the user, 2026-12-04). */
+  const dnaOf = (t: Track): string => `${T("Song DNA")} · ${t.title}`;
   const playFound = (): void => {
     if (!fits.length || !seed) return;
     feel("press");
-    usePlayer.getState().playAll([seed, ...fits.map((f) => f.track)], T("Sounds like {title}", { title: seed.title }), false);
+    usePlayer.getState().playAll([seed, ...fits.map((f) => f.track)], dnaOf(seed), false);
   };
   const keepFound = (): void => {
     if (!fits.length || !seed) return;
     const lists = usePlaylists.getState();
-    const id = lists.create(T("Sounds like {title}", { title: seed.title }));
+    const id = lists.create(dnaOf(seed));
     for (const f of [seed, ...fits.map((x) => x.track)]) lists.addTrack(id, f);
-    toast(T("Saved as “{name}”", { name: T("Sounds like {title}", { title: seed.title }) }));
+    toast(T("Saved as “{name}”", { name: dnaOf(seed) }));
   };
   /** A song it shares passages with, played; the others it shares them with come after it. */
   const playRelative = (r: Relative): void => {
@@ -449,7 +451,7 @@ export function SoundsLikeScreen() {
             <Text style={styles.emptyBody}>
               {seed
                 ? T("Songsta measures tempo and key on your computer (Settings → Media analysis) and shares them with this phone through your sync service.")
-                : T("Klingt wie finds the songs in your library that sound like the one playing: by tempo, key and energy.")}
+                : T("Songs that share a passage with the one playing show up here, and songs that go with it by tempo, key and energy.")}
             </Text>
           </View>
         </View>
@@ -479,7 +481,7 @@ export function SoundsLikeScreen() {
               onPress={() => {
                 feel("press");
                 if (!params?.id) setPinned(seed.id);
-                usePlayer.getState().playTracks([keyRef], 0, T("Sounds like {title}", { title: seed.title }));
+                usePlayer.getState().playTracks([keyRef], 0, dnaOf(seed));
               }}
               accessibilityLabel={T("Play {title}", { title: keyRef.title })}
               style={styles.song}
@@ -559,14 +561,14 @@ export function SoundsLikeScreen() {
                 style={[styles.chip, on && styles.chipOn]}
               >
                 <Text style={[styles.chipText, on && styles.chipTextOn]}>{c.label}</Text>
-                <Text style={[styles.chipCount, on && styles.chipCountOn]}>{c.count.toLocaleString()}</Text>
+                <Text style={[styles.chipCount, on && styles.chipCountOn]}>{c.count.toLocaleString(textLocale())}</Text>
               </Pressable>
             );
           })}
         </ScrollView>
 
         <View style={styles.countRow}>
-          <Text style={styles.count}>{found.length === 1 ? T("1 fits") : T("{count} fit", { count: found.length.toLocaleString() })}</Text>
+          <Text style={styles.count}>{found.length === 1 ? T("1 fits") : T("{count} fit", { count: found.length.toLocaleString(textLocale()) })}</Text>
           <Text numberOfLines={1} style={styles.countSub}>
             {countSub}
           </Text>
@@ -655,7 +657,7 @@ export function SoundsLikeScreen() {
         {fits.map((f, i) => (
           <Pressable
             key={f.track.id}
-            onPress={() => usePlayer.getState().playTracks(fits.map((x) => x.track), i, T("Sounds like {title}", { title: seed.title }))}
+            onPress={() => usePlayer.getState().playTracks(fits.map((x) => x.track), i, dnaOf(seed))}
             style={styles.match}
           >
             <Cover uri={f.track.thumb} size={46} radius={6} />
@@ -671,7 +673,7 @@ export function SoundsLikeScreen() {
                 ))}
               </View>
             </View>
-            <Text style={styles.percent}>{`${Math.round(f.result.score * 100)} %`}</Text>
+            <Text style={styles.percent}>{T("{n}%", { n: Math.round(f.result.score * 100) })}</Text>
           </Pressable>
         ))}
       </ScrollView>

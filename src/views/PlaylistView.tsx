@@ -4,8 +4,9 @@
  * "PLAYLIST • N TRACKS • ABOUT 3:2X" metadata line, circular glass controls,
  * then the playlist's own numbered track rows.
  */
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { AudioWaveform, FileDown, ListMusic, ListPlus, Pencil } from "lucide-react";
+import { coversOf } from "../lib/coversOf";
 import { exportM3uPlaylist } from "../lib/playlistFiles";
 import { HERO_ICON, HERO_PILL, PlaylistHero } from "../components/PlaylistHero";
 import { ListDownloadButton } from "../components/ListDownloadButton";
@@ -15,6 +16,7 @@ import { useCollectionPlayback } from "../components/LibraryCards";
 import { EmptyState } from "../components/primitives";
 import { playlistDeleteItem, playlistMenuItems } from "../lib/trackActions";
 import { playlistListKey } from "../lib/keptLists";
+import { takeOutOfPlaylist } from "../lib/undo";
 import type { TrackSource } from "../lib/dnd";
 import { useListDates } from "../lib/listDates";
 import { fmtMinutes, plural } from "../lib/format";
@@ -43,7 +45,7 @@ function ListProgress({ tracks }: { tracks: Track[] }) {
   const position = usePlayer((s) => s.position);
   // The list's own songs, without what comes by itself after them.
   const queue = whole.slice(0, drawnSince(whole, drawn));
-  if (!active || index < 0 || index >= queue.length) return null;
+  if (!active || index < 0 || index >= queue.length || queue.length > tracks.length) return null;
   const current = queue[index]?.duration || 0;
   const before = queue.slice(0, index).reduce((n, t) => n + (t.duration || 0), 0);
   const after = queue.slice(index + 1).reduce((n, t) => n + (t.duration || 0), 0);
@@ -71,6 +73,7 @@ export function PlaylistView({ playlistId }: { playlistId: string }) {
   // When each song joined: seen here, or the day it was added on Spotify for a recovered list.
   const dates = useListDates(playlistId);
   const menuFor = useCallback((track: Track, from?: TrackSource) => (playlist ? playlistMenuItems(playlist, track, from) : []), [playlist]);
+  const removal = useMemo(() => ({ label: T("Remove from this playlist"), run: (tracks: Track[]) => takeOutOfPlaylist(playlistId, tracks.map((t) => t.id)) }), [playlistId]);
   // Name and picture (components/PlaylistEditor.tsx), from the pencil in the row.
   const [editing, setEditing] = useState(false);
 
@@ -79,7 +82,7 @@ export function PlaylistView({ playlistId }: { playlistId: string }) {
   // that same artwork.
   const coverThumb = playlist?.cover ?? playlist?.artistThumb ?? playlist?.tracks[0]?.thumb ?? null;
   useArtworkPalette(coverThumb);
-  const { active, playing } = useCollectionPlayback(playlist?.tracks ?? NO_TRACKS);
+  const { active, playing } = useCollectionPlayback(playlist?.tracks ?? NO_TRACKS, true, playlistId);
   // "Sort flowing" orders the list (and so what plays) so each song leads into the next — for songs the analysis measured.
   // The raw saved order (a stable reference), read into a sort outside the selector: a fresh object from
   // the selector every time would re-render without end.
@@ -106,15 +109,7 @@ export function PlaylistView({ playlistId }: { playlistId: string }) {
   const meta = [tracks.length ? plural(tracks.length, T("song"), T("songs")) : T("No songs yet"), totalSec > 0 ? fmtMinutes(totalSec) : ""].filter(Boolean).join(" · ");
   const flowing = sortNow?.key === "flow";
   // Four albums of its own make a mosaic where the playlist has no picture chosen (one cover each, as on its card).
-  const mosaicCovers: string[] = [];
-  const seenAlbums = new Set<string>();
-  for (const t of tracks) {
-    const album = (t.album || t.title).toLowerCase();
-    if (!t.thumb || seenAlbums.has(album)) continue;
-    seenAlbums.add(album);
-    mosaicCovers.push(t.thumb);
-    if (mosaicCovers.length === 4) break;
-  }
+  const mosaicCovers = coversOf(tracks);
   const mosaic = !playlist.cover && !playlist.artistThumb && mosaicCovers.length === 4;
 
   const play = (shuffle: boolean): void => {
@@ -230,7 +225,7 @@ export function PlaylistView({ playlistId }: { playlistId: string }) {
           </div>
         )}
         {tracks.length ? (
-          <TrackList tracks={tracks} showAlbum sourceName={playlist.name} menuFor={menuFor} addedDates={dates} listKey={playlist.id} searchLabel={T("Search in this playlist")} />
+          <TrackList tracks={tracks} showAlbum sourceName={playlist.name} menuFor={menuFor} addedDates={dates} listKey={playlist.id} searchLabel={T("Search in this playlist")} removal={removal} />
         ) : (
           <EmptyState
             icon={ListMusic}

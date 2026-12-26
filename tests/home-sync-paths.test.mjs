@@ -20,12 +20,13 @@ const stubs = {
         a.path === "./jellyfin"
           ? `export const syncLogin = () => ({ userId: "u1", server: "http://127.0.0.1:8096", serverId: "s1", deviceId: "d1", authorization: "MediaBrowser Token=stand-in" });
              export const normalizeServer = (v) => v;`
-          : `export const readData = () => ({ address: "http://127.0.0.1:8196" }); export const writeData = async () => {};`,
+          : `export const readData = () => ({ address: "http://127.0.0.1:8196" }); export const readKept = (n) => readData(n); export const writeData = async () => {};`,
     }));
   },
 };
 
 const asked = [];
+const bodies = [];
 const { outputFiles } = await build({
   entryPoints: [fileURLToPath(new URL("../electron/home-sync.ts", import.meta.url))],
   bundle: true,
@@ -45,10 +46,11 @@ vm.runInNewContext(outputFiles[0].text, {
   AbortSignal,
   fetch: async (url, init) => {
     asked.push(`${init.method} ${String(url)}`);
+    bodies.push(init.body ? JSON.parse(init.body) : null);
     return { status: 200, text: async () => "{}" };
   },
 });
-const { request } = line.exports;
+const { request, sayStopped } = line.exports;
 
 /** Every request the engine makes, with its placeholders filled in as it would. */
 function enginePaths() {
@@ -93,4 +95,23 @@ test("and nothing else", async () => {
   ]) {
     await assert.rejects(request(method, path, undefined, 1000), /Not a request for the sync service/, `${method} ${path}`);
   }
+});
+
+test("closed while music plays: the others hear at once that it stopped, and where; closed while paused, there's nothing to say", async () => {
+  const doc = { name: "PC", kind: "desktop", playing: true, positionMs: 40_000, durationMs: 200_000, track: { id: "jf:1", title: "One" }, abilities: ["lists"] };
+  await request("PUT", "/v1/devices/d1", { doc }, 1000);
+  await new Promise((done) => setTimeout(done, 30));
+  asked.length = 0;
+  bodies.length = 0;
+  await sayStopped();
+  assert.deepEqual(asked, ["PUT http://127.0.0.1:8196/v1/devices/d1"]);
+  const said = bodies[0].doc;
+  assert.equal(said.playing, false);
+  assert.ok(said.positionMs >= 40_020 && said.positionMs < 42_000, String(said.positionMs));
+  assert.deepEqual({ ...said, playing: true, positionMs: 40_000 }, doc);
+  await sayStopped();
+  assert.equal(asked.length, 1, "said once");
+  await request("PUT", "/v1/devices/d1", { doc: { ...doc, playing: false } }, 1000);
+  await sayStopped();
+  assert.equal(asked.length, 2, "paused already: they know");
 });

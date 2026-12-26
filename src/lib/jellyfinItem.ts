@@ -33,6 +33,8 @@ export interface JellyfinTrack {
   gain?: number;
   /** the file's container and audio stream, from the server's media info */
   container?: string;
+  /** the length in seconds, to the millisecond (stream-cache.ts) */
+  exact?: number;
   codec?: string;
   sampleRate?: number;
   bitsPerSample?: number;
@@ -59,6 +61,7 @@ export function jellyfinItemToTrack(item: any, artUrl: (itemId: string, tag: str
     album: bounded(item.Album) || "Unknown album",
     albumId: item.AlbumId ? String(item.AlbumId) : undefined,
     duration: Math.round(ticks / 10_000_000),
+    exact: ticks > 0 ? Math.round(ticks / 10_000) / 1000 : undefined,
     trackNo: typeof item.IndexNumber === "number" ? item.IndexNumber : undefined,
     discNo: typeof item.ParentIndexNumber === "number" ? item.ParentIndexNumber : undefined,
     year: typeof item.ProductionYear === "number" ? item.ProductionYear : undefined,

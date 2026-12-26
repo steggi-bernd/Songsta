@@ -12,7 +12,7 @@ const stubs = {
     export const writeJson = (name, value) => { (globalThis.__files ??= {})[name] = structuredClone(value); };`,
   "stores/popups": `export const toast = (text) => { (globalThis.__toasts ??= []).push(text); };`,
   "stores/settings": `export const useSettings = { getState: () => ({ filterNonMusic: false }) };`,
-  shared: `export const albumRoute = (key) => key; export const libraryAlbumKey = () => null; export const T = (text) => text;`,
+  shared: `export const albumRoute = (key) => key; export const libraryAlbumKey = () => null; export const T = (text) => text; export const errorWords = (err, fallback) => fallback ?? String(err);`,
 };
 const out = await build({
   stdin: { contents: `export { useLocalMusic } from "./localMusic";`, resolveDir: stores, loader: "ts" },

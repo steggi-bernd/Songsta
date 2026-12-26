@@ -5,6 +5,7 @@ import { useUI } from "../stores/ui";
 import type { Track } from "../types";
 import { requireBridge } from "./bridge";
 import { staleDownloadIds } from "./download-reconcile";
+import { errorWords } from "./errorWords";
 import { T } from "./i18n";
 import { countText, songCountStatus } from "./counts";
 
@@ -37,7 +38,7 @@ export async function startDownload(track: Track, dirOverride?: string): Promise
   } catch (err) {
     useLibrary.getState().patchDownload(track.id, { status: "failed", progress: 0 });
     useUI.getState().toast(
-      T("Download failed: {value}", { value: err instanceof Error ? err.message : T("unknown error") }),
+      T("Download failed: {value}", { value: errorWords(err, T("unknown error")) }),
       "error"
     );
   }
@@ -216,7 +217,7 @@ export function listenForDownloadProgress(): () => void {
     } else if (e.type === "failed") {
       buffer.flush(e.id);
       lib.patchDownload(e.id, { status: "failed", progress: 0 });
-      useUI.getState().toast(T("Download failed: {value}", { value: e.reason ?? T("unknown error") }), "error");
+      useUI.getState().toast(T("Download failed: {value}", { value: errorWords(e.reason, T("unknown error")) }), "error");
       scheduleOfflineScan();
     } else if (e.type === "cancelled") {
       buffer.flush(e.id);

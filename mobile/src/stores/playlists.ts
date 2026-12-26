@@ -7,6 +7,7 @@
  */
 import { create } from "zustand";
 import {
+  bringBack,
   otherFileId,
   recordDeletionChanges,
   sameIdFits,
@@ -33,9 +34,9 @@ const FILE = "playlists.json";
 export type PlaylistTrack = Track & { entryId?: string; missing?: boolean };
 
 interface PlaylistsState extends PlaylistDoc {
-  /** the song the "Add to playlist" sheet is open for */
-  picking: Track | null;
-  setPicking(track: Track | null): void;
+  /** what the "Add to playlist" sheet is open for: one song, or several picked in a list or a whole album (`name`) */
+  picking: { tracks: Track[]; name?: string } | null;
+  setPicking(tracks: Track[] | null, name?: string): void;
   restore(): Promise<void>;
   /** A new playlist, with its songs and picture when it has them, in one change (one write, however long). */
   create(name: string, tracks?: Track[], cover?: string): string;
@@ -45,8 +46,18 @@ interface PlaylistsState extends PlaylistDoc {
   /** On top of Your Library, here and on the computer. */
   togglePin(id: string): void;
   remove(id: string): void;
+  /** "Undo" for a playlist deleted: itself again, where it stood, on all devices. */
+  bringPlaylistBack(playlist: WirePlaylist, at: number): void;
   addTrack(id: string, track: Track): void;
+  /** Several at the end, each once, in one change; answers how many are new in it. */
+  addTracks(id: string, tracks: Track[]): number;
   removeTrack(id: string, trackId: string): void;
+  /** Several, by the ids the playlist knows them by (entryId). */
+  removeTracks(id: string, trackIds: string[]): void;
+  /** "Undo" for songs taken out: back to where they stood in `before` (src/lib/bringBack.ts). */
+  bringTracksBack(id: string, before: WireTrack[]): void;
+  /** One entry to another place, before or after the one there: the order is the same on all devices. */
+  moveTrack(id: string, trackId: string, to: string, after: boolean): void;
   /** What the sync worked out; not a change of its own. */
   applyDoc(doc: PlaylistDoc): void;
   clear(): void;
@@ -73,7 +84,7 @@ export const usePlaylists = create<PlaylistsState>((set, get) => {
   return {
     ...EMPTY,
     picking: null,
-    setPicking: (picking) => set({ picking }),
+    setPicking: (tracks, name) => set({ picking: tracks?.length ? { tracks, name } : null }),
 
     restore() {
       restored ??= readJson<PlaylistDoc>(FILE).then((saved) => {
@@ -124,22 +135,86 @@ export const usePlaylists = create<PlaylistsState>((set, get) => {
       ]);
     },
 
+    bringPlaylistBack(playlist, at) {
+      const { playlists, folders } = get();
+      if (playlists.some((p) => p.id === playlist.id)) return;
+      // Its folder may have gone meanwhile.
+      const filed = !!playlist.folderId && folders.some((f) => f.id === playlist.folderId);
+      const next = [...playlists];
+      next.splice(Math.max(0, Math.min(at, next.length)), 0, filed || !playlist.folderId ? playlist : { ...playlist, folderId: undefined });
+      // Newer than its deletion, all of it: the other devices take it back as well (lib/deletion-sync.ts).
+      change({ playlists: next }, [
+        { kind: "add", group: "playlists", id: playlist.id },
+        { kind: "edit", group: "order", id: playlist.id },
+        ...(playlist.cover ? [{ kind: "edit", group: "cover", id: playlist.id } as DeletionChange] : []),
+        ...(playlist.pinned ? [{ kind: "edit", group: "pin", id: playlist.id } as DeletionChange] : []),
+        ...(filed ? [{ kind: "edit", group: "folder", id: playlist.id } as DeletionChange] : []),
+        ...playlist.tracks.map((t): DeletionChange => ({ kind: "add", group: "tracks", id: t.id, parent: playlist.id })),
+      ]);
+    },
+
     addTrack(id, track) {
+      get().addTracks(id, [track]);
+    },
+
+    addTracks(id, tracks) {
       const target = get().playlists.find((p) => p.id === id);
-      if (!target) return;
-      let wire = toWireTrack(track);
-      const holder = target.tracks.find((t) => t.id === wire.id);
-      if (holder) {
-        if (sameIdFits(track, holder)) return;
-        // Its id held by another device's song (the same path there): in under an id of its own (Codex, 2026-11-30).
-        wire = { ...wire, id: otherFileId(wire) };
-        if (target.tracks.some((t) => t.id === wire.id)) return;
+      if (!target) return 0;
+      const byId = new Map(target.tracks.map((t) => [t.id, t]));
+      // In it already, maybe under another device's id for it.
+      const inIt = new Set(target.tracks.map((t) => findSong(t)?.id));
+      const fresh: WireTrack[] = [];
+      for (const track of tracks) {
+        if (inIt.has(track.id)) continue;
+        let wire = toWireTrack(track);
+        const holder = byId.get(wire.id);
+        if (holder) {
+          if (sameIdFits(track, holder)) continue;
+          // Its id held by another device's song (the same path there): in under an id of its own (Codex, 2026-11-30).
+          wire = { ...wire, id: otherFileId(wire) };
+          if (byId.has(wire.id)) continue;
+        }
+        byId.set(wire.id, wire);
+        fresh.push(wire);
       }
-      change({ playlists: edit(id, (p) => ({ ...p, tracks: [...p.tracks, wire] })) }, [{ kind: "add", group: "tracks", id: wire.id, parent: id }]);
+      if (!fresh.length) return 0;
+      change({ playlists: edit(id, (p) => ({ ...p, tracks: [...p.tracks, ...fresh] })) }, fresh.map((t): DeletionChange => ({ kind: "add", group: "tracks", id: t.id, parent: id })));
+      return fresh.length;
     },
 
     removeTrack(id, trackId) {
-      change({ playlists: edit(id, (p) => ({ ...p, tracks: p.tracks.filter((t) => t.id !== trackId) })) }, [{ kind: "delete", group: "tracks", id: trackId, parent: id }]);
+      get().removeTracks(id, [trackId]);
+    },
+
+    removeTracks(id, trackIds) {
+      const ids = new Set(trackIds);
+      change({ playlists: edit(id, (p) => ({ ...p, tracks: p.tracks.filter((t) => !ids.has(t.id)) })) }, [...ids].map((trackId): DeletionChange => ({ kind: "delete", group: "tracks", id: trackId, parent: id })));
+    },
+
+    bringTracksBack(id, before) {
+      const target = get().playlists.find((p) => p.id === id);
+      if (!target) return;
+      const had = new Set(target.tracks.map((t) => t.id));
+      const next = bringBack(target.tracks, before, (t) => t.id);
+      if (next.length === target.tracks.length) return;
+      change({ playlists: edit(id, (p) => ({ ...p, tracks: next })) }, [
+        // Their places, too: added alone they'd stand at the end on the other devices.
+        { kind: "edit", group: "order", id },
+        ...next.filter((t) => !had.has(t.id)).map((t): DeletionChange => ({ kind: "add", group: "tracks", id: t.id, parent: id })),
+      ]);
+    },
+
+    moveTrack(id, trackId, to, after) {
+      const target = get().playlists.find((p) => p.id === id);
+      const moved = target?.tracks.find((t) => t.id === trackId);
+      if (!target || !moved || trackId === to) return;
+      const rest = target.tracks.filter((t) => t.id !== trackId);
+      const at = rest.findIndex((t) => t.id === to);
+      if (at < 0) return;
+      rest.splice(after ? at + 1 : at, 0, moved);
+      if (rest.every((t, i) => t.id === target.tracks[i].id)) return;
+      // A new order is its own change, not the list's: a rename elsewhere stays (lib/deletion-sync.ts "order").
+      change({ playlists: edit(id, (p) => ({ ...p, tracks: rest })) }, [{ kind: "edit", group: "order", id }]);
     },
 
     applyDoc(doc) {

@@ -20,7 +20,7 @@ const out = await build({
         b.onLoad({ filter: /.*/, namespace: "stub" }, (a) => ({
           loader: "js",
           contents: {
-            persist: "export const readData = () => globalThis.__disk ?? null; export const writeData = async (n, v) => { globalThis.__disk = v; };",
+            persist: "export const readData = () => globalThis.__disk ?? null; export const readKept = (n) => readData(n); export const writeData = async (n, v) => { globalThis.__disk = v; };",
             lyrics: `export const GENIUS_HEADERS = {};
               export const geniusFindSong = async (title, artist) => { globalThis.__asked.push(["find", title, artist]); return globalThis.__find(title, artist); };
               export const getText = async (url) => { globalThis.__asked.push(["get", url]); return globalThis.__get(url); };`,

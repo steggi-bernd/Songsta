@@ -11,7 +11,7 @@ async function fixture(t,finishIncoming){
   const transport={...http,createServer(listener){server=http.createServer((req,res)=>{if(finishIncoming){req.once("close",()=>{if(!res.writableEnded)finishedEarly=true;});const timer=setTimeout(()=>req.resume(),80);res.once("close",()=>clearTimeout(timer));}return listener(req,res);});return server;}};
   const disk={...fs,createReadStream(...args){const stream=fs.createReadStream(...args);active.add(stream);stream.once("close",()=>active.delete(stream));return stream;}};
   const api=await vmBundle('export * from "./electron/stream-proxy";',{
-    "electron/local-library.ts":"export const localStreamPath=()=>globalThis.__file;",
+    "electron/local-library.ts":"export const lookForSong=async()=>{};export const localStreamPath=()=>globalThis.__file;",
     "electron/transcode.ts":"export const servedPathFor=p=>p;",
     "electron/jellyfin.ts":"export const fetchStream=async()=>{throw Error('not a local file')};",
     "electron/subsonic.ts":"export const fetchStream=async()=>{throw Error('not a local file')};",
@@ -38,7 +38,7 @@ test("an already flushed upstream write finishes even when its drain event prece
   const api=await vmBundle('export * from "./electron/stream-proxy";',{...before,
     'electron/jellyfin.ts':"export const fetchStream=async()=>new Response(new Uint8Array(1024),{headers:{'Content-Length':'1024'}});",
     'electron/subsonic.ts':"export const fetchStream=async()=>{throw Error('unused')};",
-    'electron/local-library.ts':"export const localStreamPath=()=>null;",
+    'electron/local-library.ts':"export const lookForSong=async()=>{};export const localStreamPath=()=>null;",
     'electron/transcode.ts':"export const servedPathFor=p=>p;",
   },{Response,URL,AbortController},{http:transport});
   const port=await api.startStreamProxy();t.after(()=>api.stopStreamProxy());
@@ -56,7 +56,7 @@ test("a coalesced analysis response is paced before delivery and its final byte 
   const api=await vmBundle('export * from "./electron/stream-proxy";',{...before,
     'electron/jellyfin.ts':"export const fetchStream=async()=>new Response(new Uint8Array(512*1024),{headers:{'Content-Length':String(512*1024)}});",
     'electron/subsonic.ts':"export const fetchStream=async()=>{throw Error('unused')};",
-    'electron/local-library.ts':"export const localStreamPath=()=>null;",
+    'electron/local-library.ts':"export const lookForSong=async()=>{};export const localStreamPath=()=>null;",
     'electron/transcode.ts':"export const servedPathFor=p=>p;",
     'electron/server-line.ts':"export const scanPacer=()=>bytes=>globalThis.__pace(bytes);",
   },{Response,URL,AbortController,__pace:bytes=>{budget+=bytes;return 10;}},{http:transport});

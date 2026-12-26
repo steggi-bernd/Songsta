@@ -4,7 +4,10 @@ import { useEffect, useState } from "react";
 import { FlatList, KeyboardAvoidingView, Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { plural } from "../shared";
 import { entryOf, playlistTracks, usePlaylists } from "../stores/playlists";
+import { toast } from "../stores/popups";
+import { useSelection } from "../stores/selection";
 import { colors } from "../theme";
+import { takeOutOfPlaylist } from "../undo";
 import { dialogBack, DialogCard } from "./PopupHost";
 import { SheetFrame, SheetHead } from "./Sheet";
 import { CoverGrid } from "./ui";
@@ -79,18 +82,34 @@ export function NameDialog({
   );
 }
 
-/** Opened with a song set as `picking`: anywhere a song can be held down. */
+/**
+ * Opened with songs set as `picking`: one held down anywhere, several picked in a list, or a whole album.
+ * One song goes in or, tapped where it's in already, out again; several are only ever added, each once.
+ */
 export function AddToPlaylistSheet() {
   const picking = usePlaylists((s) => s.picking);
   const playlists = usePlaylists((s) => s.playlists);
-  const { setPicking, addTrack, removeTrack, create } = usePlaylists.getState();
+  const { setPicking, addTracks, create } = usePlaylists.getState();
   const [naming, setNaming] = useState(false);
-  const close = (): void => setPicking(null);
+  const tracks = picking?.tracks ?? [];
+  const one = tracks.length === 1 ? tracks[0] : null;
+  const close = (): void => {
+    setPicking(null);
+    setNaming(false);
+  };
+  const add = (id: string): void => {
+    const name = usePlaylists.getState().playlists.find((p) => p.id === id)?.name ?? "";
+    const added = addTracks(id, tracks);
+    if (!added) toast(T("All of them are in “{name}” already", { name }));
+    else toast(added === 1 ? T("Added to \"{name}\"", { name }) : T("{songs} added to “{name}”", { songs: plural(added, T("song"), T("songs")), name }));
+    useSelection.getState().close();
+    close();
+  };
 
   return (
     <>
       <SheetFrame visible={!!picking && !naming} onClose={close}>
-            <SheetHead title={T("Add to playlist")} subtitle={picking?.title} />
+            <SheetHead title={T("Add to playlist")} subtitle={one ? one.title : [picking?.name, plural(tracks.length, T("song"), T("songs"))].filter(Boolean).join(" · ")} />
             <Pressable style={styles.row} android_ripple={{ color: "rgba(255,255,255,0.08)" }} onPress={() => setNaming(true)}>
               <View style={styles.newMark}>
                 <Plus size={24} color={colors.ink} />
@@ -102,15 +121,17 @@ export function AddToPlaylistSheet() {
               keyExtractor={(p) => p.id}
               style={styles.list}
               renderItem={({ item }) => {
-                const entry = picking ? entryOf(item, picking) : undefined;
+                const entry = one ? entryOf(item, one) : undefined;
                 return (
                   <Pressable
                     style={styles.row}
                     android_ripple={{ color: "rgba(255,255,255,0.08)" }}
                     onPress={() => {
-                      if (!picking) return;
-                      if (entry) removeTrack(item.id, entry.id);
-                      else addTrack(item.id, picking);
+                      if (!entry) {
+                        add(item.id);
+                        return;
+                      }
+                      takeOutOfPlaylist(item.id, [entry.id]);
                       close();
                     }}
                   >
@@ -134,9 +155,7 @@ export function AddToPlaylistSheet() {
         action={T("Create")}
         onCancel={() => setNaming(false)}
         onDone={(name) => {
-          if (picking) addTrack(create(name), picking);
-          setNaming(false);
-          close();
+          add(create(name));
         }}
       />
     </>

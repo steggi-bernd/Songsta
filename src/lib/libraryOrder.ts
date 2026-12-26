@@ -63,14 +63,17 @@ export interface Shelves {
  * counts); else the collection holding every song of it that it covers best,
  * at least half; else, where the shelves know artists, the artist when every
  * song is theirs and it spans two albums or five songs (an artist page's Play
- * or Shuffle). A song from elsewhere — a search, a mix — plays none.
+ * or Shuffle). A song from elsewhere — a search, a mix — plays none, and so do
+ * songs of one album the shelves don't know (yet): that says nothing about their artist.
  */
 export function collectionOf(queue: readonly Track[], s: Shelves): string | null {
   if (!queue.length) return null;
   const keys = new Set(queue.map((t) => s.keyOf(t)));
   const album = s.albumOf(queue[0]);
+  let unknown = false;
   if (album && queue.every((t) => s.albumOf(t) === album)) {
     const size = s.albumSize(album);
+    unknown = size === 0;
     if (size === 1 || (size > 1 && keys.size >= 2 && keys.size * 2 >= size)) return album;
   }
   let best: { id: string; cover: number } | null = null;
@@ -88,7 +91,7 @@ export function collectionOf(queue: readonly Track[], s: Shelves): string | null
   }
   if (best) return best.id;
   const artistOf = s.artistOf;
-  if (artistOf && keys.size >= 2) {
+  if (artistOf && keys.size >= 2 && !unknown) {
     const artist = artistOf(queue[0]);
     if (artist && queue.every((t) => artistOf(t) === artist)) {
       const albums = new Set(queue.map((t) => s.albumOf(t) ?? t.album ?? ""));

@@ -38,8 +38,13 @@ import { backupExport, backupImport } from "./backup";
 import * as locallib from "./local-library";
 import * as persist from "./persist";
 import * as pip from "./pip";
+import { PLUGIN_SCHEME } from "./plugin-host";
+import * as plugins from "./plugins";
 import * as stats from "./stats";
-import { isPeerAddress, proxyUrlForJellyfin, proxyUrlForLocalTrack, proxyUrlForPeer, proxyUrlForSubsonic, startStreamProxy } from "./stream-proxy";
+import { ROLLING_PERIODS } from "../src/lib/replayWindow";
+import { isPeerAddress, proxyUrlForJellyfin, proxyUrlForLocalTrack, proxyUrlForPeer, proxyUrlForRepaired, proxyUrlForSubsonic, startStreamProxy } from "./stream-proxy";
+import { repairTrack } from "./repaired";
+import { cachedSongs, clearStreamCache, forgetStreamCache, noteServers, prepareSongs, rateFor, saveStreamCache, setCacheFolder, setStreamSettings, startStreamLibrary, streamSettings } from "./stream-library";
 import { noteListening } from "./server-line";
 import * as transcode from "./transcode";
 import * as transition from "./data-transition";
@@ -66,6 +71,8 @@ protocol.registerSchemesAsPrivileged([
   { scheme: "jfart", privileges: { standard: true, secure: true, supportFetchAPI: true } },
   // Navidrome/Subsonic covers, same arrangement — see subsonic.ts.
   { scheme: "ssart", privileges: { standard: true, secure: true, supportFetchAPI: true } },
+  // The plugins' own addresses, one each (plugin-host.ts).
+  PLUGIN_SCHEME,
 ]);
 
 // What a library throws asynchronously is logged; the app stays alive.
@@ -627,7 +634,7 @@ function registerIpc(): void {
   ipc.handle("library:scan", async (_e, filterNonMusic?: boolean) => {
     folderWatch.noteFilterNonMusic(filterNonMusic !== false);
     const lib = await locallib.scanLibrary(filterNonMusic !== false);
-    pushLibrary(lib);
+    if (lib.changed) pushLibrary(lib);
     startEnrichment();
     return lib;
   });
@@ -659,20 +666,22 @@ function registerIpc(): void {
   ipc.handle("library:folderStatuses", () => locallib.folderStatuses());
   // What can play right now: imported folders that exist, servers that answer.
   ipc.handle("library:availability", async () => {
-    const [jf, ss] = await Promise.all([jellyfin.ping(), subsonic.ping()]);
-    return { folders: locallib.folderStatuses(), jellyfin: jf, subsonic: ss };
+    const [folders, jf, ss] = await Promise.all([locallib.folderStatuses(), jellyfin.ping(), subsonic.ping()]);
+    noteServers({ jf, ss });
+    return { folders, jellyfin: jf, subsonic: ss };
   });
   ipc.handle("library:needsRescan", () => locallib.hasStaleScanRecords());
   ipc.handle("library:trackurl", async (_e, id: string) => {
     if (String(id ?? "").startsWith("jf:")) {
       await startStreamProxy();
-      return jellyfin.status().connected ? proxyUrlForJellyfin(String(id)) : null;
+      return jellyfin.status().connected ? proxyUrlForJellyfin(String(id), rateFor(String(id))) : null;
     }
     if (String(id ?? "").startsWith("ss:")) {
       await startStreamProxy();
-      return subsonic.status().connected ? proxyUrlForSubsonic(String(id)) : null;
+      return subsonic.status().connected ? proxyUrlForSubsonic(String(id), rateFor(String(id))) : null;
     }
     const key = String(id ?? "");
+    await locallib.lookForSong(key);
     const p = locallib.localStreamPath(key);
     if (!p) {
       trackUrlErrors.set(key, "missing");
@@ -694,6 +703,24 @@ function registerIpc(): void {
     return proxyUrlForLocalTrack(key) ?? pathToFileURL(served).toString();
   });
   ipc.handle("library:trackerror", (_e, id: string) => trackUrlErrors.get(String(id ?? "")) ?? null);
+  // The player couldn't read this song's file: a copy written anew, or null (repaired.ts).
+  ipc.handle("library:repair", async (_e, id: unknown, seconds: unknown) => {
+    if (typeof id !== "string" || !id || id.length > 200) return null;
+    await startStreamProxy();
+    return (await repairTrack(id, Math.min(86_400, Number(seconds) || 0))) ? proxyUrlForRepaired(id) : null;
+  });
+  // Songs heard from the server stay on the disk, and in which quality they come (stream-library.ts).
+  ipc.handle("stream:settings", () => streamSettings());
+  ipc.handle("stream:set", (_e, next: unknown) => setStreamSettings(next && typeof next === "object" ? next : {}));
+  ipc.handle("stream:clear", () => clearStreamCache());
+  ipc.handle("stream:songs", () => cachedSongs());
+  ipc.on("stream:prepare", (_e, ids: unknown) => prepareSongs(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string").slice(0, 3) : []));
+  ipc.handle("stream:folder", async (_e, usual: unknown) => {
+    if (usual === true) return setCacheFolder(null);
+    if (!mainWindow) return null;
+    const res = await dialog.showOpenDialog(mainWindow, { properties: ["openDirectory", "createDirectory"] });
+    return res.canceled || !res.filePaths[0] ? null : setCacheFolder(res.filePaths[0]);
+  });
   // Song DNA's open card: a preview may start, the passage scan gives way on the server's line (server-line.ts).
   ipc.on("server-line:hold", () => noteListening());
   // A song only a phone linked to this computer has: from its file server at home, through the proxy.
@@ -744,9 +771,11 @@ function registerIpc(): void {
     }
   });
   ipc.handle("jellyfin:disconnect", async () => {
+    const scope = jellyfin.analysisScope();
     try {
       return await jellyfin.disconnect();
     } finally {
+      await clearStreamCache(scope).catch(() => undefined);
       ownServersChanged();
     }
   });
@@ -771,9 +800,11 @@ function registerIpc(): void {
     }
   });
   ipc.handle("subsonic:disconnect", async () => {
+    const scope = subsonic.analysisScope();
     try {
       return await subsonic.disconnect();
     } finally {
+      await clearStreamCache(scope).catch(() => undefined);
       ownServersChanged();
     }
   });
@@ -797,6 +828,9 @@ function registerIpc(): void {
   // Home Assistant's Songsta integration: a code to link with, and unlinking (the Jellyfin key stays here).
   ipc.handle("homeSync:haPair", () => homeSync.haPair());
   ipc.handle("homeSync:haUnlink", () => homeSync.haUnlink());
+  ipc.handle("homeSync:haClients", () => homeSync.haClients());
+  ipc.handle("homeSync:haMakeClient", (_e, name: unknown, control: unknown) => homeSync.haMakeClient(name, control));
+  ipc.handle("homeSync:haDropClient", (_e, id: unknown) => homeSync.haDropClient(id));
 
   // Phones at home without a sync service: this computer is theirs (home-link.ts).
   ipc.handle("homeLink:status", () => homeLink.status());
@@ -999,6 +1033,10 @@ function registerIpc(): void {
     const p = (["month", "lastMonth", "year", "all"] as const).find((x) => x === period) ?? "month";
     return stats.summary(p);
   });
+  ipc.handle("stats:rolling", (_e, period: string, back: number) => {
+    const p = ROLLING_PERIODS.find((x) => x === period) ?? "week";
+    return stats.rolling(p, Number.isInteger(back) && back > 0 ? Math.min(back, 600) : 0);
+  });
 
   // Window controls — the renderer draws the frameless window's chrome.
   ipc.on("window:minimize", () => mainWindow?.minimize());
@@ -1050,7 +1088,9 @@ function registerIpc(): void {
       await listens.clearListens();
       await Promise.all([downloads.resetDownloads(), locallib.resetLocalLibrary()]);
       await resetPassages();
+      await forgetStreamCache().catch(() => undefined);
       await persist.resetAppData();
+      plugins.forgetAllPlugins();
       // Approvals live in memory too.
       approvedDirs.clear();
     } finally {
@@ -1248,6 +1288,7 @@ function registerIpc(): void {
 
   ipc.handle("backup:export", () => backupExport(mainWindow));
   ipc.handle("backup:import", () => backupImport(mainWindow));
+  plugins.registerPluginIpc(ipc, () => mainWindow);
 
   // macOS menu checkmarks + the Windows taskbar thumbbar glyph: the renderer
   // pushes playback state; the menu is rebuilt so Shuffle/Repeat/Play-Pause
@@ -1285,8 +1326,12 @@ function approveDir(dir: string): void {
   approvedDirs.add(resolved);
   // Persist so a folder the user once picked survives restarts - otherwise a
   // custom download location would be silently rejected after a restart.
-  const stored = (persist.readData("approved-dirs") as string[] | null) ?? [];
+  const stored = storedDirs();
   if (!stored.includes(resolved)) void persist.writeData("approved-dirs", [...stored, resolved]);
+}
+function storedDirs(): string[] {
+  const stored = persist.readData("approved-dirs");
+  return Array.isArray(stored) ? stored.filter((dir): dir is string => typeof dir === "string") : [];
 }
 function isApprovedPath(p: string): boolean {
   const resolved = path.resolve(String(p ?? ""));
@@ -1343,9 +1388,7 @@ if (!gotLock) {
     pip.bindMainWindowGetter(() => mainWindow);
     const lib = locallib.readLocalLibrary();
     for (const f of lib.folders) approveDir(f.path);
-    for (const d of (persist.readData("approved-dirs") as string[] | null) ?? []) {
-      if (typeof d === "string") approvedDirs.add(path.resolve(d));
-    }
+    for (const d of storedDirs()) approvedDirs.add(path.resolve(d));
 
     protocol.handle("ssart", async (req) => {
       const art = await subsonic.artBytes(req.url);
@@ -1411,11 +1454,13 @@ if (!gotLock) {
       stats.flushSync(); // the listening history's last lines too
       saveLyricsIndexSync();
       saveSoundIndexSync();
+      saveStreamCache();
       cancelPassageScan();
       pip.savePipRect();
       discord.stopDiscord();
       void cast.stopAll();
-      homeLink.stop();
+      const linkKept = homeLink.stop();
+      plugins.stopAllPlugins();
       // Close-time durability: the renderer's last coalesced writes may still
       // be in flight when the window dies.
       // Hold quit for a bounded drain — the final player write lands unless
@@ -1427,8 +1472,7 @@ if (!gotLock) {
           console.warn("[bytune] shutdown drain timed out; quitting");
           app.exit(0);
         }, 3000).unref();
-        transition
-          .drainData()
+        Promise.all([transition.drainData(), homeSync.sayStopped(), linkKept])
           .then(() => persist.drainWrites())
           .catch((err) => console.warn("[bytune] shutdown drain failed:", err))
           .finally(() => {
@@ -1448,6 +1492,7 @@ if (!gotLock) {
     session.defaultSession.setPermissionCheckHandler(() => true);
     registerIpc();
     stats.initStats();
+    startStreamLibrary(() => mainWindow?.webContents.send("stream:changed"));
     void startStreamProxy().catch((err) => console.warn("[bytune] stream proxy failed:", err));
     // Switched on for phones at home: it runs while Songsta is open, and the page hears when a phone pairs.
     homeLink.onHomeLinkChange(() => {
@@ -1459,6 +1504,7 @@ if (!gotLock) {
     });
     homeLink.start();
     createWindow();
+    plugins.startAllPlugins(() => mainWindow);
     app.on("activate", () => {
       // macOS Dock re-open: bring the hidden main window back, recreate it
       // only if it was actually destroyed (real quit never reaches here).

@@ -35,7 +35,7 @@ async function proxy(t, base) {
   const api = await vmBundle('export * from "./electron/stream-proxy";', {
     "electron/jellyfin.ts": fetchStream,
     "electron/subsonic.ts": fetchStream,
-    "electron/local-library.ts": "export const localStreamPath=()=>null;",
+    "electron/local-library.ts": "export const lookForSong=async()=>{};export const localStreamPath=()=>null;",
     "electron/transcode.ts": "export const servedPathFor=p=>p;",
   }, { fetch, Response, URL, AbortController, __base: base });
   const port = await api.startStreamProxy();

@@ -2,6 +2,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { lazyJSONStorage } from "../lib/persist";
+import { takeBack } from "../lib/savedState";
 
 interface DeviceNamesState {
   names: Record<string, string>;
@@ -19,6 +20,6 @@ export const useDeviceNames = create<DeviceNamesState>()(
         set({ names });
       },
     }),
-    { name: "device-names", storage: lazyJSONStorage<DeviceNamesState>() }
+    { name: "device-names", storage: lazyJSONStorage<DeviceNamesState>(), merge: takeBack }
   )
 );

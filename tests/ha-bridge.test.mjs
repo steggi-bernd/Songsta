@@ -238,7 +238,7 @@ test("speakers: said by the integration, played on only once given to Songsta", 
   assert.equal(room.doc.name, "Küche · Echo");
   assert.equal(room.doc.playing, false);
   assert.equal(room.doc.volume, 0.6, "0.3 of a highest 0.5");
-  assert.deepEqual(room.doc.abilities, ["lists", "kept", "handover"]);
+  assert.deepEqual(room.doc.abilities, ["lists", "kept", "handover", "branches"]);
   assert.equal(room.doc.room.area, "Küche");
   // Only the bridge says what a room does.
   assert.equal((await call("PUT", `/v1/devices/${ROOM}`, { body: { doc: { name: "fake", kind: "computer" } } })).status, 403);

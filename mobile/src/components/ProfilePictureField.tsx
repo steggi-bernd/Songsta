@@ -100,6 +100,8 @@ export function ProfilePictureField({
     setZoom(z);
     setMove({ dx: held.dx, dy: held.dy });
   };
+  /** where the zoom's line begins on the page */
+  const begins = useRef(0);
   const slide = useMemo(
     () =>
       PanResponder.create({
@@ -108,9 +110,11 @@ export function ProfilePictureField({
         onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: (e) => {
           hold.current?.(true);
+          // A move's own place is measured within whatever lies under the finger by then (AzBar.tsx): the page's stays.
+          begins.current = e.nativeEvent.pageX - e.nativeEvent.locationX;
           setZoomAt(e.nativeEvent.locationX);
         },
-        onPanResponderMove: (e) => setZoomAt(e.nativeEvent.locationX),
+        onPanResponderMove: (e) => setZoomAt(e.nativeEvent.pageX - begins.current),
         onPanResponderRelease: () => hold.current?.(false),
         onPanResponderTerminate: () => hold.current?.(false),
       }),
@@ -157,7 +161,7 @@ export function ProfilePictureField({
           </View>
           <View style={styles.zoomRow}>
             <ImageIcon size={14} color={colors.dim} />
-            <View style={styles.track} onLayout={(e) => (track.current = Math.max(1, e.nativeEvent.layout.width))} {...slide.panHandlers} accessibilityRole="adjustable" accessibilityLabel={T("Zoom")}>
+            <View pointerEvents="box-only" style={styles.track} onLayout={(e) => (track.current = Math.max(1, e.nativeEvent.layout.width))} {...slide.panHandlers} accessibilityRole="adjustable" accessibilityLabel={T("Zoom")}>
               <View style={styles.line} />
               <View style={[styles.fill, { width: `${((zoom - 1) / (MAX_ZOOM - 1)) * 100}%` }]} />
               <View style={[styles.knob, { left: `${((zoom - 1) / (MAX_ZOOM - 1)) * 100}%` }]} />

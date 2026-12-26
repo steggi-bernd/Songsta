@@ -31,6 +31,8 @@ export interface PlaybackState {
   /** what the sound goes through: decoder, output, speed */
   audio: string;
   repeat: RepeatMode;
+  /** what's left of the sleep timer, which the player itself holds; 0 or none: it isn't set */
+  sleepMs?: number;
 }
 
 export interface NetworkState {
@@ -108,12 +110,22 @@ export interface DownloadTexts {
   wifi: string;
 }
 
+/** Something asked from outside the app's screens (src/asks.ts, AppAsks.kt); it waits for `askAnswer`. */
+export interface OutsideAsk {
+  id: number;
+  /** "list", "row" and "find": a car's lists; "play", "say", "resume", "tile" and "button": something to do */
+  kind: "list" | "row" | "find" | "play" | "say" | "resume" | "tile" | "button";
+  value: string;
+}
+
 type Events = {
   onState(state: PlaybackState): void;
   onError(error: { message: string; code?: string }): void;
   onNetwork(state: NetworkState): void;
   /** how far a new version of the app has come, and how that ended */
   onAppUpdate(news: { percent?: number; file?: string; problem?: string }): void;
+  /** a song from the server now lies on the phone whole, or one had to go */
+  onSongCache(): void;
   onOutput(output: SoundOutput): void;
   /** bytes from a connection to a device, or that it's gone */
   onSocket(news: { id: number; data?: string; closed?: boolean }): void;
@@ -121,14 +133,33 @@ type Events = {
   onZoneTick(news: Record<string, never>): void;
   /** a button in the notification of what they play, or the volume keys: "toggle", "next", "previous", "volume:NN" */
   onZoneControl(news: { action: string }): void;
+  /** asked by a car, the widget or a button in the notification */
+  onAsk(ask: OutsideAsk): void;
   /** how far a look through a folder has come */
   onLocalScan(news: { folder: string; read: number; total: number }): void;
 };
+
+/** A song from the server, kept on the phone as it was heard. */
+export interface KeptSong {
+  /** the server's id */
+  item: string;
+  /** of a smaller copy; 0: the file itself, or what the server makes of it at full quality */
+  kbps: number;
+  /** the address's "tag" (stores/heard.ts) */
+  mark: string;
+  bytes: number;
+}
 
 declare class Media3PlayerModule extends NativeModule<Events> {
   setAuth(server: string, headers: Record<string, string>, addresses: string[]): Promise<void>;
   setKeep24Bit(on: boolean, restart: boolean): Promise<void>;
   setGain(gainDb: number): Promise<void>;
+  /** How much of what was heard stays on the phone (0: nothing), and whether the next song also comes over mobile data. */
+  songCacheSet(bytes: number, aheadOnMobile: boolean): Promise<void>;
+  songCacheSongs(): Promise<{ songs: KeptSong[]; bytes: number }>;
+  songCacheClear(): Promise<void>;
+  /** So many milliseconds later, also in the background, where timers here stand still. */
+  wait(ms: number): Promise<void>;
   getNetwork(): Promise<NetworkState>;
   getOutput(): Promise<SoundOutput>;
   /** Android's own list of where the sound can go. */
@@ -201,6 +232,12 @@ declare class Media3PlayerModule extends NativeModule<Events> {
   downloadCancel(job: number): Promise<void>;
   downloadDelete(path: string): Promise<void>;
   downloadExisting(paths: string[]): Promise<string[]>;
+  /** The app listens to `onAsk` now: what was asked before comes at once. */
+  asksHeard(): Promise<void>;
+  askAnswer(id: number, answer: string): Promise<void>;
+  /** The song on now and how the buttons stand, for the notification, the car and the widget; and the widget's tiles. */
+  outsideNow(now: string): Promise<void>;
+  outsideTiles(tiles: string): Promise<void>;
   setQueue(items: QueueItem[], startIndex: number, startMs: number, play: boolean): Promise<void>;
   replaceUpcoming(items: QueueItem[]): Promise<void>;
   replaceCurrent(item: QueueItem, positionMs: number): Promise<void>;
@@ -212,6 +249,8 @@ declare class Media3PlayerModule extends NativeModule<Events> {
   moveItem(from: number, to: number): Promise<void>;
   play(): Promise<void>;
   pause(): Promise<void>;
+  /** In so many milliseconds the music has gone quiet and pauses, whether the app still runs or not; 0 turns that off. */
+  sleepIn(ms: number): Promise<void>;
   seekTo(positionMs: number): Promise<void>;
   skipTo(index: number, play: boolean): Promise<void>;
   next(): Promise<void>;

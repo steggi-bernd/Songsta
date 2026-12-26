@@ -30,7 +30,7 @@ async function load(entry, stubs = {}) {
 const proxy = await load("../electron/stream-proxy.ts", {
   "./jellyfin": "export const fetchStream = async () => new Response(null, { status: 404 });",
   "./subsonic": "export const fetchStream = async () => new Response(null, { status: 404 });",
-  "./local-library": "export const localStreamPath = () => null;",
+  "./local-library": "export const lookForSong = async () => undefined; export const localStreamPath = () => null;",
   "./transcode": "export const servedPathFor = (p) => p;",
 });
 const peer = await load("../src/lib/peerSongs.ts");

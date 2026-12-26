@@ -9,7 +9,7 @@ import { KeyRound, MonitorSmartphone, ShieldCheck, Smartphone, X } from "lucide-
 import type { HomeLinkStatus } from "../../electron/home-link";
 import { Divider, SettingsGroup, SettingsRow, Switch } from "../components/SettingsChrome";
 import { useHomeSync } from "../lib/homeSync";
-import { T } from "../lib/i18n";
+import { T, textLocale } from "../lib/i18n";
 import { useUI } from "../stores/ui";
 
 /** "482913" → "482 913": easier to type in from across the room. */
@@ -143,7 +143,7 @@ export function HomeLinkGroup() {
               <SettingsRow
                 icon={d.kind === "computer" ? MonitorSmartphone : Smartphone}
                 title={d.name}
-                subtitle={T("Paired on {date}", { date: new Date(d.pairedAt).toLocaleDateString() })}
+                subtitle={T("Paired on {date}", { date: new Date(d.pairedAt).toLocaleDateString(textLocale()) })}
                 value={T("Remove")}
                 onClick={() => {
                   apply(bridge?.homeLinkRemove(d.id));

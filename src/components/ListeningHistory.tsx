@@ -9,8 +9,9 @@ import type { Listen } from "../../electron/listens";
 import { Artwork } from "./primitives";
 import { plural } from "../lib/format";
 import { useHomeSync } from "../lib/homeSync";
-import { T, textLocale } from "../lib/i18n";
-import { ipcErrorText } from "../lib/ipcError";
+import { T } from "../lib/i18n";
+import { dateText } from "../lib/formats";
+import { errorWords } from "../lib/errorWords";
 import { LISTENS_UPDATED, useListenCursors } from "../lib/listenShare";
 import { replayArtworkIndex } from "../lib/replayArtwork";
 import { useCatalog } from "../stores/catalog";
@@ -40,7 +41,7 @@ function dayTitle(ms: number): string {
   const days = Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime() - new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) / 86_400_000);
   if (days === 0) return T("Today");
   if (days === 1) return T("Yesterday");
-  return d.toLocaleDateString(textLocale(), { weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === today.getFullYear() ? undefined : "numeric" });
+  return dateText(d, { weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === today.getFullYear() ? undefined : "numeric" });
 }
 
 /**
@@ -95,7 +96,7 @@ export async function exportListeningHistory(): Promise<void> {
     const res = await window.bytune?.listensExport();
     if (res) toast(T("Saved {count} to {pop}", { count: plural(res.count, T("listen"), T("listens")), pop: res.path.split(/[\\/]/).pop() }), "success");
   } catch (err) {
-    toast(ipcErrorText(err, T("Couldn't save the listening history")), "error");
+    toast(errorWords(err, T("Couldn't save the listening history")), "error");
   }
 }
 
@@ -154,7 +155,7 @@ export function HistoryList({
                 className={`flex items-center gap-3 px-3 ${withCovers ? "h-[52px]" : "h-11"} rounded-lg transition-colors hover:bg-ink-hi/[0.05] ${track ? "cursor-pointer" : ""}`}
               >
                 <span className="min-w-12 shrink-0 whitespace-nowrap text-[12.5px] tabular-nums text-ink-faint">
-                  {new Date(l.at).toLocaleTimeString(textLocale(), { hour: "2-digit", minute: "2-digit" })}
+                  {dateText(l.at, { hour: "2-digit", minute: "2-digit" })}
                 </span>
                 {withCovers && <Artwork src={artwork.song(l)[0]} fallbacks={artwork.song(l)} className="w-9 h-9 shrink-0" rounded="rounded-md" alt="" />}
                 <span className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink-hi">{l.title}</span>

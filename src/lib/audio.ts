@@ -39,7 +39,7 @@
  */
 import { phoneAddressOf } from "./peerSongs";
 import { useLibrary } from "../stores/library";
-import { setQueueRanOut, usePlayer } from "../stores/player";
+import { followsAnother, setQueueRanOut, usePlayer } from "../stores/player";
 import { placeOf } from "./queueSections";
 import { useSettings } from "../stores/settings";
 import { useUI } from "../stores/ui";
@@ -54,7 +54,8 @@ import { createMediaKeyTap } from "./media-key-tap";
 import { drawAhead, goesOnNow, playsByItself } from "./goingOn";
 import { isLibraryTrack, loadAllLibraryTracks } from "./libraryTracks";
 import { playableVersions, resolveLibrarySource } from "./librarySource";
-import { sourceOf, useAvailability, versionAvailable } from "../stores/availability";
+import { dropRepaired, isBrokenFile, repairedUrl, repairSong } from "./repairedSongs";
+import { sourceOf, trackAvailable, useAvailability, versionAvailable } from "../stores/availability";
 import { useCatalog, versionsOf } from "../stores/catalog";
 import {
   deviceChoices,
@@ -88,6 +89,12 @@ let consecutiveFailures = 0;
 let localMissingToasted = false;
 /** the "isn't reachable right now" note fires once per failing streak, too */
 let unreachableToasted = false;
+/** the song the music stands at because nothing that comes can be reached: it goes on by itself while that isn't long ago */
+let waitingFor: { id: string; until: number } | null = null;
+const RETURN_WITHIN_MS = 5 * 60_000;
+/** Meanwhile it's asked for more often than the lists do (stores/availability.ts). */
+const RETURN_LOOK_MS = 4000;
+let returnTimer: number | null = null;
 /** versions of the loading song that already failed this play — the next one is tried instead */
 const failedVersions = new Set<string>();
 let historyForId: string | null = null;
@@ -1222,7 +1229,7 @@ export function initAudioEngine(): void {
       }
       const cur = usePlayer.getState().queue[usePlayer.getState().index];
       if (!cur || loadedId !== cur.id) return;
-      handleFailure(cur);
+      handleFailure(cur, e.error ?? undefined);
     });
     e.addEventListener("ended", () => {
       if (!speaks()) return;
@@ -1344,6 +1351,9 @@ export function initAudioEngine(): void {
     }
   });
 
+  useAvailability.subscribe((s, prev) => {
+    if (s.version !== prev.version) lookForReturn();
+  });
   // Playback speed lives in settings — re-apply whenever they change.
   useSettings.subscribe(() => applySpeed());
   // Same for the chosen output device.
@@ -1473,6 +1483,16 @@ async function autoplayNext(): Promise<void> {
   } finally {
     autoplaying = false;
   }
+}
+
+/** The song playing, asked for anew from where it is (another streaming quality was chosen). */
+export function reloadSong(): void {
+  const state = usePlayer.getState();
+  const cur = state.queue[state.index];
+  if (!cur || loadedId !== cur.id || fade || armed || castFollower) return;
+  pendingSeek = brokeOffAt();
+  loadedId = null;
+  void loadUrl(cur);
 }
 
 /** Called once after persisted state has been rehydrated. */
@@ -1607,6 +1627,70 @@ async function librarySourceError(track: Track): Promise<LibrarySourceError> {
   return new LibrarySourceError("unreachable");
 }
 
+/** Where the song on the main deck stopped. */
+const brokeOffAt = (): number => (Number.isFinite(el().currentTime) ? Math.max(0, el().currentTime) : 0);
+
+/**
+ * A damaged spot in the file ends the player's reading of it for good, and asking for the same file again
+ * runs into the same spot: the song goes on from a copy written anew (electron/repaired.ts). Without one
+ * it fails as before.
+ */
+async function playRepaired(track: Track, versionId: string, at: number): Promise<void> {
+  const turn = ++loadTurn;
+  loadedId = null;
+  loadingId = track.id;
+  pendingSeek = at;
+  usePlayer.setState({ buffering: true });
+  const there = await repairSong(versionId, track.duration || 0);
+  if (turn !== loadTurn) return; // another song, or the song moved to another device
+  if (there) {
+    useUI.getState().toast(T("\"{title}\" has a damaged spot in its file. A repaired copy plays instead.", { title: track.title }), "info", 6000);
+    void loadUrl(track);
+    return;
+  }
+  loadingId = null;
+  // Its own file once more, from there: perhaps it was only a hiccup. Then it counts as failed.
+  handleFailure(track);
+}
+
+/** How many songs behind this one can't be reached either, up to the next that can; null: nothing that comes can play right now. */
+function outOfReachAfter({ queue, index, repeat }: { queue: Track[]; index: number; repeat: string }): number | null {
+  if (repeat === "one") return null;
+  const n = [...queue.slice(index + 1), ...(repeat === "all" ? queue.slice(0, index) : [])].findIndex((t) => trackAvailable(t));
+  return n < 0 ? null : n;
+}
+
+/**
+ * Nothing that comes can be reached either (the server or its Wi-Fi is away): the music stands here, rather
+ * than running through the queue to its end, and goes on by itself once the way is back.
+ */
+function waitForReturn(track: Track, message: string): void {
+  unreachableToasted = false;
+  waitingFor = { id: track.id, until: performance.now() + RETURN_WITHIN_MS };
+  // Asked for anew then, from the place the player's bar shows.
+  loadedId = null;
+  usePlayer.setState({ playing: false, error: T("Playback failed") });
+  useUI.getState().toast(T("{message} The music goes on when it's back.", { message }), "warning", 8000);
+  const look = (): void => {
+    lookForReturn();
+    if (returnTimer !== null) window.clearTimeout(returnTimer);
+    returnTimer = waitingFor ? window.setTimeout(look, RETURN_LOOK_MS) : null;
+    if (waitingFor) void useAvailability.getState().refresh();
+  };
+  look();
+}
+
+function lookForReturn(): void {
+  if (!waitingFor) return;
+  const { queue, index, playing } = usePlayer.getState();
+  const song = queue[index];
+  if (playing || castFollower || followsAnother() || song?.id !== waitingFor.id || performance.now() > waitingFor.until) waitingFor = null;
+  else if (trackAvailable(song)) {
+    waitingFor = null;
+    usePlayer.getState().setPlaying(true);
+  }
+}
+
 function handleFailure(track: Track, err?: unknown): void {
   const state = usePlayer.getState();
   if (state.queue[state.index]?.id !== track.id) return;
@@ -1616,7 +1700,8 @@ function handleFailure(track: Track, err?: unknown): void {
   // spot for play() promises aborted by an immediate pause). The next play
   // re-attempts the load from the top.
   if (!state.playing) return;
-  const reason = err instanceof LibrarySourceError ? err.reason : null;
+  // Its server was found to be away since the song was asked for: then that's why, not the song.
+  const reason = err instanceof LibrarySourceError ? err.reason : isLibraryTrack(track) && !trackAvailable(track) ? "unreachable" : null;
   if (isLibraryTrack(track)) {
     // Something may have gone away (drive unplugged, server down): look
     // again, so the lists grey it out.
@@ -1628,6 +1713,7 @@ function handleFailure(track: Track, err?: unknown): void {
       const tried = new Set([...failedVersions, playingFrom.id]);
       if (playableVersions(track, tried).length) {
         failedVersions.add(playingFrom.id);
+        pendingSeek = brokeOffAt();
         // The failed source says nothing more; `playing` decides when the new one is there.
         loadedId = null;
         void loadUrl(track);
@@ -1635,10 +1721,37 @@ function handleFailure(track: Track, err?: unknown): void {
       }
     }
   }
+  const broken = state.sources[track.id];
+  if (!reason && broken && loadedId === track.id) {
+    if (repairedUrl(broken.id)) dropRepaired(broken.id);
+    else if (retryCount < 1 && isBrokenFile(el().error)) {
+      void playRepaired(track, broken.id, brokeOffAt());
+      return;
+    }
+  }
   if (retryCount < 1 && reason !== "unreachable") {
     retryCount += 1;
+    // On from where it broke off, not from the top.
+    if (loadedId === track.id) pendingSeek = brokeOffAt();
     loadedId = null;
     void loadUrl(track);
+    return;
+  }
+  const unreachableMsg = T('"{title}" can\'t be reached right now — its drive or server is away.', { title: track.title });
+  if (reason === "unreachable") {
+    console.warn(`[bytune] playback failed for ${track.id}`, err);
+    const over = outOfReachAfter(state);
+    if (over === null) {
+      waitForReturn(track, unreachableMsg);
+      return;
+    }
+    // One note per streak: a queue full of away songs must not stack toasts.
+    if (!unreachableToasted) {
+      unreachableToasted = true;
+      useUI.getState().toast(T("{unreachableMsg} Skipping what can't play.", { unreachableMsg }), "warning", 6000);
+    }
+    // In one go: one after the other, a long queue took seconds with the window standing still.
+    state.next(false, over);
     return;
   }
   consecutiveFailures += 1;
@@ -1654,16 +1767,9 @@ function handleFailure(track: Track, err?: unknown): void {
       : reason === "transcode-failed"
         ? T('Couldn\'t convert "{title}" for playback — the file may be damaged.', { title: track.title })
         : T('Couldn\'t play "{title}" — its local file can\'t be reached on this device. Re-add the folder in Local Music to relink your songs.', { title: track.title });
-  const unreachableMsg = T('"{title}" can\'t be reached right now — its drive or server is away.', { title: track.title });
   if (state.playing && consecutiveFailures <= MAX_SKIPS) {
     console.warn(`[bytune] playback failed for ${track.id}`, err);
-    if (reason === "unreachable") {
-      // One note per streak: a queue full of away songs must not stack toasts.
-      if (!unreachableToasted) {
-        unreachableToasted = true;
-        useUI.getState().toast(T("{unreachableMsg} Skipping what can't play.", { unreachableMsg }), "warning", 6000);
-      }
-    } else if (isLocal) {
+    if (isLocal) {
       // One explainer per failing streak — a whole playlist of unlinked
       // locals must not stack five identical toasts.
       if (!localMissingToasted) {
@@ -1676,10 +1782,7 @@ function handleFailure(track: Track, err?: unknown): void {
     state.next(false);
   } else {
     usePlayer.setState({ playing: false, error: T("Playback failed") });
-    if (reason === "unreachable") {
-      unreachableToasted = false;
-      useUI.getState().toast(unreachableMsg, "warning", 6000);
-    } else if (isLocal) {
+    if (isLocal) {
       localMissingToasted = false;
       useUI.getState().toast(localGoneMsg, "warning", 7000);
     } else {
@@ -1848,6 +1951,16 @@ function setupAudioOutputWatch(): void {
       running = false;
     }
   };
-  md.addEventListener("devicechange", () => void refresh());
-  void refresh();
+  // Not before the first song, unless an output was chosen: asked for the devices, Chromium starts its camera
+  // service with them (64 MB for as long as the app runs), and with nothing playing none of this matters.
+  const start = (): void => {
+    if (!usePlayer.getState().playing && !useSettings.getState().audioSinkId) return;
+    offPlayer();
+    offSettings();
+    md.addEventListener("devicechange", () => void refresh());
+    void refresh();
+  };
+  const offPlayer = usePlayer.subscribe(start);
+  const offSettings = useSettings.subscribe(start);
+  start();
 }

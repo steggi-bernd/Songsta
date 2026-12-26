@@ -11,7 +11,7 @@
  * Pure, one copy for the computer and the phone. The stores apply what comes back and tell their players.
  */
 import type { Track } from "../types";
-import { lineEndOf, shuffleOn, type QueueState } from "./queueCore";
+import { lineEndOf, shuffleOn, type Mix, type QueueState } from "./queueCore";
 import { orderWithout } from "./queueSections";
 import { seededRandom, seededUnit, shuffleAfter, takeVaried } from "./variety";
 
@@ -89,10 +89,9 @@ export function takeAhead<T extends { id: string }>(s: Ahead<T>, drawn: readonly
   return { queue, unshuffled: s.unshuffled && orderWithout(s.unshuffled, s.queue.slice(at), queue) };
 }
 
-/** Shuffle on: the list is mixed (`mix`), and what comes by itself after it stays after it. */
-export function shuffleList<T extends { id: string }>(s: Ahead<T>, drawn: readonly string[], mix: (songs: T[]) => T[]): Pick<QueueState<T>, "queue" | "unshuffled"> {
-  const tail = s.queue.length - drawnFrom(s, drawn);
-  return shuffleOn(s, (songs) => [...mix(songs.slice(0, songs.length - tail)), ...songs.slice(songs.length - tail)]);
+/** Shuffle on: the list is mixed (`mix`), the branches in what was asked for by hand too, and what comes by itself after the list stays after it. */
+export function shuffleList<T extends { id: string }>(s: Ahead<T> & { branches?: QueueState<T>["branches"] }, drawn: readonly string[], mix: Mix<T>, key?: Key): Pick<QueueState<T>, "queue" | "unshuffled" | "branches"> {
+  return shuffleOn(s, mix, key, drawnFrom(s, drawn));
 }
 
 /** From where on a queue was drawn, the songs heard of it too: what another device gets to know. */

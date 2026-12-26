@@ -1,0 +1,53 @@
+/* Replay's movement (components/ReplayMotion.tsx). Quiet since 2026-12-24 (the user: "die animationen der
+   replays sind jetzt etwas too much und die übergänge nicht darkmode freundlich … am ende ein kleines
+   ruckeln"): what's on a slide fades in where it stands, bars and lines grow to their length, numbers count.
+   Nothing swings past its place and back, nothing is moved while it fades (a text or a cover that glides its
+   last half pixel is drawn anew when it stops, and that was the twitch at the end), and no bright field
+   covers the page. All of it hangs on .rp-live, which isn't there with reduced motion. */
+.rp-live:not([data-on]) .rp-a {
+  opacity: 0;
+}
+.rp-live[data-on] .rp-a {
+  animation: rp-in 520ms cubic-bezier(0.33, 0, 0.3, 1) backwards;
+  animation-delay: var(--d, 0ms);
+  /* It keeps its layer while its slide is on screen: leaving it, everything would be drawn anew at the end. */
+  will-change: opacity;
+}
+.rp-live[data-on] .rp-grow {
+  transform-origin: 50% 100%;
+  animation-name: rp-grow;
+  animation-duration: 700ms;
+  animation-timing-function: cubic-bezier(0.25, 0.6, 0.3, 1);
+}
+.rp-live[data-on] .rp-growx {
+  transform-origin: 0 50%;
+  animation-name: rp-growx;
+  animation-duration: 700ms;
+  animation-timing-function: cubic-bezier(0.25, 0.6, 0.3, 1);
+}
+.rp-live[data-on] .rp-sweep {
+  animation-name: rp-sweep;
+  animation-duration: 900ms;
+  animation-timing-function: cubic-bezier(0.35, 0.1, 0.3, 1);
+}
+.rp-live[data-on] .rp-ring {
+  animation-name: rp-ring;
+  animation-duration: 900ms;
+  animation-timing-function: cubic-bezier(0.25, 0.6, 0.3, 1);
+}
+@keyframes rp-in { from { opacity: 0; } }
+@keyframes rp-grow { from { scale: 1 0; } }
+@keyframes rp-growx { from { scale: 0 1; } }
+@keyframes rp-sweep { from { clip-path: inset(-40px 100% -40px -40px); } to { clip-path: inset(-40px -240px -40px -40px); } }
+@keyframes rp-ring { from { stroke-dashoffset: var(--round); } }
+
+/* The change to another stretch (useReplayFade): the page's own dark for a moment. */
+.rp-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: block;
+  pointer-events: none;
+  opacity: 0;
+  background: #0b0b0d;
+}

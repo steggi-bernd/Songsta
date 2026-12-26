@@ -128,5 +128,12 @@ export default {
       },
     },
   },
-  plugins: [],
+  plugins: [
+    /* The fullscreen player's two halves stand beside each other wherever the screen is wider than high, not only
+       from 1024 px on: a laptop scaled to 200 % has 960 × 540. `low` is such a screen's little height. */
+    ({ addVariant }) => {
+      addVariant("beside", "@media (min-width: 1024px), (min-aspect-ratio: 1/1)");
+      addVariant("low", "@media (max-height: 640px)");
+    },
+  ],
 };

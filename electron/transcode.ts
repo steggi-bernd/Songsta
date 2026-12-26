@@ -94,7 +94,7 @@ export async function needsTranscode(filePath: string, codec?: string): Promise<
 /* ------------------------------------------------------------- cache */
 
 let cacheDirReady = false;
-function cacheDir(): string {
+export function cacheDir(): string {
   const dir = path.join(app.getPath("userData"), "transcode-cache");
   if (!cacheDirReady) {
     fs.mkdirSync(dir, { recursive: true });
@@ -108,12 +108,12 @@ function cachePathFor(filePath: string, stat: fs.Stats): string {
   return path.join(cacheDir(), `${crypto.createHash("sha1").update(key).digest("hex").slice(0, 24)}.flac`);
 }
 
-function pruneCache(keep: string): void {
+export function pruneCache(keep: string): void {
   try {
     const dir = cacheDir();
     const files = fs
       .readdirSync(dir)
-      .filter((f) => f.endsWith(".flac"))
+      .filter((f) => /\.(flac|mp3)$/.test(f))
       .map((f) => {
         const p = path.join(dir, f);
         const st = fs.statSync(p);
@@ -153,6 +153,14 @@ function runFfmpeg(ffmpeg: string, input: string, output: string, dsd: boolean):
       else reject(new Error(stderr.trim().split(/\r?\n/).pop() || `ffmpeg exited with ${code}`));
     });
   });
+}
+
+/** A file written anew as FLAC, past its damaged spots (repaired.ts); false without FFmpeg. */
+export async function rewrite(filePath: string, target: string): Promise<boolean> {
+  const ffmpeg = ffmpegStatus().path;
+  if (!ffmpeg) return false;
+  await runFfmpeg(ffmpeg, filePath, target, DSD.has(path.extname(filePath).toLowerCase()));
+  return true;
 }
 
 /** Original path → the converted file the proxy serves instead. */

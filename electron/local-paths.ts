@@ -6,7 +6,7 @@
  */
 
 /** The platform: process.platform in the main process, the browser's own name for it in the renderer. */
-function platformName(): string {
+export function platformName(): string {
   if (typeof process !== "undefined" && typeof process.platform === "string") return process.platform;
   return typeof navigator !== "undefined" ? navigator.platform.toLowerCase() : "";
 }

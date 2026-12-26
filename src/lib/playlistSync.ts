@@ -81,6 +81,17 @@ function onlySynced(times: Record<string, number>): Record<string, number> {
   return Object.fromEntries(Object.entries(times).filter(([key]) => SYNCED_GROUPS.has(JSON.parse(key)[0])));
 }
 
+const text = (value: unknown): string => (typeof value === "string" ? value : "");
+/** A song from a document: one without its title or artist keeps its place, a library may know it by its id. */
+const wireSong = (t: Record<string, any>): WireTrack =>
+  toWireTrack((typeof t.title === "string" && typeof t.artist === "string" ? t : { ...t, title: text(t.title), artist: text(t.artist) }) as WireTrack);
+/** With a name and a time, whatever the document says. */
+const named = <E extends object>(entry: E & { name?: unknown; createdAt?: unknown }): E & { name: string; createdAt: number } => ({
+  ...entry,
+  name: text(entry.name),
+  createdAt: typeof entry.createdAt === "number" ? entry.createdAt : 0,
+});
+
 /** A device's state, or an untrusted document, as a clean document. */
 export function toPlaylistDoc(state: unknown): PlaylistDoc {
   const s = object(state);
@@ -89,19 +100,11 @@ export function toPlaylistDoc(state: unknown): PlaylistDoc {
     playlists: records(s.playlists).map((p) => {
       const { tracks, cover, ...rest } = p;
       const picture = safeCover(cover);
-      return { name: "", createdAt: 0, ...rest, ...(picture ? { cover: picture } : {}), tracks: records(tracks).map((t) => toWireTrack(t as WireTrack)) } as WirePlaylist;
+      return { ...named(rest), ...(picture ? { cover: picture } : {}), tracks: records(tracks).map(wireSong) } as WirePlaylist;
     }),
-    folders: records(s.folders) as WireFolder[],
+    folders: records(s.folders).map(named) as unknown as WireFolder[],
     deletionSync: { ...meta, adds: onlySynced(meta.adds), deletes: onlySynced(meta.deletes), edits: onlySynced(meta.edits), clears: {} },
   };
-}
-
-/**
- * Liked Songs as one device arranged them, newest first. The servers' favorites
- * say which songs are liked; only this says in what order.
- */
-export interface LikesDoc {
-  tracks: WireTrack[];
 }
 
 export const sameLikes = (a: WireTrack[], b: WireTrack[]): boolean => a.length === b.length && a.every((t, i) => t.id === b[i].id);

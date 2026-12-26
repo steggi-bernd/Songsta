@@ -12,6 +12,7 @@ const stubs = {
   "stores/devices": `const known = { others: [] }; export const useDevices = { getState: () => known, setState(next) { Object.assign(known, next); } }; export const isAround = () => true;`,
   "stores/localMusic": `export const fileOfSong = () => null;`,
   "stores/downloads": `export const useDownloads = { getState: () => ({ kept: {}, covers: {} }), subscribe() {} }; export const downloadsLine = () => "";`,
+  "stores/heard": `export const heardCopy = () => null; export const heardMark = () => "m";`,
   "stores/library": `export const useLibrary = { getState: () => ({ muted: new Set(), byId: globalThis.__byId ?? new Map(), loaded: true, data: { tracks: [], counts: {} }, notePlayed() {} }), subscribe() {} };`,
   "stores/playlists": `export const findSong = (wire) => ({ thumb: "", ...wire });`,
   "stores/session": `export const useSession = { getState: () => ({ session: null }) }; export const here = (x) => x;`,
@@ -23,7 +24,7 @@ const stubs = {
     export const removeJson = () => undefined;`,
   jellyfin: `export const streamUrl = () => "http://test/song";`,
   addresses: `export const withoutServer = (x) => x;`,
-  quality: `export const ORIGINAL = { kind: "original" }; export const chooseStream = () => ORIGINAL; export const levelGain = () => 0; export const sameChoice = () => true; export const stepDown = () => null;`,
+  quality: `export const withHeard = (wanted) => wanted; export const ORIGINAL = { kind: "original" }; export const chooseStream = () => ORIGINAL; export const levelGain = () => 0; export const sameChoice = () => true; export const stepDown = () => null;`,
 };
 const out = await build({
   stdin: { contents: `export { usePlayer, playbackNote, watchPlayer } from "./player";`, resolveDir: stores, loader: "ts" },

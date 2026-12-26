@@ -9,6 +9,7 @@
  *  - A touchpad sends a stream: it counts once per swipe, and its tail (the glide after the fingers
  *    lift) goes by, until a pause or a fresh push starts the next swipe.
  *  - A drag of the scrollbar, a press beside it or a touch screen settles on the nearest slide once it stops.
+ *  - A slide taller than the panel (a low window) is gone through in steps, down to its foot.
  *  - The arrow keys and Space stay Songsta's (volume, seeking, play and pause).
  */
 
@@ -108,6 +109,28 @@ const MOVE_MS = 640;
 /** After the scroll stops (a drag of the scrollbar, a touch screen), the nearest slide is settled on. */
 const SETTLE_MS = 160;
 
+/** A place the page stops at: where it lies, and the how-manieth slide it belongs to. */
+export interface SlideStop {
+  y: number;
+  slide: number;
+}
+
+/**
+ * Where the page stops, for slides as tall as `heights` from the top `tops` in a panel that shows `room`: at each
+ * one's top, and for a taller one again further down, a little of what was read staying in view, until its foot.
+ */
+export function slideStops(tops: readonly number[], heights: readonly number[], room: number): SlideStop[] {
+  return tops.flatMap((top, slide) => {
+    const out = [{ y: top, slide }];
+    const foot = top + heights[slide] - room;
+    for (let y = top; foot - y > 4; ) {
+      y = Math.min(foot, y + Math.max(40, room * 0.85));
+      out.push({ y, slide });
+    }
+    return out;
+  });
+}
+
 /**
  * Pages the slides (`[data-slide]`) of `page` inside `scroller`; the element marked `[data-slide-end]`
  * is the last stop, and from there on the page scrolls freely. Returns the way to stop.
@@ -115,25 +138,33 @@ const SETTLE_MS = 160;
 export function pageSlides(scroller: HTMLElement, page: HTMLElement, opts: { instant: () => boolean }): () => void {
   let move: { from: number; to: number; frame: number } | null = null;
   let queued = 0;
-  let index = 0;
+  /** The slide it stands on, and the how-manieth stop of it. */
+  let at = { slide: 0, step: 0 };
   let pointerDown = false;
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
   const gate = createSwipeGate();
 
-  /** Where each slide starts in the scroller, and last where the free part starts. */
-  const stops = (): number[] => {
+  /** Every stop in the scroller, and last where the free part starts. */
+  const stops = (): SlideStop[] => {
     const base = scroller.getBoundingClientRect().top - scroller.scrollTop;
-    const max = scroller.scrollHeight - scroller.clientHeight;
+    const room = scroller.clientHeight;
+    const max = scroller.scrollHeight - room;
     const marks = [...page.querySelectorAll<HTMLElement>("[data-slide], [data-slide-end]")];
-    return marks.map((el) => Math.max(0, Math.min(max, Math.round(el.getBoundingClientRect().top - base))));
+    const list = slideStops(
+      marks.map((el) => el.getBoundingClientRect().top - base),
+      marks.map((el) => (el.hasAttribute("data-slide") ? el.offsetHeight : 0)),
+      room
+    );
+    return list.map((s) => ({ ...s, y: Math.max(0, Math.min(max, Math.round(s.y))) }));
   };
-  const nearest = (y: number, list: number[]): number => {
+  const nearest = (y: number, list: SlideStop[]): number => {
     let best = 0;
-    for (let i = 1; i < list.length; i++) if (Math.abs(list[i] - y) < Math.abs(list[best] - y)) best = i;
+    for (let i = 1; i < list.length; i++) if (Math.abs(list[i].y - y) < Math.abs(list[best].y - y)) best = i;
     return best;
   };
-  /** Slides taller than the panel (a very low window) scroll as a page does. */
-  const tooTall = (): boolean => (page.querySelector<HTMLElement>("[data-slide]")?.offsetHeight ?? 0) > scroller.clientHeight + 4;
+  const standOn = (list: SlideStop[], i: number): void => {
+    at = { slide: list[i].slide, step: i - list.findIndex((s) => s.slide === list[i].slide) };
+  };
 
   const finished = (): void => {
     move = null;
@@ -167,8 +198,9 @@ export function pageSlides(scroller: HTMLElement, page: HTMLElement, opts: { ins
     const list = stops();
     if (!list.length) return;
     const from = nearest(move ? move.to : scroller.scrollTop, list);
-    index = Math.max(0, Math.min(list.length - 1, from + dir));
-    glideTo(list[index]);
+    const to = Math.max(0, Math.min(list.length - 1, from + dir));
+    standOn(list, to);
+    glideTo(list[to].y);
   }
   /** A move asked for while one runs: the same way waits (one at most), the other way turns at once. */
   const ask = (dir: number): void => {
@@ -181,11 +213,12 @@ export function pageSlides(scroller: HTMLElement, page: HTMLElement, opts: { ins
   };
 
   const onWheel = (e: WheelEvent): void => {
-    if (e.ctrlKey || e.deltaY === 0 || Math.abs(e.deltaX) > Math.abs(e.deltaY) || tooTall()) return;
+    if (e.ctrlKey || e.deltaY === 0 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
     const notched = isNotched(e as WheelEvent & { wheelDeltaY?: number });
     if (!move) {
       const list = stops();
-      const end = list[list.length - 1] ?? 0;
+      if (!list.length) return;
+      const end = list[list.length - 1].y;
       const y = scroller.scrollTop;
       // The free part scrolls as any page; from its very top, up goes back to the last slide.
       if (y >= end - 2 && (e.deltaY > 0 || y > end + 2)) {
@@ -197,7 +230,7 @@ export function pageSlides(scroller: HTMLElement, page: HTMLElement, opts: { ins
         if (e.deltaY < 0 && y + e.deltaY < end) {
           e.preventDefault();
           gate.used(e.timeStamp);
-          index = list.length - 1;
+          standOn(list, list.length - 1);
           glideTo(end);
         }
         return;
@@ -210,20 +243,22 @@ export function pageSlides(scroller: HTMLElement, page: HTMLElement, opts: { ins
   };
 
   const onKey = (e: KeyboardEvent): void => {
-    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || tooTall()) return;
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+    // A window over the page (a question, an editor) has the keyboard to itself.
+    if (document.querySelector('[role="dialog"]')) return;
     const target = e.target as HTMLElement | null;
     if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
     const list = stops();
     if (!list.length) return;
-    const end = list[list.length - 1];
+    const end = list[list.length - 1].y;
     const inFree = !move && scroller.scrollTop > end + 2;
     if (e.key === "PageDown" && !inFree) ask(1);
     else if (e.key === "PageUp" && !inFree) ask(-1);
     else if (e.key === "Home") {
-      index = 0;
-      glideTo(list[0]);
+      standOn(list, 0);
+      glideTo(list[0].y);
     } else if (e.key === "End" && !inFree) {
-      index = list.length - 1;
+      standOn(list, list.length - 1);
       glideTo(end);
     } else return;
     e.preventDefault();
@@ -232,14 +267,13 @@ export function pageSlides(scroller: HTMLElement, page: HTMLElement, opts: { ins
   /** A scroll that wasn't a move of this (a drag of the scrollbar, a touch screen) ends on the nearest slide. */
   const settle = (): void => {
     settleTimer = null;
-    if (move || pointerDown || tooTall()) return;
+    if (move || pointerDown) return;
     const list = stops();
-    const end = list[list.length - 1] ?? 0;
     const y = scroller.scrollTop;
-    if (y >= end - 2) return;
+    if (!list.length || y >= list[list.length - 1].y - 2) return;
     const i = nearest(y, list);
-    index = i;
-    if (Math.abs(list[i] - y) > 2) glideTo(list[i]);
+    standOn(list, i);
+    if (Math.abs(list[i].y - y) > 2) glideTo(list[i].y);
   };
   const onScroll = (): void => {
     if (move) return;
@@ -260,17 +294,18 @@ export function pageSlides(scroller: HTMLElement, page: HTMLElement, opts: { ins
     cancelAnimationFrame(resizeFrame);
     resizeFrame = requestAnimationFrame(() => {
       resizeFrame = requestAnimationFrame(() => {
-        if (move || tooTall()) return;
+        if (move) return;
         const list = stops();
-        const end = list[list.length - 1] ?? 0;
-        if (scroller.scrollTop > end + 2 || index >= list.length) return;
-        scroller.scrollTop = list[index];
+        const own = list.filter((s) => s.slide === at.slide);
+        if (!own.length || scroller.scrollTop > list[list.length - 1].y + 2) return;
+        scroller.scrollTop = own[Math.min(at.step, own.length - 1)].y;
       });
     });
   });
   seen.observe(scroller);
 
-  index = nearest(scroller.scrollTop, stops());
+  const here = stops();
+  if (here.length) standOn(here, nearest(scroller.scrollTop, here));
   scroller.addEventListener("wheel", onWheel, { passive: false });
   scroller.addEventListener("scroll", onScroll, { passive: true });
   window.addEventListener("keydown", onKey);

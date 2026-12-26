@@ -435,6 +435,51 @@ test("no word from the service for a while: nobody counts as around, until it an
   assert.deepEqual(heard.at(-1), ["other"], "back, it says who is, whatever its revision says");
 });
 
+test("a wait that dies without a word: asked again at once, and nobody is taken for gone meanwhile", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const settle = async () => {
+    for (let i = 0; i < 60; i++) await Promise.resolve();
+  };
+  let asked = 0;
+  let dropLongPoll = () => undefined;
+  const heard = [];
+  const engine = createSyncEngine({
+    deviceId: "d",
+    async request(method, url) {
+      if (url.startsWith("/v1/changes")) {
+        asked += 1;
+        if (asked % 2 === 1) return { status: 200, body: { seq: asked, revs: { devices: 1 }, inbox: 0 } };
+        return new Promise((_, reject) => {
+          dropLongPoll = reject;
+        });
+      }
+      if (url === "/v1/devices") return { status: 200, body: { now: Date.now(), devices: [{ id: "other", updatedAt: Date.now(), doc: { name: "Other" } }] } };
+      return { status: 200, body: { rev: 0, doc: null } };
+    },
+    readPlaylists: () => toPlaylistDoc(null),
+    applyPlaylists: () => undefined,
+    readPlayback: () => null,
+    wantsPlayback: () => false,
+    adoptPlayback: () => undefined,
+    readPresence: () => ({ name: "d", kind: "computer", playing: false, positionMs: 0, durationMs: 0, track: null }),
+    applyDevices: (list) => heard.push(list.map((d) => d.id)),
+  });
+  t.after(() => engine.stop());
+  engine.start();
+  await settle();
+  // Another network, or the service started anew: the open question is never answered, and gives up after 35 s.
+  t.mock.timers.tick(35_000);
+  dropLongPoll(new Error("timeout"));
+  await settle();
+  assert.equal(asked, 2);
+  t.mock.timers.tick(500);
+  await settle();
+  assert.equal(asked, 4, "asked again right away, and heard");
+  t.mock.timers.tick(20_000);
+  await settle();
+  assert.ok(heard.every((list) => list.length === 1), JSON.stringify(heard));
+});
+
 test("a refused login isn't asked again at once", async (t) => {
   const statuses = [];
   const engine = createSyncEngine({

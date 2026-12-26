@@ -1,5 +1,5 @@
 import { Heart } from "lucide-react";
-import { useSettings } from "../stores/settings";
+import { useLikedPicture } from "../lib/likedPicture";
 
 /**
  * Liked Songs' own cover: a heart on a gradient of the accent colour — the
@@ -20,7 +20,7 @@ export function LikedCover({ className = "", heartClassName = "w-5 h-5" }: { cla
  * 2026-12-05), else the heart. An artist's liked songs keep the heart (LikedCover).
  */
 export function LikedListCover({ className = "", heartClassName = "w-5 h-5" }: { className?: string; heartClassName?: string }) {
-  const picture = useSettings((s) => s.likedCover);
+  const picture = useLikedPicture();
   if (!picture) return <LikedCover className={className} heartClassName={heartClassName} />;
   return (
     <span aria-hidden className={`relative block overflow-hidden bg-[#141418] ${className}`}>

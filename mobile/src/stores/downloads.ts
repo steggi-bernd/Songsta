@@ -15,7 +15,7 @@ import { readJson, writeJson } from "../storage";
 import { useConnection } from "./connection";
 import { useLibrary } from "./library";
 import { here, useSession } from "./session";
-import { T } from "../shared";
+import { errorWords, T } from "../shared";
 
 const FILE = "downloads.json";
 /** Handed over at a time: the native side works through them while timers here stand still in the background. */
@@ -345,7 +345,7 @@ async function handOver(): Promise<void> {
       patch(id, { job, fileName: plan.fileName, compact: plan.compact });
       running += 1;
     } catch (err) {
-      useDownloads.setState({ lastProblem: err instanceof Error ? err.message : T("The download didn't start") });
+      useDownloads.setState({ lastProblem: errorWords(err, T("The download didn't start")) });
       retry(id, song);
     }
   }
@@ -373,7 +373,7 @@ async function follow(): Promise<void> {
         void Player.downloadCancel(song.job);
         patch(id, { job: null, wantsWifi: false });
       } else if (row.status === "failed") {
-        useDownloads.setState({ lastProblem: row.problem || T("The download stopped") });
+        useDownloads.setState({ lastProblem: errorWords(row.problem, T("The download stopped")) });
         retry(id, song);
       }
       else if (row.status === "done") await finished(id, song);

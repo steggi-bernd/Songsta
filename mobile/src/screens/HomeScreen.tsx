@@ -16,14 +16,19 @@ import { tinted } from "../color";
 import { refreshEverything, whenTold } from "../refreshAll";
 import { GreetingTicker } from "../components/GreetingTicker";
 import { PullRefreshScroll } from "../components/PullRefresh";
-import { Card, CARD_SIZE, Chip, Cover, CoverGrid, LoadingBars, Shelf } from "../components/ui";
+import { useSongMenu } from "../components/SongMenu";
+import { useTileMenu, type Subject } from "../components/TileMenu";
+import { Card, CARD_SIZE, Chip, Cover, CoverGrid, LoadingBars, Shelf, useLikedPicture } from "../components/ui";
 import { splitCredits, type Track } from "../shared";
 import { useConnection } from "../stores/connection";
+import { useHeard } from "../stores/heard";
 import { useSession } from "../stores/session";
 import { useArtistPhoto, useCoverColor, useLibrary } from "../stores/library";
-import { playedSince, usePlayed } from "../stores/played";
+import { usePlayed } from "../stores/played";
 import { usePlayer } from "../stores/player";
-import { playlistTracks, usePlaylists } from "../stores/playlists";
+import { usePlaylists } from "../stores/playlists";
+import { feel } from "../stores/settings";
+import { factsOf, keyOfSubject, picturesOf, quickSubjects } from "../subjects";
 import { colors, PAGE_END } from "../theme";
 import { T } from "../shared";
 
@@ -36,9 +41,9 @@ function greeting(): string {
 
 type Filter = "all" | "mixes" | "albums";
 
-function Tile({ art, title, onPress }: { art: React.ReactNode; title: string; onPress: () => void }) {
+function Tile({ art, title, onPress, onLongPress }: { art: React.ReactNode; title: string; onPress: () => void; onLongPress: () => void }) {
   return (
-    <Pressable onPress={onPress} style={styles.tile}>
+    <Pressable onPress={onPress} onLongPress={onLongPress} style={styles.tile}>
       {art}
       <Text numberOfLines={2} style={styles.tileText}>
         {title}
@@ -46,6 +51,9 @@ function Tile({ art, title, onPress }: { art: React.ReactNode; title: string; on
     </Pressable>
   );
 }
+
+/** Held, everything here offers its menu (components/TileMenu.tsx). */
+const hold = (subject: Subject): void => useTileMenu.getState().open(subject);
 
 /** An artist's quick tile picture: their photo, round, inside the tile's square (as Spotify draws artists). */
 function ArtistTileArt({ name, thumb }: { name: string; thumb: string }) {
@@ -59,6 +67,8 @@ function ArtistTileArt({ name, thumb }: { name: string; thumb: string }) {
 
 /** Liked Songs' quick tile picture: the accent with a heart, as Your Library shows it. */
 function LikedTileArt() {
+  const picture = useLikedPicture();
+  if (picture) return <Cover uri={picture} size={56} radius={0} />;
   return (
     <View style={styles.likedArt}>
       <Heart size={24} color="#fff" fill="#fff" />
@@ -75,6 +85,7 @@ function ArtistCard({ name, thumb, plays }: { name: string; thumb: string; plays
       title={name}
       subtitle={`${plays} ${plays === 1 ? T("play") : T("plays")}`}
       onPress={() => nav.navigate("Artist", { name })}
+      onLongPress={() => hold({ kind: "artist", name })}
     />
   );
 }
@@ -93,6 +104,7 @@ export function HomeScreen() {
   const unreachable = useConnection((s) => s.reach === "offline");
   const hasServer = useSession((s) => !!s.session);
   const offline = unreachable && hasServer;
+  const heard = useHeard((s) => s.count > 0);
   const data = useLibrary((s) => s.data);
   // The songs as shown: album names, pictures and artists as edited, the same as on the computer.
   const tracks = useLibrary((s) => s.tracks);
@@ -127,48 +139,32 @@ export function HomeScreen() {
     };
   }, [data, tracks, albums, artists]);
 
-  // The quick tiles, as on Spotify: what was played from last (an album, a playlist, Liked Songs, an
-  // artist, a mix: stores/played.ts), not the albums of single songs; topped up with mixes and the
-  // albums that joined last.
-  const quick = useMemo(() => {
-    const tiles: { key: string; title: string; art: React.ReactNode; open: () => void }[] = [];
-    for (const key of playedSince(played, homeSince)) {
-      if (tiles.length >= 6) break;
-      if (key === "liked") {
-        tiles.push({ key, title: T("Liked Songs"), art: <LikedTileArt />, open: () => nav.navigate("Collection", { kind: "liked" }) });
-      } else if (key.startsWith("album:")) {
-        const a = albums.find((x) => `album:${x.key}` === key);
-        if (a) tiles.push({ key, title: a.title, art: <Cover uri={a.thumb} size={56} radius={0} />, open: () => nav.navigate("Album", { albumKey: a.key }) });
-      } else if (key.startsWith("artist:")) {
-        const name = key.slice("artist:".length);
-        const a = artists.find((x) => x.name.toLowerCase() === name);
-        if (a) tiles.push({ key, title: a.name, art: <ArtistTileArt name={a.name} thumb={a.thumb} />, open: () => nav.navigate("Artist", { name: a.name }) });
-      } else if (key.startsWith("playlist:")) {
-        const p = playlists.find((x) => `playlist:${x.id}` === key);
-        const songs = p ? playlistTracks(p) : [];
-        if (p && songs.length) tiles.push({ key, title: p.name, art: <CoverGrid tracks={songs} size={56} radius={0} />, open: () => nav.navigate("Collection", { kind: "playlist", id: p.id }) });
-      } else if (key.startsWith("mix:")) {
-        const m = mixes.find((x) => `mix:${x.id}` === key);
-        if (m) tiles.push({ key, title: m.title, art: <CoverGrid tracks={m.tracks} size={56} radius={0} />, open: () => nav.navigate("Collection", { kind: "mix", id: m.id }) });
-      }
-    }
-    for (const m of mixes) {
-      if (tiles.length >= 6) break;
-      if (tiles.some((t) => t.key === `mix:${m.id}`)) continue;
-      tiles.push({
-        key: `mix:${m.id}`,
-        title: m.title,
-        art: <CoverGrid tracks={m.tracks} size={56} radius={0} />,
-        open: () => nav.navigate("Collection", { kind: "mix", id: m.id }),
-      });
-    }
-    for (const a of recentlyAdded) {
-      if (tiles.length >= 6) break;
-      if (tiles.some((t) => t.key === `album:${a.key}`)) continue;
-      tiles.push({ key: `album:${a.key}`, title: a.title, art: <Cover uri={a.thumb} size={56} radius={0} />, open: () => nav.navigate("Album", { albumKey: a.key }) });
-    }
-    return tiles;
-  }, [played, homeSince, albums, artists, playlists, mixes, recentlyAdded, nav]);
+  // The quick tiles: what was played from last (subjects.ts), each with its page behind it.
+  const quick = useMemo(
+    () =>
+      quickSubjects(6).flatMap((subject) => {
+        const facts = factsOf(subject);
+        if (!facts) return [];
+        const page = (): void => {
+          if (subject.kind === "album") nav.navigate("Album", { albumKey: subject.key });
+          else if (subject.kind === "artist") nav.navigate("Artist", { name: subject.name });
+          else nav.navigate("Collection", subject);
+        };
+        const thumb = picturesOf(subject, facts.tracks)[0] ?? "";
+        const art =
+          subject.kind === "liked" ? (
+            <LikedTileArt />
+          ) : subject.kind === "album" ? (
+            <Cover uri={thumb} size={56} radius={0} />
+          ) : subject.kind === "artist" ? (
+            <ArtistTileArt name={subject.name} thumb={artists.find((a) => a.name === subject.name)?.thumb ?? ""} />
+          ) : (
+            <CoverGrid tracks={facts.tracks} size={56} radius={0} cover={subject.kind === "playlist" ? playlists.find((p) => p.id === subject.id)?.cover : undefined} />
+          );
+        return [{ key: keyOfSubject(subject), title: facts.title, art, open: page, subject }];
+      }),
+    [played, homeSince, albums, artists, playlists, mixes, nav]
+  );
 
   if (!loaded) {
     return (
@@ -186,6 +182,10 @@ export function HomeScreen() {
       title={t.title}
       subtitle={t.artist}
       onPress={() => playTracks(recentSongs, i, T("Recently played"))}
+      onLongPress={() => {
+        feel("press");
+        useSongMenu.getState().open(t);
+      }}
     />
   );
 
@@ -212,7 +212,7 @@ export function HomeScreen() {
       {offline && (
         <Pressable onPress={() => nav.navigate("Collection", { kind: "downloads" })} style={styles.offline}>
           <CloudOff size={16} color={colors.dim} />
-          <Text style={styles.offlineText}>{T("Your server is out of reach. Downloaded music plays.")}</Text>
+          <Text style={styles.offlineText}>{heard ? T("Your server is out of reach. Downloads and what you've heard lately play.") : T("Your server is out of reach. Downloaded music plays.")}</Text>
         </Pressable>
       )}
       {!!error && !data.tracks.length && <Text style={styles.error}>{error}</Text>}
@@ -221,7 +221,7 @@ export function HomeScreen() {
       {filter === "all" && (
         <View style={styles.tiles}>
           {quick.map((q) => (
-            <Tile key={q.key} art={q.art} title={q.title} onPress={q.open} />
+            <Tile key={q.key} art={q.art} title={q.title} onPress={q.open} onLongPress={() => hold(q.subject)} />
           ))}
         </View>
       )}
@@ -235,6 +235,7 @@ export function HomeScreen() {
               title={m.title}
               subtitle={m.subtitle}
               onPress={() => nav.navigate("Collection", { kind: "mix", id: m.id })}
+              onLongPress={() => hold({ kind: "mix", id: m.id })}
             />
           ))}
         </Shelf>
@@ -249,6 +250,7 @@ export function HomeScreen() {
               title={a.title}
               subtitle={`${a.year ? `${a.year} · ` : ""}${a.artist}`}
               onPress={() => nav.navigate("Album", { albumKey: a.key })}
+              onLongPress={() => hold({ kind: "album", key: a.key })}
             />
           ))}
         </Shelf>
@@ -278,7 +280,7 @@ const styles = StyleSheet.create({
   newVersionDot: { position: "absolute", right: 9, bottom: 9, width: 9, height: 9, borderRadius: 5, backgroundColor: colors.accent, borderWidth: 2, borderColor: colors.base },
   chips: { gap: 8, paddingHorizontal: 16, paddingBottom: 14 },
   error: { color: "#FF9D9D", fontSize: 14, marginHorizontal: 16, marginTop: 12 },
-  offline: { flexDirection: "row", alignItems: "center", gap: 8, marginHorizontal: 16, marginTop: 12 },
+  offline: { flexDirection: "row", alignItems: "center", gap: 8, marginHorizontal: 16, marginTop: 2, marginBottom: 14 },
   offlineText: { flexShrink: 1, color: colors.dim, fontSize: 13 },
   empty: { color: colors.dim, fontSize: 14, marginHorizontal: 16, marginTop: 12 },
   tiles: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 16 },

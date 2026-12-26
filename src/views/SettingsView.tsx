@@ -25,7 +25,6 @@ import {
   Heart,
   Image,
   Infinity as InfinityIcon,
-  KeyRound,
   Languages,
   Link2,
   ListChecks,
@@ -34,7 +33,6 @@ import {
   Music4,
   Palette,
   Power,
-  Radio,
   RefreshCw,
   Repeat,
   Server,
@@ -77,19 +75,24 @@ import { MediaAnalysis } from "../components/MediaAnalysis";
 import { PrivacyBlock } from "./PrivacySettings";
 import { HomeLinkGroup } from "./HomeLinkSettings";
 import { HomeProfilesGroup } from "./HomeProfilesSettings";
-import { ExtensionsBlock } from "./HomeAssistantView";
-import { EQ_BANDS, listOutputDevices } from "../lib/audio";
+import { ExtensionsBlock } from "./ExtensionsView";
+import { EQ_BANDS, listOutputDevices, reloadSong } from "../lib/audio";
+import { fmtBytes, plural } from "../lib/format";
+import { useAvailability } from "../stores/availability";
+import type { StreamSettings } from "../../electron/stream-library";
+import type { StreamQuality } from "../../electron/stream-quality";
 import type { OutputDeviceChoice } from "../lib/audio-output";
-import type { DiscordStatus } from "../../electron/discord";
 import type { StartupState } from "../../electron/startup";
-import { discordAppId, SONGSTA_DISCORD_APP_ID } from "../lib/discordPresence";
 import type { JellyfinStatus } from "../../electron/jellyfin";
 import type { SubsonicStatus } from "../../electron/subsonic";
 import { refreshHomeSync, searchSyncAgain, useHomeSync } from "../lib/homeSync";
 import { syncFavorites } from "../lib/serverSync";
 import type { SyncStatus } from "../lib/syncEngine";
 import { SYNC_UPDATE_COMMAND } from "../lib/syncService";
+import { countText } from "../lib/counts";
+import { errorWords } from "../lib/errorWords";
 import { LANGUAGES, storedLanguageChoice, storeLanguageChoice, T, textLocale, type LanguageChoice } from "../lib/i18n";
+import { replayWordLength } from "../lib/replayCopy";
 
 /** How this system installs FFmpeg, for the hint when it's missing. */
 const FFMPEG_INSTALL = isLinux ? "sudo apt install ffmpeg" : isMac ? "brew install ffmpeg" : "winget install ffmpeg";
@@ -139,117 +142,6 @@ function AlbumGenresRow() {
       trailing={<Switch checked={on && musicBrainz} disabled={!musicBrainz} onChange={setOn} />}
       onClick={musicBrainz ? () => setOn(!on) : undefined}
     />
-  );
-}
-
-const DISCORD_PORTAL = "https://discord.com/developers/applications";
-
-/**
- * Discord status (electron/discord.ts): the switch, the button, an application
- * of the user's own if they want another name than Songsta's, and how the
- * connection is doing, polled while the switch is on.
- */
-function DiscordGroup() {
-  const enabled = useSettings((s) => s.discordPresence);
-  const clientId = useSettings((s) => s.discordOwnAppId);
-  const setEnabled = useSettings((s) => s.setDiscordPresence);
-  const setClientId = useSettings((s) => s.setDiscordOwnAppId);
-  const button = useSettings((s) => s.discordButton);
-  const setButton = useSettings((s) => s.setDiscordButton);
-  const [status, setStatus] = useState<DiscordStatus | null>(null);
-  useEffect(() => {
-    const bridge = window.bytune;
-    if (!enabled || !bridge?.discordStatus) {
-      setStatus(null);
-      return;
-    }
-    let alive = true;
-    const poll = (): void => {
-      void bridge.discordStatus().then((s) => alive && setStatus(s)).catch(() => undefined);
-    };
-    poll();
-    const timer = window.setInterval(poll, 1500);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [enabled, clientId]);
-
-  const builtIn = !!SONGSTA_DISCORD_APP_ID;
-  // What the main process says (electron/discord.ts) comes in English; the known lines have their translation.
-  const said = status?.message ? T(status.message) : undefined;
-  const validId = /^\d{15,22}$/.test(discordAppId(clientId));
-  const subtitle = !enabled
-    ? T("Show the song playing now as your Discord status")
-    : !validId
-      ? T("Add your Application ID below to connect")
-      : status?.state === "connected"
-        ? `${status.user ? T("Connected as {user}", { user: status.user }) : T("Connected")} · ${said ?? T("shows while music plays")}`
-        : status?.state === "unavailable"
-          ? T("{message} — connects once Discord is open", { message: said ?? T("Discord isn't running") })
-          : status?.state === "error"
-            ? T("{message} — check the ID", { message: said ?? T("Discord refused the connection") })
-            : T("Connecting to Discord…");
-
-  return (
-    <SettingsGroup
-      header={T("Discord")}
-      footer={
-        builtIn
-          ? T("While Songsta runs on this computer, Discord also shows what plays on your other devices. Only the Discord app here gets title, artist and album. Covers come from MusicBrainz and iTunes, never from your server or your files.")
-          : `${T("Discord shows your application's name in “Listening to …”, so call it Songsta, for example.")} ${T("While Songsta runs on this computer, Discord also shows what plays on your other devices. Only the Discord app here gets title, artist and album. Covers come from MusicBrainz and iTunes, never from your server or your files.")}`
-      }
-    >
-      <SettingsRow
-        icon={Radio}
-        title={T("Discord status")}
-        subtitle={subtitle}
-        trailing={<Switch checked={enabled} onChange={setEnabled} />}
-        onClick={() => setEnabled(!enabled)}
-      />
-      {enabled && (
-        <>
-          <Divider />
-          <SettingsRow
-            icon={Link2}
-            title={T("Button to Songsta's page")}
-            subtitle={T("Others see a button under your status that leads to Songsta on GitHub")}
-            trailing={<Switch checked={button} onChange={setButton} />}
-            onClick={() => setButton(!button)}
-          />
-          <Divider />
-          <SettingsRow
-            icon={KeyRound}
-            title={builtIn ? T("Your own application") : T("Application ID")}
-            subtitle={builtIn ? T("Optional: its name shows instead of Songsta's") : T("From your application's General Information page")}
-            trailing={
-              <input
-                value={clientId}
-                onChange={(e) => setClientId(e.target.value)}
-                placeholder={builtIn ? T("Songsta's own") : T("e.g. 1234567890123456789")}
-                inputMode="numeric"
-                spellCheck={false}
-                aria-label={T("Discord Application ID")}
-                className={`w-56 h-9 px-3 rounded-lg bg-ink-hi/[0.05] border text-[13px] text-ink-hi tabular-nums placeholder:text-ink-faint outline-none focus:border-ink-hi/25 ${
-                  clientId && !validId ? "border-red-400/60" : "border-ink-hi/10"
-                }`}
-              />
-            }
-          />
-          {!builtIn && (
-            <>
-              <Divider />
-              <SettingsRow
-                icon={ExternalLink}
-                title={T("Create an application")}
-                subtitle={T("Discord Developer Portal → New Application → name it → copy its Application ID (free)")}
-                onClick={() => window.open(DISCORD_PORTAL, "_blank", "noopener,noreferrer")}
-              />
-            </>
-          )}
-        </>
-      )}
-    </SettingsGroup>
   );
 }
 
@@ -365,12 +257,12 @@ function ServerSyncGroup() {
                 setJf(s);
                 void syncFavorites().catch(() => undefined);
               })
-              .catch((err) => toast(err instanceof Error ? err.message : T("Couldn't save the user"), "error"));
+              .catch((err) => toast(errorWords(err, T("Couldn't save the user")), "error"));
           },
         }));
         ui.openContextMenu(rect.right, rect.bottom + 6, items, { alignRight: true });
       })
-      .catch((err) => toast(err instanceof Error ? err.message : T("Couldn't list the Jellyfin users"), "error"));
+      .catch((err) => toast(errorWords(err, T("Couldn't list the Jellyfin users")), "error"));
   };
 
   const editSyncAddress = (): void => {
@@ -383,7 +275,7 @@ function ServerSyncGroup() {
         void window.bytune
           ?.homeSyncSetAddress(value)
           .then(() => refreshHomeSync())
-          .catch((err) => toast(err instanceof Error ? err.message : T("That address doesn't work"), "error"));
+          .catch((err) => toast(errorWords(err, T("That address doesn't work")), "error"));
       },
     });
   };
@@ -729,6 +621,111 @@ function toggleDropdownAt(e: React.MouseEvent, items: MenuItem[]): void {
   ui.openContextMenu(rect.right, rect.bottom + 6, items, { alignRight: true });
 }
 
+const QUALITY_LABEL: Record<StreamQuality, string> = {
+  auto: T("Automatic"),
+  original: T("Original"),
+  high: T("High · 320 kbps"),
+  normal: T("Normal · 192 kbps"),
+  low: T("Data saver · 128 kbps"),
+};
+const QUALITY_LINE: Record<StreamQuality, string> = {
+  auto: T("The file itself, or a smaller copy when the connection is too slow for it"),
+  original: T("The files themselves, about 10 MB a minute for FLAC and more for Hi-Res"),
+  high: T("Your server makes MP3s, about 2.4 MB a minute"),
+  normal: T("Your server makes MP3s, about 1.4 MB a minute"),
+  low: T("Your server makes MP3s, about 1 MB a minute"),
+};
+
+/** Songs from Jellyfin or Navidrome: how good they come, and how much of what was heard stays here (electron/stream-library.ts). */
+function ServerSongsGroup() {
+  const connected = useAvailability((a) => a.jellyfinConnected || a.subsonicConnected);
+  const [at, setAt] = useState<StreamSettings | null>(null);
+  const openDialog = useUI((u) => u.openDialog);
+  useEffect(() => {
+    let alive = true;
+    const read = (): void => void window.bytune?.streamSettings().then((s) => alive && setAt(s), () => undefined);
+    read();
+    const off = window.bytune?.onStreamCacheChanged(read);
+    return () => {
+      alive = false;
+      off?.();
+    };
+  }, []);
+  if (!connected || !at) return null;
+  const size = (gb: number): string => (gb ? fmtBytes(gb * 1024 ** 3) : T("Off"));
+  const set = (next: { quality?: StreamQuality; gb?: number }): void => {
+    void window.bytune?.setStreamSettings(next).then((s) => {
+      setAt(s);
+      if (next.quality && next.quality !== at.quality) reloadSong();
+    });
+  };
+  const pickFolder = (usual: boolean): void => {
+    void window.bytune?.pickStreamFolder(usual).then(
+      (s) => s && setAt(s),
+      () => useUI.getState().toast(T("Songsta can't write to that folder"), "error")
+    );
+  };
+  return (
+    <SettingsGroup
+      header={T("From your server")}
+      footer={at.gb ? T("What you heard longest ago goes first when the space is used up. Downloads don't count and always stay.") : undefined}
+    >
+      <SettingsRow
+        icon={AudioLines}
+        title={T("Streaming quality")}
+        subtitle={QUALITY_LINE[at.quality]}
+        value={QUALITY_LABEL[at.quality]}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => toggleDropdownAt(e, qualityMenu(["auto", "original", "high", "normal", "low"], QUALITY_LABEL, at.quality, (quality) => set({ quality })))}
+      />
+      <Divider />
+      <SettingsRow
+        icon={Database}
+        title={T("Keep what you've heard")}
+        subtitle={T("Songs from the server stay on this computer: the next time they play at once, also while the server is away")}
+        value={size(at.gb)}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => toggleDropdownAt(e, at.sizes.map((gb) => ({ label: size(gb), icon: Check, iconClassName: gb === at.gb ? "text-accent" : "opacity-0", action: () => set({ gb }) })))}
+      />
+      {(at.gb > 0 || at.songs > 0) && (
+        <>
+          <Divider />
+          <SettingsRow
+            icon={FolderOpen}
+            title={T("Folder for these songs")}
+            subtitle={at.away ? T("Your folder's drive isn't there right now, so Songsta uses its own meanwhile") : at.folder}
+            value={at.chosen || at.away ? T("Your folder") : T("Songsta's folder")}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) =>
+              toggleDropdownAt(e, [
+                { label: T("Choose a folder…"), icon: FolderOpen, action: () => pickFolder(false) },
+                ...(at.chosen || at.away ? [{ label: T("Back to Songsta's folder"), icon: RefreshCw, action: () => pickFolder(true) }] : []),
+              ])
+            }
+          />
+          <Divider />
+          <SettingsRow
+            icon={Trash2}
+            title={T("Empty this storage")}
+            subtitle={at.songs ? T("{size} used by {count}", { size: fmtBytes(at.bytes), count: plural(at.songs, T("song"), T("songs")) }) : T("Nothing in it yet")}
+            onClick={
+              at.songs || at.bytes
+                ? () =>
+                    openDialog({
+                      title: T("Empty this storage?"),
+                      body: T("{count} go from this computer. They stay on your server and come back as you hear them.", { count: plural(at.songs, T("song"), T("songs")) }),
+                      confirmLabel: T("Empty this storage"),
+                      onConfirm: () => void window.bytune?.clearStreamCache().then(setAt),
+                    })
+                : undefined
+            }
+          />
+        </>
+      )}
+    </SettingsGroup>
+  );
+}
+
 /** Output device — routes playback to a specific speaker/headset via
     setSinkId. Chromium hides device labels until the page has held capture
     permission once, so the first menu open asks for it on explicit intent;
@@ -932,8 +929,8 @@ const CATEGORIES: { key: SettingsCategory; label: string; blurb: string; icon: L
   { key: "lyrics", label: T("Lyrics"), blurb: T("Lines that follow the song"), icon: MicVocal },
   { key: "display", label: T("Display"), blurb: T("Language, colours, and how the app moves"), icon: Palette },
   { key: "library", label: T("Library"), blurb: T("Your folders, your servers, and what fills the gaps"), icon: Library },
-  { key: "connections", label: T("Sync & devices"), blurb: T("Your other devices, receivers and TVs, and Discord"), icon: MonitorSmartphone },
-  { key: "extensions", label: T("Extensions"), blurb: T("What Songsta works with: Home Assistant, built in"), icon: Blocks },
+  { key: "connections", label: T("Sync & devices"), blurb: T("Your other devices, receivers and TVs"), icon: MonitorSmartphone },
+  { key: "extensions", label: T("Extensions"), blurb: T("Home Assistant, Discord, and plugins by others"), icon: Blocks },
   { key: "privacy", label: T("Network & privacy"), blurb: T("What may go out to the internet, what's kept here, and where"), icon: ShieldCheck },
   { key: "startup", label: T("Startup & updates"), blurb: T("When Songsta opens, and how it stays up to date"), icon: Rocket },
   { key: "data", label: T("Your data"), blurb: T("Your listening, backups, and a fresh start"), icon: Database },
@@ -1068,7 +1065,7 @@ function SettingsLayout({ blocks }: { blocks: Record<SettingsCategory, ReactNode
         }}
         placeholder={T("Search settings")}
         aria-label={T("Search settings")}
-        className="w-full h-10 pl-9 pr-9 rounded-full bg-panel border border-transparent text-[14px] text-ink-hi placeholder:text-ink-dim outline-none focus:border-ink-hi/25 transition-colors"
+        className={`w-full h-10 pl-9 ${searching ? "pr-9" : "pr-3"} text-ellipsis rounded-full bg-panel border border-transparent text-[14px] text-ink-hi placeholder:text-ink-dim outline-none focus:border-ink-hi/25 transition-colors`}
       />
       {searching && (
         <button
@@ -1127,8 +1124,11 @@ function SettingsLayout({ blocks }: { blocks: Record<SettingsCategory, ReactNode
           <section key={category.key} data-settings-category={category.label}>
             <div className={`relative overflow-hidden rounded-2xl ${narrow ? "mt-4" : "mt-3"}`}>
               <CoverStrip />
-              <div className="relative px-5 pt-[70px] pb-4">
-                <h2 className="font-display text-[40px] leading-none font-black tracking-[-0.04em] text-ink-hi">{category.label}</h2>
+              <div className="relative px-5 pt-[70px] pb-4" style={{ containerType: "inline-size" }}>
+                {/* As large as its longest word lets it be: "Erweiterungen" in a narrow window. */}
+                <h2 className="font-display leading-none font-black tracking-[-0.04em] text-ink-hi" style={{ fontSize: `min(40px, calc(100cqw / ${(replayWordLength(category.label) * 0.58).toFixed(2)}))` }}>
+                  {category.label}
+                </h2>
                 <p className="text-[13.5px] text-ink-dim mt-1.5">{category.blurb}</p>
               </div>
             </div>
@@ -1167,7 +1167,7 @@ export function SettingsView() {
   const refreshFolderSummary = async (): Promise<void> => {
     const lib = await window.bytune?.localLibrary();
     const n = lib?.folders?.length ?? 0;
-    setFolderSummary(n === 0 ? T("No folders imported yet") : T("{n} folders imported", { n }));
+    setFolderSummary(n === 0 ? T("No folders imported yet") : T("{folders} imported", { folders: countText(n, "folder") }));
   };
 
   useEffect(() => {
@@ -1182,13 +1182,13 @@ export function SettingsView() {
       toast(T("Importing folder…"), "info");
       const res = await window.bytune.addLibraryFolders([dir]);
       if (res.added.length === 0) {
-        setFolderSummary(T("{n} folders imported", { n: res.lib.folders.length }));
+        setFolderSummary(T("{folders} imported", { folders: countText(res.lib.folders.length, "folder") }));
         toast(T("That folder is already in your library"), "info");
         return;
       }
       s.setLocalMusicFolder(dir);
       await window.bytune.scanLibrary(s.filterNonMusicAudio);
-      setFolderSummary(`${res.lib.folders.length} folder${res.lib.folders.length === 1 ? "" : "s"} imported`);
+      setFolderSummary(T("{folders} imported", { folders: countText(res.lib.folders.length, "folder") }));
       toast(T("Local library scanned"), "success");
     } catch {
       toast(T("Couldn't import that folder"), "error");
@@ -1217,7 +1217,7 @@ export function SettingsView() {
       const res = await window.bytune.backupExport();
       if (res?.path) toast(T("Backup saved"), "success");
     } catch (err) {
-      toast(err instanceof Error ? err.message : T("Export failed"), "error");
+      toast(errorWords(err, T("Export failed")), "error");
     }
   };
 
@@ -1233,7 +1233,7 @@ export function SettingsView() {
         window.setTimeout(() => window.location.reload(), 900);
       }
     } catch (err) {
-      toast(err instanceof Error ? err.message : T("Import failed"), "error");
+      toast(errorWords(err, T("Import failed")), "error");
     }
   };
 
@@ -1344,6 +1344,7 @@ export function SettingsView() {
           onClick={() => s.setDontRepeatSuggestions(!s.dontRepeatSuggestions)}
         />
         </SettingsGroup>
+        <ServerSongsGroup />
       </>
     ),
     sound: (
@@ -1644,7 +1645,6 @@ export function SettingsView() {
           onClick={() => s.setSwitchOffDevices(!s.switchOffDevices)}
         />
         </SettingsGroup>
-        <DiscordGroup />
       </>
     ),
     extensions: <ExtensionsBlock />,
@@ -1691,7 +1691,7 @@ export function SettingsView() {
         <SettingsRow
           icon={FileUp}
           title={T("Export data")}
-          subtitle={T("Write a backup of your library and history")}
+          subtitle={T("Library, history, settings, your edits, corrected keys and skipped songs")}
           onClick={() => void exportData()}
         />
         <Divider />

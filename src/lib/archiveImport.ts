@@ -8,7 +8,7 @@ import { FolderOpen } from "lucide-react";
 import type { LocalFolderEntry } from "../../electron/local-library";
 import { useSettings } from "../stores/settings";
 import { useUI } from "../stores/ui";
-import { ipcErrorText } from "./ipcError";
+import { errorWords } from "./errorWords";
 import { T } from "./i18n";
 import { songCountStatus } from "./counts";
 import { dropPlaylist, exportTexts, isExportFile, isZip, openExports } from "./spotifyFiles";
@@ -61,7 +61,7 @@ export async function importPurchase(zipPath?: string, at?: { x: number; y: numb
       const album = res.folder.split(/[\\/]/).pop();
       ui.toast(songCountStatus("imported", res.songs, { album, name: folder.name }), "success");
     } catch (err) {
-      ui.toast(ipcErrorText(err, T("Couldn't import that archive")), "error");
+      ui.toast(errorWords(err, T("Couldn't import that archive")), "error");
     }
   };
   if (folders.length === 1) {

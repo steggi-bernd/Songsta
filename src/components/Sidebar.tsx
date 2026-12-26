@@ -10,14 +10,14 @@
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CoverStack } from "./ExploreGroups";
-import { ArrowUpDown, Check, ChevronDown, ChevronRight, Disc3, Folder, Library, FolderMinus, FolderPlus, Heart, ListEnd, ListMusic, ListPlus, Music2, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Play, Plus, Shuffle, Sparkles, Ungroup, User, Trash2 } from "lucide-react";
+import { ArrowUpDown, Check, ChevronDown, ChevronRight, Disc3, Folder, Library, FolderMinus, FolderPlus, Heart, ListMusic, ListPlus, Music2, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Play, Plus, Shuffle, Sparkles, Ungroup, Trash2 } from "lucide-react";
 import { newestFirst, useLibraryIndex, type LibAlbum } from "../lib/catalogIndex";
-import { arrangeGroups, filedByName, groupOf, newGroupId, newGroupName, withGroupNamed, withItemIn, withItemOut, withNewGroup, withoutGroup, type Group, type GroupPlace } from "../lib/libraryGroups";
+import { arrangeGroups, filedByName, groupOf, newGroupId, newGroupName, withGroupNamed, withItemIn, withItemOut, withNewGroup, type Group, type GroupPlace } from "../lib/libraryGroups";
 import { albumListKey, playlistListKey } from "../lib/keptLists";
 import { plural } from "../lib/format";
 import { bringIntoView } from "../lib/bringIntoView";
-import { useAlbumEditorRequest } from "./AlbumEditor";
-import { artistRoute, splitCredits } from "../lib/libraryTracks";
+import { addSongsTo, albumMenuItems, likedMenuItems, likeSongs, playlistTileItems, smartMenuItems } from "../lib/collectionMenu";
+import { deleteFolder, dissolveLibraryGroup } from "../lib/undo";
 import { RELEASE_LABEL } from "../lib/releases";
 import { isLoose } from "../lib/albumEdits";
 import { useAvailabilityCheck } from "../stores/availability";
@@ -27,16 +27,15 @@ import { useSettings, type LibraryOrder } from "../stores/settings";
 import { useLibraryOrder } from "../stores/libraryOrder";
 import { movePinned, orderRows } from "../lib/libraryOrder";
 import { useSmartPlaylists } from "../stores/smartPlaylists";
-import { useSmartEditor } from "./SmartPlaylistEditor";
 import { useUI, type MenuItem } from "../stores/ui";
 import { EqBars } from "./primitives";
 import { LikedListCover } from "./LikedCover";
 import { upgradeArtwork } from "../lib/artwork";
 import { CreateMenu } from "./CreateMenu";
-import { playlistFolderItems, playlistHeaderItems } from "../lib/trackActions";
 import { shuffleEverything } from "../lib/goingOn";
-import { beginCollectionDrag, beginPlaylistDrag, dragHasPlaylist, dragHasTrack, readPlaylist, readTrack } from "../lib/dnd";
+import { beginCollectionDrag, beginPlaylistDrag, dragHasPlaylist, draggedSeveral, dragHasTrack, readPlaylist, readTrack } from "../lib/dnd";
 import type { Track } from "../types";
+import { countText } from "../lib/counts";
 import { T } from "../lib/i18n";
 
 /* ============================================================ nav */
@@ -215,7 +214,7 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
   const likedRow: LibRow = {
     id: "__liked__",
     title: T("Liked Songs"),
-    subtitle: T("Playlist · {count} {value}", { count: liked.length, value: liked.length === 1 ? T("song") : T("songs") }),
+    subtitle: T("Playlist · {count}", { count: countText(liked.length, "song") }),
     thumb: liked[0]?.thumb,
     kind: "playlist",
     pinned: singlePinned("liked"),
@@ -224,7 +223,7 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
   const playlistRow = (p: (typeof playlists)[number], folderId?: string): LibRow => ({
     id: p.id,
     title: p.name,
-    subtitle: T("Playlist · {count} {value}", { count: p.tracks.length, value: p.tracks.length === 1 ? T("song") : T("songs") }),
+    subtitle: T("Playlist · {count}", { count: countText(p.tracks.length, "song") }),
     thumb: p.cover ?? p.artistThumb ?? p.tracks[0]?.thumb,
     kind: "playlist",
     folderId,
@@ -263,7 +262,7 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
   if (likedRow.pinned) top.push(likedRow);
   for (const sp of smartPlaylists) top.push({ id: sp.id, title: sp.name, subtitle: T("Smart playlist"), kind: "smart" });
   if (looseCount) {
-    top.push({ id: "__loose__", title: T("Songs without an album"), subtitle: `${looseCount} ${looseCount === 1 ? T("song") : T("songs")}`, kind: "loose" });
+    top.push({ id: "__loose__", title: T("Songs without an album"), subtitle: countText(looseCount, "song"), kind: "loose" });
   }
   const albumRow = (a: LibAlbum): LibRow => ({
     id: a.route,
@@ -356,12 +355,15 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
   };
 
   const toggleFolder = (id: string): void => {
+    const opens = !expanded.has(id);
     setExpanded((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+    // Opened at the list's foot, what's inside comes into view.
+    if (opens) requestAnimationFrame(() => document.querySelector(`[data-tray="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
   };
 
   /* ---------------------------------------------------------- drag & drop */
@@ -403,6 +405,14 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
     }
     setPulse(r.id);
     window.setTimeout(() => setPulse((cur) => (cur === r.id ? null : cur)), 650);
+  };
+
+  /** Several picked songs dropped on Liked Songs or on a playlist. */
+  const dropSeveralOn = (r: LibRow, tracks: Track[]): void => {
+    const playlist = playlists.find((p) => p.id === r.id);
+    if (r.id === "__liked__") likeSongs(tracks);
+    else if (playlist) addSongsTo(playlist, tracks);
+    pulseRow(r.id);
   };
 
   /* ---------------------------------------------------------- album groups */
@@ -478,15 +488,8 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
     if (drop === "join" && r.group) return putIn(r.group, key);
     const theirs = r.inGroup ? o.groups.find((g) => g.id === r.inGroup) : undefined;
     if (drop === "place" && theirs) return putIn(theirs, key, place);
-    if (drop !== "pair" || !r.itemKey) return;
-    const id = newGroupId();
-    const name = newGroupName(o.groups, groupName);
-    leaveFolder(key);
-    leaveFolder(r.itemKey);
-    o.setGroups(withNewGroup(o.groups, id, name, [r.itemKey, key]));
-    setExpanded((prev) => new Set(prev).add(`group:${id}`));
-    useUI.getState().toast(T("Made the group “{name}”", { name }), "success");
-    showGroup(id);
+    // A new group of the two: the name comes first (the user's wish, 2026-12-22), so it lands under it, not under "Group 3".
+    if (drop === "pair" && r.itemKey) askNewGroup([r.itemKey, key]);
   };
 
   /** An album's or a playlist's group entries: into a group (a new one or one there is), out of the one it's in. */
@@ -588,7 +591,8 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
       out.push(
         <div
           key={`tray-${id}`}
-          className={`animate-drawer-out space-y-0.5 rounded-xl ${collapsed ? "p-0.5" : "mx-1 mb-1 p-1"}`}
+          data-tray={`group:${id}`}
+          className={`animate-drawer-out space-y-0.5 rounded-xl ${collapsed ? "py-0.5" : "mx-1 mb-1 p-1"}`}
           style={{ transformOrigin: "top center", background: "rgba(0,0,0,0.38)", boxShadow: "inset 0 9px 16px -7px rgba(0,0,0,0.8), inset 0 0 0 1px rgb(var(--accent) / 0.18)" }}
         >
           {own.map(rowEl)}
@@ -735,7 +739,9 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
       e.stopPropagation();
       setDropHover(null);
       const track = readTrack(e);
-      if (track) dropTrackOn(r, track);
+      const several = draggedSeveral();
+      if (several) dropSeveralOn(r, several);
+      else if (track) dropTrackOn(r, track);
       return;
     }
     if (r.kind === "folder" && dragHasPlaylist(e)) {
@@ -811,11 +817,7 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
         {
           label: T("Dissolve group"),
           icon: Ungroup,
-          action: () => {
-            const o = useLibraryOrder.getState();
-            o.setGroups(withoutGroup(o.groups, group.id));
-            useUI.getState().toast(T("What was in “{name}” stands on its own again", { name: group.name }));
-          },
+          action: () => dissolveLibraryGroup(group),
         },
       ]);
       return;
@@ -824,51 +826,7 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
       const album = r.release;
       e.preventDefault();
       e.stopPropagation();
-      // Only songs that can play right now go into the queue.
-      const playable = album.tracks.filter((t) => available(t));
-      const none = playable.length === 0;
-      openContextMenu(e.clientX, e.clientY, [
-        { label: T("Play"), icon: Play, disabled: none, action: () => usePlayer.getState().playAll(playable) },
-        {
-          label: T("Shuffle"),
-          icon: Shuffle,
-          disabled: none,
-          action: () => {
-            usePlayer.setState({ shuffle: true });
-            usePlayer.getState().playAll(playable, true);
-          },
-        },
-        {
-          label: T("Add to queue"),
-          icon: ListEnd,
-          disabled: none,
-          action: () => {
-            usePlayer.getState().addToQueue(playable);
-            useUI.getState().toast(T("Added “{title}” to the queue", { title: album.title }));
-          },
-        },
-        {
-          label: isPinned(r) ? T("Unpin album") : T("Pin album"),
-          icon: isPinned(r) ? PinOff : Pin,
-          action: () => useLibraryOrder.getState().togglePin(r.id),
-        },
-        {
-          label: T("Edit album…"),
-          icon: Pencil,
-          action: () => {
-            useAlbumEditorRequest.setState({ key: album.key });
-            navigate({ name: "album", param: album.route });
-          },
-        },
-        ...groupItems(albumListKey(album.key)),
-        // One entry per credited artist — "A, B" are two artists, two pages.
-        ...splitCredits(album.artist).map((name, i, all) => ({
-          label: all.length === 1 ? T("Go to artist") : T("Go to {name}", { name }),
-          icon: User,
-          separatorBefore: i === 0,
-          action: () => navigate({ name: "artist", param: artistRoute(name) }),
-        })),
-      ]);
+      openContextMenu(e.clientX, e.clientY, albumMenuItems(album, groupItems(albumListKey(album.key))));
       return;
     }
     if (r.singleKey) {
@@ -876,7 +834,9 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
       e.stopPropagation();
       const pinned = singlePinned(r.singleKey);
       openContextMenu(e.clientX, e.clientY, [
+        ...likedMenuItems(),
         {
+          separatorBefore: true,
           label: pinned ? T("Unpin") : T("Pin to top"),
           icon: pinned ? PinOff : Pin,
           action: () => {
@@ -888,44 +848,17 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
       return;
     }
     if (r.kind === "smart") {
-      const sp = smartPlaylists.find((p) => p.id === r.id);
-      if (!sp) return;
       e.preventDefault();
       e.stopPropagation();
-      openContextMenu(e.clientX, e.clientY, [
-        {
-          label: isPinned(r) ? T("Unpin") : T("Pin to top"),
-          icon: isPinned(r) ? PinOff : Pin,
-          action: () => useLibraryOrder.getState().togglePin(r.id),
-        },
-        { label: T("Edit rules"), icon: Sparkles, action: () => useSmartEditor.getState().open(sp, false) },
-        {
-          label: T("Delete smart playlist"),
-          danger: true,
-          action: () => useSmartPlaylists.getState().remove(sp.id),
-        },
-      ]);
+      openContextMenu(e.clientX, e.clientY, smartMenuItems(r.id));
       return;
     }
-    if (r.kind === "playlist" && r.id !== "__liked__") {
+    if (r.kind === "playlist") {
       const playlist = playlists.find((p) => p.id === r.id);
       if (!playlist) return;
       e.preventDefault();
       e.stopPropagation();
-      openContextMenu(e.clientX, e.clientY, [
-        {
-          label: playlist.pinned ? T("Unpin playlist") : T("Pin playlist"),
-          // slashed pin = "currently pinned, click to undo" (Spotify's model)
-          icon: playlist.pinned ? PinOff : Pin,
-          action: () => {
-            if (playlist.pinned) unplace(playlist.id);
-            useLibrary.getState().togglePinPlaylist(playlist.id);
-          },
-        },
-        ...playlistHeaderItems(playlist),
-        ...playlistFolderItems(playlist),
-        ...groupItems(playlistListKey(playlist.id)),
-      ]);
+      openContextMenu(e.clientX, e.clientY, playlistTileItems(playlist, groupItems(playlistListKey(playlist.id))));
       return;
     }
     if (r.kind === "folder") {
@@ -948,7 +881,7 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
           label: T("Delete folder"),
           icon: Trash2,
           danger: true,
-          action: () => useLibrary.getState().deleteFolder(r.id),
+          action: () => deleteFolder(r.id),
         },
       ]);
     }
@@ -1005,12 +938,12 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
       className="relative flex-1 min-h-0 flex flex-col glass-pill rounded-2xl overflow-hidden shadow-pill"
       onContextMenu={onLibraryContextMenu}
     >
-      {/* Header. The fold button stands in one place, open or folded: on the
-          rail's centre line (39px in, under the logo), so the pointer needn't
-          move to fold and unfold. Open, the panel's name and the + follow it.
-          Nothing here may wrap: while the panel widens from the rail, a
-          wrapped "Your Library" grew the header and pushed every row down. */}
-      <div className="flex items-center pl-[19px] pr-4 pt-4 pb-2 whitespace-nowrap">
+      {/* Everything on the left stands on one line down the window, 44px in: the logo, this fold button,
+          the covers (open or folded) and the player bar's cover under them (the user, 2026-12-25). So the
+          covers don't move when the panel folds, and the pointer needn't either to unfold it again.
+          Nothing here may wrap: while the panel widens from the rail, a wrapped "Your Library" grew the
+          header and pushed every row down. */}
+      <div className="flex items-center pl-[15px] pr-3 pt-3.5 pb-2 whitespace-nowrap">
         <button
           onClick={() => setCollapsed(!collapsed)}
           title={collapsed ? T("Expand Your Library") : T("Collapse Your Library")}
@@ -1044,13 +977,13 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
           the library's own sign (the one the panel's header wore up to 1.6, easier to tell apart than a
           set of covers) and its counts. Folded, the sign stays on the rail. Can be switched off. */}
       {libraryField && (
-      <div className={collapsed ? "px-[9px] pb-1.5" : "px-[9px] pb-2.5"}>
+      <div className={collapsed ? "px-1.5 pb-1.5" : "px-1.5 pb-2.5"}>
         <button
           onClick={() => navigate({ name: "library" })}
           aria-current={onLibraryPage ? "page" : undefined}
           title={collapsed ? T("Your Library") : undefined}
           aria-label={collapsed ? T("Your Library") : undefined}
-          className={`group w-full flex items-center gap-3 rounded-xl text-left transition-colors ${collapsed ? "justify-center p-1.5" : "p-2 pr-3"} ${
+          className={`group w-full flex items-center gap-3 rounded-[10px] text-left transition-colors pl-[5px] ${collapsed ? "py-1.5 pr-[5px]" : "py-2 pr-3"} ${
             onLibraryPage ? "bg-accent/[0.16] shadow-[inset_0_0_0_1px_rgb(var(--accent)/0.45)]" : "bg-ink-hi/[0.05] hover:bg-ink-hi/[0.09]"
           }`}
         >
@@ -1077,7 +1010,7 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
       {/* Filter chips, Spotify's: one category at a time (a second click shows
           everything again); the sort button orders the albums. */}
       {!collapsed && (
-        <div className="flex items-center gap-2 px-4 pb-2 whitespace-nowrap">
+        <div className="flex items-center gap-2 pl-[11px] pr-3 pb-2 whitespace-nowrap">
           {(Object.keys(FILTER_LABEL) as LibFilter[]).map((k) => (
             <button
               key={k}
@@ -1108,12 +1041,10 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
         </div>
       )}
 
-      {/* The list keeps the scrollbar's room on both sides (scroll-center):
-          on one side only it pulled every cover off the rail's centre line.
-          Open, its 9px padding puts the covers' left edge at 36px (8px gap,
-          1px border, 10px scrollbar room, 9px, the row's 8px) — where the
-          logo above starts, as it does over the folded rail's centre. */}
-      <div className={`flex-1 min-h-0 overflow-y-auto scroll-center pb-2 pt-1 space-y-0.5 ${collapsed ? "" : "px-[9px]"}`}>
+      {/* The list keeps the scrollbar's room on both sides (scroll-center): on one side only it pulled
+          every cover off the rail's centre line. The covers' left edge is at 20px, open and folded (8px
+          gap, 1px border, 6px scrollbar room, the row's 5px), so their middle is the player cover's. */}
+      <div className="flex-1 min-h-0 overflow-y-auto scroll-center pb-2 pt-1 space-y-0.5">
         {rows.length === 0 && !collapsed ? (
           <div className="px-3 py-8 text-center text-[13px] text-ink-hi/55">{T("Nothing here yet — play a track to fill your library.")}</div>
         ) : (
@@ -1185,7 +1116,7 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
                 className={`group relative w-full flex items-center gap-3 rounded-lg text-left hover:bg-ink-hi/[0.05] active:bg-ink-hi/[0.09] transition-[background-color,transform,opacity] duration-150 ${
                   pinDrag === r.id || (dragsItem && itemDrag === r.itemKey) ? "opacity-40" : ""
                 } ${
-                  collapsed ? "justify-center p-1.5" : r.kind === "playlist" && r.folderId && !r.inGroup ? "p-2 pl-6" : "p-2"
+                  collapsed ? "px-[5px] py-1.5" : r.kind === "playlist" && r.folderId && !r.inGroup ? "py-2 pl-[21px] pr-2" : "py-2 pl-[5px] pr-2"
                 } ${dropHover === r.id ? "ring-2 ring-inset ring-accent/60 bg-ink-hi/[0.08] scale-[1.02]" : ""} ${
                   pulse === r.id ? "animate-drop-pulse" : ""
                 } ${r.available === false ? "opacity-40" : ""}`}
@@ -1289,7 +1220,7 @@ export function Sidebar() {
   const collapsed = useSettings((s) => s.sidebarCollapsed);
   return (
     <aside
-      className={`${collapsed ? "w-[80px]" : "w-[328px]"} shrink-0 flex flex-col min-h-0 transition-[width] duration-200 ease-out`}
+      className={`${collapsed ? "w-[72px]" : "w-[328px]"} shrink-0 flex flex-col min-h-0 transition-[width] duration-200 ease-out`}
     >
       <LibraryPill collapsed={collapsed} />
     </aside>

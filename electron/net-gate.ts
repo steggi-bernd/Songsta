@@ -6,6 +6,7 @@
  * for the connection log: when, which service, which address name. No paths, no queries, no tokens,
  * and nothing of it is written to disk.
  */
+import { AsyncLocalStorage } from "async_hooks";
 import type { Session } from "electron";
 import { hostsOf, judgeRequest, readPolicy, type NetPolicy } from "../src/lib/netServices";
 import * as persist from "./persist";
@@ -17,7 +18,7 @@ export interface PrivacyPolicy extends NetPolicy {
 
 export interface NetLogEntry {
   at: number;
-  /** a service's id, or "other" */
+  /** a service's id, a plugin's ("plugin:<id>"), or "other" */
   service: string;
   host: string;
   blocked: boolean;
@@ -115,6 +116,9 @@ function note(service: string, host: string, blocked: boolean): void {
   services.set(service, s);
 }
 
+/** Whose request it is, when it isn't Songsta's own: a plugin's (plugin-host.ts) is noted under its name. */
+export const asService = new AsyncLocalStorage<string>();
+
 /** Whether a request may go out; noted either way. */
 export function passes(url: string): boolean {
   const verdict = judgeRequest(url, privacy(), ownHosts());
@@ -123,7 +127,7 @@ export function passes(url: string): boolean {
     ownCount.last = Date.now();
     return true;
   }
-  note(verdict.kind === "service" ? verdict.service.id : "other", verdict.host, !verdict.allowed);
+  note(asService.getStore() ?? (verdict.kind === "service" ? verdict.service.id : "other"), verdict.host, !verdict.allowed);
   return verdict.allowed;
 }
 

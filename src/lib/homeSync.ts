@@ -22,9 +22,9 @@ import { useUI } from "../stores/ui";
 import type { Track } from "../types";
 import { sameIdFits, songFinder, toPlaylistDoc, toWireTrack, withSyncedDeletions, type PlaylistDoc, type WireTrack } from "./playlistSync";
 import { drawnSince, readRun } from "./queueAhead";
-import { lineEndOf } from "./queueCore";
+import { inOwnOrder, lineEndOf } from "./queueCore";
 import { applyEdits, createEntryBook, editsBetween, editsFromList, randomId, readOps, type EditPlayer, type QueueOp } from "./queueEntries";
-import { jumpTarget, lineInList, listAround, placeOf } from "./queueSections";
+import { branchesHere, jumpTarget, lineInList, listAround, placeOf } from "./queueSections";
 import { followClock, handOverToCast, takeBackFromCast } from "./audio";
 import { useCast } from "./cast";
 import { syncFavorites } from "./serverSync";
@@ -70,6 +70,8 @@ export interface FollowedDevice {
 
 interface HomeSyncState {
   status: SyncStatus;
+  /** this computer, as the other devices and the service know it */
+  deviceId: string;
   address: string | null;
   customAddress: string;
   needsUser: boolean;
@@ -102,6 +104,7 @@ export function likesOrderIds(order: readonly Track[]): ReadonlySet<string> {
 
 export const useHomeSync = create<HomeSyncState>(() => ({
   status: "off",
+  deviceId: "",
   address: null,
   customAddress: "",
   needsUser: false,
@@ -145,6 +148,12 @@ export const otherDevices = {
   takeHere: (_play?: boolean): void => undefined,
   /** A word for that device. */
   send: async (_id: string, _command: DeviceCommand): Promise<boolean> => false,
+  /** The same, and what came of it there ("done", "declined"…): null when that can't be told, "unsent" when it couldn't be left. */
+  ask: async (_id: string, _command: DeviceCommand): Promise<string | null> => "unsent",
+  /** The music shown here is about to go on at that device: shown there as soon as it does. */
+  showNext: (_id: string): void => undefined,
+  /** Where this computer stands, said at once instead of in a moment. */
+  sayNow: async (): Promise<void> => undefined,
   /** These songs from this one on that device, and this computer shows it: "Choose music" for a room (views/HomeAssistantView.tsx). */
   playOn: async (_id: string, _tracks: Track[], _start: number, _context?: string): Promise<boolean> => false,
   /** This computer plays its own music from here on; the device being followed goes on with its own. */
@@ -474,7 +483,7 @@ export function watchHomeSync(): () => void {
       // Shuffled there: back to the list's own order when shuffle goes off here.
       unshuffled: whole && note.shuffle && queue?.unshuffled ? queue.unshuffled.map(playableSong).filter((t): t is Track => !!t) : null,
       lineEnd: whole ? songs.slice(0, queue?.lineEnd ?? 0).filter(Boolean).length : 0,
-      branches: whole ? (queue?.branches ?? []) : [],
+      branches: whole ? branchesHere(queue?.branches, wires, songs) : [],
       // What came by itself there, and the run through the library: the music coming here goes on with it.
       drawn: whole && queue?.drawnFrom !== undefined ? songs.slice(queue.drawnFrom).flatMap((t) => (t ? [t.id] : [])) : [],
       run: whole ? readRun(queue?.run) : null,
@@ -500,12 +509,11 @@ export function watchHomeSync(): () => void {
     return true;
   }
 
+  /** Whether the app of the device followed can take that (syncEngine DEVICE_ABILITIES). */
+  const followedCan = (ability: string): boolean => !!followed && !!useHomeSync.getState().others.find((d) => d.id === followed?.id)?.presence.abilities?.includes(ability);
+
   /** Whether the device followed takes edits by entry, and its queue's entries are known here. */
-  function editable(): boolean {
-    if (!followed || !followedSession) return false;
-    const there = useHomeSync.getState().others.find((d) => d.id === followed?.id);
-    return !!there?.presence.abilities?.includes("edits");
-  }
+  const editable = (): boolean => !!followedSession && followedCan("edits");
 
   /**
    * Songs for the followed queue, with the ids they're to have there and here alike: the copy here and the
@@ -598,8 +606,16 @@ export function watchHomeSync(): () => void {
     },
     add: (tracks) => sendSongs(tracks, { action: "enqueue", next: true, ...named(tracks) }),
     jump: (track) => steerTo(usePlayer.getState().queue.indexOf(track)),
-    branchOff: (tracks, name) => sendSongs(tracks, { action: "branchOff", name, ...named(tracks) }),
+    branchOff: (tracks, name, order, ahead) =>
+      sendSongs(tracks, { action: "branchOff", name, ...(order ? { order: order.slice(0, LONGEST_LIST) } : {}), ...(ahead === undefined ? {} : { ahead }), ...named(tracks) }),
     cancelBranch: (name) => void (followed && engine?.sendCommand(followed.id, { action: "cancelBranch", name })),
+    mixBranch(name, on) {
+      if (!followed || !followedCan("branches")) return false;
+      void engine?.sendCommand(followed.id, { action: "mixBranch", name, on });
+      // What the store changes here right after, that device does by itself: no edit of the songs' places.
+      queueMicrotask(() => (sentIds = book.ids()));
+      return true;
+    },
     shuffle: (on) => void (followed && engine?.sendCommand(followed.id, { action: "shuffle", on })),
     repeat: (mode) => void (followed && engine?.sendCommand(followed.id, { action: "repeat", mode })),
     next() {
@@ -805,7 +821,12 @@ export function watchHomeSync(): () => void {
       }, Math.max(500, ownActivityAt + IDLE_BEFORE_TAKING_OVER_MS + 250 - Date.now()));
     }
     if (target) follow(target);
-    else if (followed) stopFollowing(false);
+    else if (followed) {
+      const { id } = followed;
+      stopFollowing(false);
+      // Nobody heard at all: the service is away, not the music. Back, it's shown there again at once, unless something started here.
+      if (!others.length) followNext = id;
+    }
   }
 
   /** This computer's queue, for edits made on another device (lib/queueEntries.ts). */
@@ -922,12 +943,19 @@ export function watchHomeSync(): () => void {
         player.replaceUpcoming(songs, command.line, keepFrom);
         break;
       }
-      case "branchOff":
+      case "branchOff": {
         nameSongs(command.tracks, command.entries);
-        player.branchOff(songsOf(command.tracks), command.name);
+        const sent = (command.tracks ?? []).map(playableSong);
+        const here = (t: Track | undefined): t is Track => !!t;
+        const at = typeof command.ahead === "number" ? player.index + Math.max(1, Math.round(command.ahead)) : undefined;
+        player.branchOff(inOwnOrder(sent, command.order).filter(here), command.name, at, command.order ? sent.filter(here) : undefined);
         break;
+      }
       case "cancelBranch":
         player.cancelBranch(command.name);
+        break;
+      case "mixBranch":
+        player.mixBranch(command.name, command.on === true);
         break;
       case "shuffle":
         if (player.shuffle !== command.on) player.toggleShuffle();
@@ -987,7 +1015,7 @@ export function watchHomeSync(): () => void {
     }
     homeService = info.home === true;
     serverKey = info.serverKey ?? null;
-    useHomeSync.setState({ address: info.address, customAddress: info.customAddress, needsUser: info.needsUser, linked: linked(), home: homeService });
+    useHomeSync.setState({ address: info.address, customAddress: info.customAddress, needsUser: info.needsUser, linked: linked(), home: homeService, deviceId: info.deviceId });
     device = { id: info.deviceId, name: info.deviceName };
     // A new address (another one entered, or away from home and back) is worth a look at once; nothing else is.
     const moved = info.address !== lookedAt;
@@ -1089,6 +1117,11 @@ export function watchHomeSync(): () => void {
       onService: hearService,
     });
     otherDevices.send = (id, command) => engine?.sendCommand(id, command) ?? Promise.resolve(false);
+    otherDevices.ask = (id, command) => engine?.sendEdit(id, command) ?? Promise.resolve("unsent");
+    otherDevices.showNext = (id) => {
+      followNext = id;
+    };
+    otherDevices.sayNow = () => engine?.presenceNow() ?? Promise.resolve();
     otherDevices.sendTo = async (id) => {
       const sent = (await engine?.handOver(id)) ?? false;
       if (sent) {

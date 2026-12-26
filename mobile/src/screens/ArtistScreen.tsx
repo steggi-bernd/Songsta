@@ -10,6 +10,7 @@ import { ChevronLeft, ChevronRight, Heart, Pause, Play, Shuffle } from "lucide-r
 import { useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useTileMenu } from "../components/TileMenu";
 import { Card, CARD_SIZE, Cover, Shelf, TrackRow, picture } from "../components/ui";
 import { artistAlbums, artistTracks, byPlays, fmtMinutes, likedAmong, plural, RELEASE_LABEL, type LibAlbum, type Track } from "../shared";
 import { likedSongIds, useArtistPhoto, useLibrary } from "../stores/library";
@@ -81,6 +82,7 @@ export function ArtistScreen() {
       title={a.title}
       subtitle={subtitle}
       onPress={() => nav.navigate("Album", { albumKey: a.key })}
+      onLongPress={() => useTileMenu.getState().open({ kind: "album", key: a.key })}
     />
   );
 

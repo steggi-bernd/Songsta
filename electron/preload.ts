@@ -1,7 +1,7 @@
 /** Preload — exposes a minimal, typed API to the renderer via contextBridge. */
 import type { UpdateState } from "../src/lib/newVersion";
 import type { HomeLinkStatus } from "./home-link";
-import type { HomeSyncInfo } from "./home-sync";
+import type { HaClient, HomeSyncInfo } from "./home-sync";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { Track } from "../src/types";
 import type { DiscordStatus } from "./discord";
@@ -20,6 +20,11 @@ import type { SoundStatus } from "./sound-library";
 import type { PassageMode } from "./passage-analysis";
 import type { AcousticGenre } from "./acoustic-genre";
 import type { PassageResults, PassageSource, PassageStatus } from "./passage-worker";
+import type { StreamSettings } from "./stream-library";
+import type { StreamQuality } from "./stream-quality";
+import type { PluginNote, PluginNow, PluginSong } from "./plugin-host";
+import type { PluginOffer } from "./plugin-store";
+import type { PluginShown, PluginsShown } from "./plugins";
 
 // The PiP window loads this same preload but its scope requests are rejected
 // by design (main-window-only handler) — an eager invoke there would leave an
@@ -52,6 +57,7 @@ const api = {
   playbackEvent: (event: { type: string; track?: unknown; positionSec: number; playedSec: number; deltaMs: number }) =>
     ipcRenderer.send("playback:event", event),
   statsSummary: (period: string) => ipcRenderer.invoke("stats:summary", period),
+  statsRolling: (period: string, back: number) => ipcRenderer.invoke("stats:rolling", period, back) as Promise<import("../src/lib/replayWindow").RollingSummary>,
   replayRead: (server: string, name: string, owner?: string) => ipcRenderer.invoke("stats:replay-read", server, name, owner) as Promise<import("../src/lib/replayStats").ReplaySnapshot>,
   replayTake: (server: string, doc: unknown, ownId: string) => ipcRenderer.invoke("stats:replay-take", server, doc, ownId) as Promise<boolean>,
   replayKeepHere: (server: string) => ipcRenderer.invoke("stats:replay-keep", server) as Promise<void>,
@@ -81,8 +87,25 @@ const api = {
   localTrackUrl: (id: string) => ipcRenderer.invoke("library:trackurl", id),
   /** Why localTrackUrl answered null: "missing" | "ffmpeg-missing" | "transcode-failed". */
   localTrackError: (id: string) => ipcRenderer.invoke("library:trackerror", id) as Promise<string | null>,
+  /** The player couldn't read the song's file: the address of a copy written anew, or null (electron/repaired.ts). */
+  repairTrack: (id: string, seconds: number) => ipcRenderer.invoke("library:repair", id, seconds) as Promise<string | null>,
   /** A passage preview may start soon (Song DNA's open card): the passage scan gives way on the server's line for a moment (server-line.ts). */
   holdServerLine: () => ipcRenderer.send("server-line:hold"),
+  /** Songs from the server: their quality, and how much of what was heard stays on the disk (electron/stream-library.ts). */
+  streamSettings: () => ipcRenderer.invoke("stream:settings") as Promise<StreamSettings>,
+  setStreamSettings: (next: { quality?: StreamQuality; gb?: number }) => ipcRenderer.invoke("stream:set", next) as Promise<StreamSettings>,
+  clearStreamCache: () => ipcRenderer.invoke("stream:clear") as Promise<StreamSettings>,
+  /** Another folder for those songs, asked for in a dialog; `usual`: back to Songsta's own. Null: nothing chosen. */
+  pickStreamFolder: (usual = false) => ipcRenderer.invoke("stream:folder", usual) as Promise<StreamSettings | null>,
+  /** Server songs that play without the server. */
+  cachedSongs: () => ipcRenderer.invoke("stream:songs") as Promise<string[]>,
+  /** The queue's next songs, loaded while the one before plays. */
+  prepareSongs: (ids: string[]) => ipcRenderer.send("stream:prepare", ids),
+  onStreamCacheChanged: (fn: () => void) => {
+    const on = (): void => fn();
+    ipcRenderer.on("stream:changed", on);
+    return () => void ipcRenderer.removeListener("stream:changed", on);
+  },
   /** FFmpeg (needed for AIFF, ALAC, WMA, WavPack, APE, DSD): where it is and which version. */
   ffmpegStatus: (recheck = false) =>
     ipcRenderer.invoke("ffmpeg:status", recheck) as Promise<{ path: string | null; version: string | null }>,
@@ -249,6 +272,10 @@ const api = {
   /** Home Assistant's Songsta integration: a code it links with ({ code, until }), and unlinking */
   homeSyncHaPair: () => ipcRenderer.invoke("homeSync:haPair") as Promise<{ status: number; body: any }>,
   homeSyncHaUnlink: () => ipcRenderer.invoke("homeSync:haUnlink") as Promise<{ status: number; body: any }>,
+  /** keys for other systems (Settings → Extensions → Home Assistant → Other systems); a new one comes back this once */
+  homeSyncHaClients: () => ipcRenderer.invoke("homeSync:haClients") as Promise<HaClient[]>,
+  homeSyncHaMakeClient: (name: string, control: boolean) => ipcRenderer.invoke("homeSync:haMakeClient", name, control) as Promise<{ id: string; key: string }>,
+  homeSyncHaDropClient: (id: string) => ipcRenderer.invoke("homeSync:haDropClient", id) as Promise<HaClient[]>,
   // Phones at home without a sync service: this computer runs one for them (home-link.ts)
   homeLinkStatus: () => ipcRenderer.invoke("homeLink:status") as Promise<HomeLinkStatus>,
   homeLinkSetEnabled: (on: boolean) => ipcRenderer.invoke("homeLink:setEnabled", on) as Promise<HomeLinkStatus>,
@@ -366,6 +393,44 @@ const api = {
   updateState: () => ipcRenderer.invoke("update:state") as Promise<UpdateState>,
   startUpdate: () => ipcRenderer.invoke("update:start") as Promise<void>,
   installUpdate: () => ipcRenderer.invoke("update:install") as Promise<void>,
+
+  /** Plugins (Settings → Extensions; electron/plugins.ts). */
+  plugins: {
+    list: () => ipcRenderer.invoke("plugins:list") as Promise<PluginsShown>,
+    /** the same, once Songsta's list and newer versions were looked for */
+    refresh: () => ipcRenderer.invoke("plugins:refresh") as Promise<PluginsShown>,
+    look: (where: { listed: string } | { github: string }) => ipcRenderer.invoke("plugins:look", where) as Promise<PluginOffer>,
+    pickFolder: () => ipcRenderer.invoke("plugins:pick") as Promise<PluginOffer | null>,
+    install: (ticket: string) => ipcRenderer.invoke("plugins:install", ticket) as Promise<PluginShown>,
+    update: (id: string) => ipcRenderer.invoke("plugins:update", id) as Promise<{ installed: PluginShown | null; offer: PluginOffer | null }>,
+    remove: (id: string) => ipcRenderer.invoke("plugins:remove", id) as Promise<void>,
+    setOn: (id: string, on: boolean) => ipcRenderer.invoke("plugins:on", id, on) as Promise<void>,
+    setValue: (id: string, key: string, value: string | boolean) => ipcRenderer.invoke("plugins:value", id, key, value) as Promise<void>,
+    press: (id: string, key: string) => ipcRenderer.invoke("plugins:button", id, key) as Promise<void>,
+    notes: () => ipcRenderer.invoke("plugins:notes") as Promise<PluginNote[]>,
+    clearNotes: () => ipcRenderer.invoke("plugins:clearNotes") as Promise<void>,
+    menu: (id: string, key: string, song: PluginSong) => ipcRenderer.send("plugins:menu", id, key, song),
+    playing: (now: PluginNow | null) => ipcRenderer.send("plugins:playing", now),
+    language: (language: string) => ipcRenderer.send("plugins:language", language),
+    onChanged: (callback: () => void) => {
+      const listener = (): void => callback();
+      ipcRenderer.on("plugins:changed", listener);
+      return () => ipcRenderer.removeListener("plugins:changed", listener);
+    },
+    /** A plugin asks for something only the page knows or can do (src/lib/pluginBridge.ts); what comes back answers it. */
+    onAsk: (answer: (what: string, args: unknown[]) => unknown) => {
+      const listener = (_e: unknown, n: number, what: string, args: unknown[]): void => {
+        void Promise.resolve()
+          .then(() => answer(what, args))
+          .then(
+            (value) => ipcRenderer.send("plugins:answer", n, { value }),
+            (err: unknown) => ipcRenderer.send("plugins:answer", n, { error: err instanceof Error ? err.message : String(err) })
+          );
+      };
+      ipcRenderer.on("plugins:ask", listener as never);
+      return () => ipcRenderer.removeListener("plugins:ask", listener as never);
+    },
+  },
   onUpdateState: (callback: (state: UpdateState) => void) => {
     const listener = (_e: unknown, state: UpdateState): void => callback(state);
     ipcRenderer.on("update:state", listener as never);

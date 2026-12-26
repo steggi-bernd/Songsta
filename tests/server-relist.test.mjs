@@ -130,7 +130,7 @@ const servers = await build({
           loader: "js",
           contents: {
             electron: `export const app = { getPath: () => ${JSON.stringify(os.tmpdir())} };`,
-            persist: "export const readData = (n) => globalThis.__store.get(n) ?? null; export const writeData = async (n, v) => { globalThis.__store.set(n, v); };",
+            persist: "export const readData = (n) => globalThis.__store.get(n) ?? null; export const readKept = (n) => readData(n); export const writeData = async (n, v) => { globalThis.__store.set(n, v); };",
             secrets: "export const sealSecret = (s) => 'sealed:' + s; export const openSecret = (s) => (typeof s === 'string' && s.startsWith('sealed:') ? s.slice(7) : '');",
           }[a.path],
         }));

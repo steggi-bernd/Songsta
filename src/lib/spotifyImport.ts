@@ -23,8 +23,9 @@
  *  - "missing": nothing like it in the library — the shopping list
  */
 import type { Track } from "../types";
-import { foldTag, titleKey } from "./duplicates";
+import { foldTag } from "./duplicates";
 import { creditedArtists, splitCredits } from "./libraryTracks";
+import { errorWords } from "./errorWords";
 import { T } from "./i18n";
 import { recordingIndex, recordingTitle, replacementRecording } from "./recordingMatch";
 
@@ -385,7 +386,7 @@ export function readExportFiles(
     try {
       for (const list of parsePlaylistExport(file.text, file.name)) playlists.push({ ...list, fileName: file.name });
     } catch (err) {
-      errors.push({ name: file.name, message: err instanceof Error ? err.message : String(err) });
+      errors.push({ name: file.name, message: errorWords(err, T("Couldn't read that file.")) });
     }
   }
   return { playlists, liked, errors };

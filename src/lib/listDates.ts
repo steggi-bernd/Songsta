@@ -19,6 +19,7 @@ import { useLibrary } from "../stores/library";
 import { useSpotifyImport } from "../stores/spotifyImport";
 import type { Track } from "../types";
 import { storage } from "./persist";
+import { takeBack } from "./savedState";
 import { rowsOf } from "./playlistRecovery";
 import type { SpotifyEntry } from "./spotifyImport";
 
@@ -70,7 +71,7 @@ export const useListDatesStore = create<ListDatesState>()(
         if (next !== get().dates) set({ dates: next });
       },
     }),
-    { name: "list-dates", storage: createJSONStorage(() => storage), version: 1 }
+    { name: "list-dates", storage: createJSONStorage(() => storage), version: 1, merge: takeBack }
   )
 );
 

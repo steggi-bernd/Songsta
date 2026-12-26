@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getPlaybackPosition } from "../lib/audio";
 import { sungLines } from "../lib/lrc";
+import { lineAt, lineStarts, wordSpans, wordWindow } from "../lib/lyricTiming";
 import { LYRICS_LOADING_LINES, pickLyricsLine } from "../lib/lyricsPhrases";
 import { hasCyrillic, toLatin } from "../lib/transliterate";
 import { usePlayer } from "../stores/player";
@@ -64,36 +65,6 @@ function lineSizeClass(variant: LyricsVariant): string {
     default:
       return "font-display text-[24px] leading-[1.4] tracking-[-0.02em] font-extrabold";
   }
-}
-
-/**
- * Word sweep spans, sanitised into the line's own time window.
- *
- * Providers emit backing-vocal words that start *before* the line activates
- * (they'd light the moment the line does and stay lit for its whole duration)
- * and degenerate zero-length spans (they'd pop fully lit at their start).
- * Both are repaired here: spans that are sane get clamped into the line
- * window, anything else falls back to an even distribution across it.
- */
-function resolveWordSpans(
-  words: SyncedLyricWord[],
-  t0: number,
-  t1: number,
-): Array<{ start: number; end: number }> {
-  const n = words.length || 1;
-  const sane =
-    words.length > 0 &&
-    words.every((w) => w.end > w.start && w.start >= t0 - 0.25 && w.end <= t1 + 0.5);
-  if (sane) {
-    return words.map((w) => ({
-      start: Math.max(t0, w.start),
-      end: Math.min(t1, Math.max(w.start + 0.04, w.end)),
-    }));
-  }
-  return words.map((_, i) => ({
-    start: t0 + ((t1 - t0) * i) / n,
-    end: t0 + ((t1 - t0) * (i + 1)) / n,
-  }));
 }
 
 /** Karaoke sweep across one line's words; re-renders at rAF rate. */
@@ -259,23 +230,19 @@ export function LyricsView({
   // a second, and a line could come a quarter second late on top of what its lead makes up for.
   // A new value only when the line changes, so the lines draw anew once a line, not ten times a second.
   const playing = usePlayer((s) => s.playing);
+  // Each line's moment: a lead before the voice comes in, not while the line before is still sung (lib/lyricTiming.ts).
+  const starts = useMemo(() => (lines ? lineStarts(lines) : null), [lines]);
   const [activeIndex, setActiveIndex] = useState(-1);
   useEffect(() => {
     const look = (): void => {
-      if (!lines) return setActiveIndex(-1);
-      const now = playing ? getPlaybackPosition() : position;
-      let idx = -1;
-      for (let i = 0; i < lines.length; i++) {
-        if (lines[i].time <= now + 0.35) idx = i;
-        else break;
-      }
-      setActiveIndex(idx);
+      if (!starts) return setActiveIndex(-1);
+      setActiveIndex(lineAt(starts, playing ? getPlaybackPosition() : position));
     };
     look();
-    if (!playing || !lines) return;
+    if (!playing || !starts) return;
     const timer = window.setInterval(look, 100);
     return () => window.clearInterval(timer);
-  }, [playing, lines, position]);
+  }, [playing, starts, position]);
 
   // Keep the active line on its anchor. Runs on lyrics load too — at mount
   // the layout isn't measured yet, so the first attempt needs a frame first.
@@ -418,18 +385,12 @@ export function LyricsView({
 
             const wordSynced = active && (line.words?.length ?? 0) > 0;
 
-            // The sweep window is the line's own slice of the song: from its
-            // start to the next line (or the last word's end, whichever is
-            // sooner). Word spans are sanitised against it before rendering.
+            // The sweep window is the line's own slice of the song, up to its last word's
+            // end; each word keeps its own time, only odd ones are shared out (lib/lyricTiming.ts).
             let spans: Array<{ start: number; end: number }> = [];
             if (wordSynced && line.words) {
-              const ws = line.words;
-              const nextTime = lines?.[i + 1]?.time;
-              let t1 = nextTime ?? line.time + 4;
-              const lastEnd = ws[ws.length - 1].end;
-              if (lastEnd > line.time) t1 = Math.min(t1, Math.max(lastEnd, line.time + 1));
-              if (t1 <= line.time) t1 = line.time + 3;
-              spans = resolveWordSpans(ws, line.time, t1);
+              const [t0, t1] = wordWindow(line, lines?.[i + 1]?.time);
+              spans = wordSpans(line.words, t0, t1);
             }
 
             return (

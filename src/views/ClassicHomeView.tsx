@@ -17,7 +17,8 @@ import { useLibraryMixes } from "../components/MixGallery";
 import { useCatalog, useFreshPlayCounts } from "../stores/catalog";
 import { useLibrary } from "../stores/library";
 import { usePlayer } from "../stores/player";
-import { useUI } from "../stores/ui";
+import { useUI, type MenuItem } from "../stores/ui";
+import { albumMenuItems, songsMenuItems } from "../lib/collectionMenu";
 import type { Track } from "../types";
 import { T } from "../lib/i18n";
 
@@ -126,13 +127,14 @@ export function ClassicHomeView() {
   }
 
   // Quick access: recent albums first, topped up with mixes.
-  const quick: { id: string; title: string; thumb?: string; art?: React.ReactNode; open: () => void; play: () => void }[] = [
+  const quick: { id: string; title: string; thumb?: string; art?: React.ReactNode; open: () => void; play: () => void; menu: () => MenuItem[] }[] = [
     ...recentAlbums.map((a) => ({
       id: a.key,
       title: a.title,
       thumb: a.thumb,
       open: () => navigate({ name: "album", param: a.route }),
       play: () => usePlayer.getState().playAll(a.tracks),
+      menu: () => albumMenuItems(a),
     })),
     ...mixes.map((m) => ({
       id: m.id,
@@ -141,6 +143,7 @@ export function ClassicHomeView() {
       art: <CoverCollage tracks={m.tracks} className="w-16 h-16" />,
       open: () => navigate({ name: "mix", param: m.id }),
       play: () => usePlayer.getState().playAll(m.tracks),
+      menu: () => songsMenuItems(m.tracks, m.title),
     })),
   ].slice(0, 8);
 
@@ -151,7 +154,7 @@ export function ClassicHomeView() {
         {/* As many columns as the panel has room for, four at most: the tiles' titles stay readable. */}
         <div className="grid grid-cols-[repeat(auto-fill,minmax(max(240px,calc(25%-8px)),1fr))] gap-2.5">
           {quick.map((q) => (
-            <QuickTile key={q.id} title={q.title} thumb={q.thumb} art={q.art} onOpen={q.open} onPlay={q.play} />
+            <QuickTile key={q.id} title={q.title} thumb={q.thumb} art={q.art} onOpen={q.open} onPlay={q.play} menu={q.menu} />
           ))}
         </div>
       </section>

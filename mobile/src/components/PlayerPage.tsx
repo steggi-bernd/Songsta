@@ -12,13 +12,15 @@ import { PanResponder, PixelRatio, Pressable, StyleSheet, Text, View, type Gestu
 import { useSafeAreaFrame, useSafeAreaInsets } from "react-native-safe-area-context";
 import Player, { type SoundOutput } from "../../modules/media3-player";
 import { tinted } from "../color";
-import { useLyricLine, useLyrics } from "../lyrics";
+import { useLyrics } from "../lyrics";
+import { useLyricLine } from "../lyricLine";
 import { albumKeyOf, playingFrom } from "../playingFrom";
 import { playingNow } from "../quality";
 import { describePlayback, fmtTime, type Track } from "../shared";
 import { useCoverColor, useLibrary } from "../stores/library";
 import { listName, usePlayer } from "../stores/player";
 import { usePlaylists } from "../stores/playlists";
+import { useRoomsAlong } from "../stores/rooms";
 import { feel } from "../stores/settings";
 import { colors, qualityColors } from "../theme";
 import { Marquee } from "./Marquee";
@@ -171,6 +173,7 @@ export function PlayerPage({
   const opened = useRef(false);
   if (expanded) opened.current = true;
   const lyrics = useLyrics(opened.current ? track : undefined);
+  const roomsAlong = useRoomsAlong();
 
   if (!track) return null;
   const titleWidth = width - SIDE * 2 - LIKE_ROOM + 9;
@@ -178,8 +181,9 @@ export function PlayerPage({
   const from = atRandom ? { ...listed, label: T("Autoplay"), name: T("At random from your library") } : listed;
   const playing = playingNow(stream, format);
   const OutputIcon = device ? (device.tv ? Tv : Speaker) : remote ? (remote.kind === "computer" ? Laptop : remote.kind === "room" ? Speaker : Smartphone) : OUTPUT_ICON[output.kind];
-  const outputColor = !device && !remote && output.kind === "phone" ? colors.ink : colors.accent;
-  const outputName = device?.name ?? remote?.name ?? output.name;
+  const outputColor = !device && !remote && !roomsAlong && output.kind === "phone" ? colors.ink : colors.accent;
+  const playedOn = device?.name ?? remote?.name ?? output.name;
+  const outputName = roomsAlong ? `${playedOn || T("This phone")} + ${roomsAlong}` : playedOn;
 
   return (
     <>
@@ -275,7 +279,7 @@ export function PlayerPage({
           </View>
 
           <View style={styles.bottomRow}>
-            <Pressable onPress={() => nav.navigate("Devices")} accessibilityLabel={T("Playing on {value}. Choose where the sound goes", { value: outputName || T("this phone") })} style={styles.device}>
+            <Pressable onPress={() => nav.navigate("Devices")} accessibilityLabel={`${playedOn ? T("Playing on {name}", { name: outputName }) : [T("Playing on this phone"), roomsAlong].filter(Boolean).join(" + ")}. ${T("Choose where the sound goes")}`} style={styles.device}>
               <OutputIcon size={20} color={outputColor} />
               {!!outputName && (
                 <Text numberOfLines={1} style={[styles.deviceName, { color: outputColor }]}>

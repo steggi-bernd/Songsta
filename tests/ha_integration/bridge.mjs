@@ -8,6 +8,7 @@
  *   withdraw <entity>    → { players }         and taken back
  *   status               → the link as the apps see it (GET /v1/ha)
  *   unlink               → { ok }              Songsta disconnects Home Assistant
+ *   computer             → { ok }              a computer plays QA song 2 of its queue, a minute in (to be taken over)
  *   exit
  */
 import fs from "node:fs";
@@ -25,7 +26,8 @@ const songs = [
   { id: "2".repeat(32), title: "QA song 2", album: "QA Album" },
   { id: "3".repeat(32), title: "Evening Tide", album: "Night Ferry" },
 ];
-const items = songs.map((s, i) => ({ Id: s.id, Type: "Audio", Name: s.title, Artists: ["QA Artist"], AlbumArtist: "QA Artist", Album: s.album, IndexNumber: i + 1, RunTimeTicks: 180 * 10_000_000 }));
+const items = songs.map((s, i) => ({ Id: s.id, Type: "Audio", Name: s.title, Artists: ["QA Artist"], AlbumArtist: "QA Artist", Album: s.album, IndexNumber: i + 1, RunTimeTicks: 180 * 10_000_000, Genres: [s.album === "Night Ferry" ? "Jazz" : "Rock"] }));
+const genres = [{ Id: "g".repeat(32), Name: "Jazz" }, { Id: "h".repeat(32), Name: "Rock" }];
 const wire = (s) => ({ id: `jf:${s.id}`, title: s.title, artist: "QA Artist", album: s.album, duration: 180 });
 
 const jellyfin = http.createServer((req, res) => {
@@ -40,7 +42,13 @@ const jellyfin = http.createServer((req, res) => {
   if (url.pathname === "/Items") {
     const term = (url.searchParams.get("searchTerm") ?? "").toLowerCase();
     const ids = url.searchParams.get("Ids");
-    const found = items.filter((i) => (!term || i.Name.toLowerCase().includes(term)) && (!ids || ids.split(",").includes(i.Id)));
+    const genre = url.searchParams.get("Genres");
+    const found = items.filter((i) => (!term || i.Name.toLowerCase().includes(term)) && (!ids || ids.split(",").includes(i.Id)) && (!genre || i.Genres.includes(genre)));
+    return send(200, { Items: found, TotalRecordCount: found.length });
+  }
+  if (url.pathname === "/MusicGenres") {
+    const term = (url.searchParams.get("searchTerm") ?? "").toLowerCase();
+    const found = genres.filter((g) => g.Name.toLowerCase().includes(term));
     return send(200, { Items: found, TotalRecordCount: found.length });
   }
   if (url.pathname.includes("/Audio/") || url.pathname.includes("/Images/")) {
@@ -92,6 +100,12 @@ for await (const line of lines) {
     else if (word === "withdraw") out((await ask("PUT", `/v1/ha/players/${arg}`, { on: false })).body);
     else if (word === "status") out((await ask("GET", "/v1/ha")).body);
     else if (word === "unlink") out((await ask("DELETE", "/v1/ha/link")).body);
+    else if (word === "computer") {
+      // As a computer's app says where it stands: its queue, and the song in it it plays.
+      await seed("queue", { rev: 0, doc: { id: "q-computer", tracks: songs.map(wire), context: "QA Album" } });
+      await seed("position", { rev: 0, doc: { device: { id: "computer-1", name: "Computer" }, at: Date.now(), queueId: "q-computer", place: 1, track: wire(songs[1]), positionMs: 60_000, playing: true } });
+      out({ ok: true });
+    }
     else if (word === "exit") break;
   } catch (err) {
     out({ error: String(err?.message ?? err) });

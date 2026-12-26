@@ -17,6 +17,7 @@ import * as subsonic from "./subsonic";
 import { setHomeLinkLogin } from "./home-link-login";
 import { createHomeLink, homeLinkAuthorization, HOME_LINK_PORT, newHomeLinkState, type HomeLink, type HomeLinkState, type PairingOffer } from "./home-link-server";
 import * as persist from "./persist";
+import { songStore } from "./song-store";
 
 const STORE = "home-link";
 
@@ -93,8 +94,11 @@ function tell(): void {
  * Only songs of the library: an id names a song, never a path.
  */
 async function serveFile(id: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
-  if (id.startsWith("local:")) {
-    const file = locallib.localStreamPath(id);
+  // A server song heard before lies here too (stream-library.ts).
+  const kept = id.startsWith("local:") ? null : songStore()?.whole(id);
+  if (id.startsWith("local:") || kept) {
+    if (!kept) await locallib.lookForSong(id);
+    const file = kept?.file ?? locallib.localStreamPath(id);
     if (!file) return false;
     const size = (await fs.promises.stat(file)).size;
     const range = byteRange(req.headers.range, size);
@@ -103,7 +107,7 @@ async function serveFile(id: string, req: IncomingMessage, res: ServerResponse):
       return true;
     }
     res.writeHead(range.partial ? 206 : 200, {
-      "Content-Type": mimeOf(path.extname(file), "application/octet-stream"),
+      "Content-Type": kept?.type || mimeOf(path.extname(file), "application/octet-stream"),
       "Content-Length": String(range.end - range.start + 1),
       "Accept-Ranges": "bytes",
       ...(range.partial ? { "Content-Range": `bytes ${range.start}-${range.end}/${size}` } : {}),
@@ -182,22 +186,24 @@ export function start(): void {
   });
 }
 
-export function stop(): void {
+/** Settled once what the devices said last is on the disk. */
+export function stop(): Promise<void> {
   const was = link;
   link = null;
   running = false;
   setHomeLinkLogin(null);
-  if (!was) return;
+  if (!was) return Promise.resolve();
   was.closePairing();
   was.server.close();
   // Long polls would hold it open; everything on disk is already whole.
   was.server.closeAllConnections();
+  return was.rest().catch((err) => console.warn("[home-link] not all kept:", err instanceof Error ? err.message : err));
 }
 
 export function setEnabled(on: boolean): HomeLinkStatus {
   save({ ...read(), enabled: on });
   if (on) start();
-  else stop();
+  else void stop();
   return status();
 }
 

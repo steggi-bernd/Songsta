@@ -3,22 +3,40 @@ import { app } from "electron";
 import * as fs from "fs";
 import * as path from "path";
 
+/** The folder that's there and in order; asked for at every read and write, a thousand times at a start. */
+let ready = "";
 function dataDir(): string {
   const dir = path.join(app.getPath("userData"), "data");
-  fs.mkdirSync(dir, { recursive: true });
-  recoverRestore(dir);
+  if (dir !== ready || !fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+    recoverRestore(dir);
+    ready = dir;
+  }
   sweepTmpFiles(dir);
   return dir;
 }
 
 const RESTORE_JOURNAL = ".restore-rollback.json";
 const validRestoreName = (name: string): boolean => name === "listens.jsonl" || /^[a-zA-Z0-9_-]+\.json$/.test(name);
+function readJournal(journal: string): { name: string; before: string | null }[] | null {
+  try {
+    const entries = JSON.parse(fs.readFileSync(journal, "utf8"));
+    const whole = Array.isArray(entries) && entries.every((e) => e && validRestoreName(String(e.name)) && (e.before === null || typeof e.before === "string"));
+    return whole ? entries : null;
+  } catch {
+    return null;
+  }
+}
 /** A killed multi-file import is rolled back before any store is read again. */
 function recoverRestore(dir: string): void {
   const journal = path.join(dir, RESTORE_JOURNAL);
   if (!fs.existsSync(journal)) return;
-  const entries = JSON.parse(fs.readFileSync(journal, "utf8")) as { name: string; before: string | null }[];
-  if (!Array.isArray(entries) || entries.some(e => !e || !validRestoreName(e.name) || (e.before !== null && typeof e.before !== "string"))) throw new Error("Invalid backup recovery journal");
+  const entries = readJournal(journal);
+  if (!entries) {
+    // Damaged (a power cut in just that moment): what the import had written by then stays. The app has to start.
+    fs.renameSync(journal, `${journal}.damaged`);
+    return;
+  }
   for (const { name, before } of entries) {
     const file = path.join(dir, name), tmp = `${file}.restore.tmp`;
     if (before === null) fs.rmSync(file, { force: true });
@@ -39,6 +57,8 @@ export async function replaceDataFiles(files: Record<string, string>): Promise<v
       fs.writeFileSync(tmp, text, "utf8");
     }
     const nextJournal = `${journal}.tmp`; staged.push(nextJournal);
+    // Looked for by the next one who asks for the folder, should putting it back fail as well.
+    ready = "";
     fs.writeFileSync(nextJournal, JSON.stringify(before), "utf8"); fs.renameSync(nextJournal, journal);
     for (const name of Object.keys(files)) fs.renameSync(`${path.join(dir, name)}.restore.tmp`, path.join(dir, name));
     fs.unlinkSync(journal);
@@ -90,6 +110,42 @@ export function readData(name: string): unknown {
   }
 }
 
+const KEEP_MS = 60_000;
+const kept = new Map<string, { stamp: string; data: unknown; end: NodeJS.Timeout }>();
+
+/**
+ * A big store that's asked for again and again (a server's song list, several MB, several times at every song's
+ * start): read once and kept while its file stays the same one, let go of after a minute without a question. What
+ * comes back is shared, so nobody changes it.
+ */
+export function readKept(name: string): unknown {
+  const file = path.join(dataDir(), `${safeName(name)}.json`);
+  const had = kept.get(file);
+  if (had) clearTimeout(had.end);
+  kept.delete(file);
+  let stamp: string;
+  try {
+    // Every write puts a new file in its place (writeAtomic).
+    const at = fs.statSync(file);
+    stamp = `${at.ino}:${at.mtimeMs}:${at.size}`;
+  } catch {
+    return null;
+  }
+  const data = had?.stamp === stamp ? had.data : readData(name);
+  // Nothing in it, or it couldn't be read just now (a virus scanner holds it): looked at again next time.
+  if (data === null) return null;
+  const end = setTimeout(() => kept.delete(file), KEEP_MS);
+  end.unref?.();
+  kept.set(file, { stamp, data, end });
+  return data;
+}
+
+/**
+ * On the disk itself before it takes the old one's place: after a power cut Windows kept the new name and lost what
+ * was in it, playlists and all. Where the player stands is written every two seconds and goes without.
+ */
+const WRITTEN_ALL_THE_TIME = new Set(["player.json", "window.json", "pip-rect.json"]);
+
 /**
  * Rename can lose a race with file-system filters (antivirus) on Windows —
  * retry briefly, then fall back to an in-place write so data is never lost.
@@ -99,7 +155,7 @@ async function writeAtomic(file: string, json: string, current: () => boolean): 
   const tmp = `${file}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   activeTemps.add(tmp);
   try {
-    await fs.promises.writeFile(tmp, json, "utf-8");
+    await fs.promises.writeFile(tmp, json, { encoding: "utf-8", flush: !WRITTEN_ALL_THE_TIME.has(path.basename(file)) });
     for (let attempt = 0; attempt < 4; attempt++) {
       if (!current()) return;
       try {
@@ -165,7 +221,7 @@ export function writeDataSync(name: string, data: unknown): void {
   syncVersions.set(file, (syncVersions.get(file) ?? 0) + 1);
   const tmp = `${file}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   try {
-    fs.writeFileSync(tmp, json, "utf-8");
+    fs.writeFileSync(tmp, json, { encoding: "utf-8", flush: true });
     try {
       fs.renameSync(tmp, file);
     } catch {
@@ -233,10 +289,13 @@ export async function resetAppData(): Promise<void> {
         "key-edits",
         "genre-edits",
         "own-profile",
+        "song-cache",
+        "plugins",
+        "plugin-log",
       ]);
       // Enumerate after draining so every ownership archive is accounted for.
       for (const f of fs.readdirSync(dir)) {
-        if (f.startsWith("owner-") && f.endsWith(".json")) names.add(f.slice(0, -5));
+        if ((f.startsWith("owner-") || f.startsWith("plugin-")) && f.endsWith(".json")) names.add(f.slice(0, -5));
       }
       for (const name of names) {
         try {
@@ -251,6 +310,7 @@ export async function resetAppData(): Promise<void> {
       // recoverable on disk.
       await fs.promises.rm(path.join(dir, "backups"), { recursive: true, force: true });
       await fs.promises.rm(path.join(app.getPath("userData"), "local-art"), { recursive: true, force: true });
+      await fs.promises.rm(path.join(app.getPath("userData"), "plugins"), { recursive: true, force: true });
     } finally {
       // Invalidate every async write captured before the reset. They must
       // not resurrect pre-reset content; new writes are accepted again.

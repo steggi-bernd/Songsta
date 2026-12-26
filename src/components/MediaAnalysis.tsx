@@ -183,7 +183,7 @@ export function MediaAnalysis({ quiet, bare }: { quiet?: boolean; bare?: boolean
         <AudioLines className="w-[22px] h-[22px] shrink-0 text-ink-hi mt-0.5" />
         <div className="min-w-0 flex-1">
           <div className="text-[14px] text-ink-hi">{T("Media analysis")}</div>
-          {!quiet && <div className="text-[12.5px] text-ink-dim mt-0.5 leading-snug">{T("Tempo, key and energy of every song, measured once on this computer: for Klingt wie, mixes that flow and smooth transitions. Server songs are measured from a short stretch your server makes.")}</div>}
+          {!quiet && <div className="text-[12.5px] text-ink-dim mt-0.5 leading-snug">{T("Tempo, key and energy of every song, measured once on this computer: for Song DNA, mixes that flow and smooth transitions. Server songs are measured from a short stretch your server makes.")}</div>}
           <div className="text-[13px] text-ink-hi/90 mt-2 leading-snug" aria-live="polite">{line}</div>
           {a.started && !finished && a.total > 0 && (
             <div className="mt-3 h-1.5 rounded-full bg-ink-hi/[0.1] overflow-hidden" role="progressbar" aria-valuemin={0} aria-valuemax={a.total} aria-valuenow={a.done}>

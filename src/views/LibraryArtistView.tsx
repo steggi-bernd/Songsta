@@ -37,6 +37,8 @@ import { sameSong, useCatalog, useFreshPlayCounts } from "../stores/catalog";
 import { usePlayer } from "../stores/player";
 import { tintHoverHandlers, useUI } from "../stores/ui";
 import type { Track } from "../types";
+import { countText } from "../lib/counts";
+import { factsText } from "../lib/aboutTexts";
 import { T } from "../lib/i18n";
 
 /**
@@ -129,7 +131,7 @@ function DiscographyRelease({ album }: { album: LibAlbum }) {
           </button>
           <div className="text-[14px] text-ink-dim mt-1">
             {RELEASE_LABEL[album.kind]}
-            {album.year ? ` · ${album.year}` : ""} · {album.tracks.length} {album.tracks.length === 1 ? T("song") : T("songs")},{" "}
+            {album.year ? ` · ${album.year}` : ""} · {countText(album.tracks.length, "song")},{" "}
             {fmtLength(album.duration)}
           </div>
           <div className="mt-3">
@@ -206,8 +208,8 @@ export function LibraryArtistView({ param }: { param: string }) {
   // The banner: the artist's sharpest picture, else a cover (lib/artistBanner.ts).
   const banner = bannerCandidates({ picture, genius: images, photo: about?.thumb ?? null, covers: [own[0]?.thumb, songs[0]?.thumb] });
   const counts = [
-    byType.albums.length ? `${byType.albums.length} ${byType.albums.length === 1 ? T("album") : T("albums")}` : null,
-    byType.eps.length ? `${byType.eps.length} ${byType.eps.length === 1 ? "single or EP" : "singles & EPs"}` : null,
+    byType.albums.length ? countText(byType.albums.length, "album") : null,
+    byType.eps.length ? countText(byType.eps.length, "single or EP") : null,
   ].filter(Boolean);
   const filters = (Object.keys(DISC_FILTER_LABEL) as DiscFilter[]).filter(
     (f) => f === "all" || own.some((a) => inFilter(a, f))
@@ -227,7 +229,7 @@ export function LibraryArtistView({ param }: { param: string }) {
             {name}
           </h1>
           <div className="text-[15px] text-white/85 mt-4">
-            {T("{count} {value}{value2} in your library", { count: songs.length, value: songs.length === 1 ? T("song") : T("songs"), value2: counts.length > 0 ? ` · ${counts.join(" · ")}` : "" })}{about?.facts && <span className="text-white/65"> · {about.facts}</span>}
+            {T("{count} in your library", { count: [countText(songs.length, "song"), ...counts].join(" · ") })}{about?.facts && <span className="text-white/65"> · {factsText(about.facts)}</span>}
           </div>
         </div>
       </header>
@@ -242,7 +244,7 @@ export function LibraryArtistView({ param }: { param: string }) {
           {(yours.top ?? songs[0]) && (
             <button
               onClick={() => navigate({ name: "soundslike", param: (yours.top ?? songs[0]).id })}
-              title={T("Songs that sound like theirs, by tempo and key")}
+              title={T("Songs that share passages with theirs, or go with them by tempo and key")}
               className="inline-flex items-center gap-2 h-9 px-4 rounded-full bg-ink-hi/[0.07] hover:bg-ink-hi/[0.12] text-[13.5px] font-semibold text-ink-hi transition-colors max-w-full"
             >
               <AudioWaveform className="w-4 h-4 shrink-0" />
@@ -296,7 +298,7 @@ export function LibraryArtistView({ param }: { param: string }) {
               <span className="min-w-0 flex-1">
                 <span className="block text-[15px] font-semibold text-ink-hi truncate">{T("Liked songs")}</span>
                 <span className="block text-[13px] text-ink-dim truncate mt-0.5">
-                  {T("{count} {value} by {name}", { count: likedHere.length, value: likedHere.length === 1 ? T("song") : T("songs"), name })}
+                  {T("{count} by {name}", { count: countText(likedHere.length, "song"), name })}
                 </span>
               </span>
               <ChevronRight className="w-5 h-5 shrink-0 text-ink-dim group-hover:text-ink-hi transition-colors" />
@@ -344,10 +346,10 @@ export function LibraryArtistView({ param }: { param: string }) {
           )}
 
           {about?.description && (
-            <section className="max-w-[860px]">
+            <section className="by-width max-w-[860px]">
               <h2 className="section-title text-[21px] mb-4">{T("About")}</h2>
-              <div className="rounded-2xl bg-ink-hi/[0.04] overflow-hidden flex flex-col md:flex-row">
-                {about.thumb && <img src={about.thumb} alt="" className="md:w-[280px] h-[220px] md:h-auto object-cover object-top" />}
+              <div className="about-card rounded-2xl bg-ink-hi/[0.04] overflow-hidden">
+                {about.thumb && <img src={about.thumb} alt="" className="object-cover object-top" />}
                 <div className="p-6 min-w-0">
                   {about.genres.length > 0 && <div className="text-[13px] text-ink-dim mb-3">{about.genres.join(" · ")}</div>}
                   <p className="text-[15px] leading-relaxed text-ink-hi/85 whitespace-pre-line">{about.description}</p>

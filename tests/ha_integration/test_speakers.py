@@ -16,7 +16,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.setup import async_setup_component
 
-from test_songsta import KITCHEN, Bridge, FakeSpeaker, bridge, fake_flow, link, speakers, until  # noqa: F401
+from test_songsta import BEDROOM, KITCHEN, Bridge, FakeSpeaker, bridge, fake_flow, link, speakers, until  # noqa: F401
 
 RADIO = "http://radio.example/stream.mp3"
 
@@ -111,13 +111,45 @@ async def test_a_speaker_taken_back_stops(hass: HomeAssistant, bridge: Bridge, c
     await until(hass, lambda: hass.states.get(room_id).state == "playing", "the room playing")
 
     await hass.async_add_executor_job(bridge.say, f"withdraw {KITCHEN}")
-    await until(hass, lambda: speaker.calls[-1] == ("stop",), "the speaker stopped")
+    await until(hass, lambda: speaker.calls[-2:] == [("stop",), ("volume", 0.3)], "the speaker stopped, as loud as it was before")
     await until(hass, lambda: registry.async_get(room_id) is None and devices.async_get(device_id) is None, "the Songsta player gone")
 
     # Given again: it's back without a restart.
     await hass.async_add_executor_job(bridge.say, f"release {KITCHEN}")
     await until(hass, lambda: (s := hass.states.get(room_id)) and s.state != "unavailable", "the Songsta player back")
     assert "Error doing job" not in caplog.text and "Task exception" not in caplog.text
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.enable_socket
+async def test_paused_before_the_receiver_is_up(hass: HomeAssistant, bridge: Bridge) -> None:  # noqa: F811
+    """A receiver that was off takes a while to come up. Paused meanwhile, the song doesn't begin; played after all, it does."""
+    for component in ("homeassistant", "intent", "conversation", "media_player"):
+        assert await async_setup_component(hass, component, {})
+    denon = (await speakers(hass))[BEDROOM]
+    entry = await link(hass, bridge)
+    await hass.async_add_executor_job(bridge.say, f"release {BEDROOM}")
+    room_id = await until(
+        hass,
+        lambda: er.async_get(hass).async_get_entity_id("media_player", "songsta", f"{entry.entry_id}-{BEDROOM}"),
+        "the Songsta player",
+    )
+
+    async def comes_up() -> None:
+        denon.calls.append(("turn_on",))
+
+    denon.async_turn_on = comes_up
+    await hass.services.async_call("songsta", "play", {"entity_id": room_id, "what": "Lange Abende"}, blocking=True)
+    await until(hass, lambda: ("turn_on",) in denon.calls, "the receiver switched on")
+    await hass.services.async_call("media_player", "media_pause", {"entity_id": room_id}, blocking=True)
+    await asyncio.sleep(0.2)
+    denon._attr_state = MediaPlayerState.IDLE
+    denon.async_write_ha_state()
+    await asyncio.sleep(1.5)
+    assert songs(denon) == [] and hass.states.get(room_id).state == "paused"
+    await hass.services.async_call("media_player", "media_play", {"entity_id": room_id}, blocking=True)
+    await until(hass, lambda: hass.states.get(room_id).state == "playing", "the room playing")
+    assert songs(denon) == ["Evening Tide"]
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 

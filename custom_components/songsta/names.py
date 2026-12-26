@@ -23,10 +23,10 @@ _PART = re.compile(
 
 
 def plain(value: str) -> str:
-    """Small letters, no accents, no punctuation."""
+    """Small letters of any script, no accents, no punctuation."""
     text = str(value or "").lower().replace("ß", "ss")
-    text = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
-    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+    text = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.category(c).startswith("M"))
+    return re.sub(r"[\W_]+", " ", text).strip()
 
 
 def asked(value: str) -> str:

@@ -18,10 +18,15 @@ import { albumKeyOf, leadArtist } from "./libraryCore";
 
 const DAY = 86_400_000;
 
-/** A number in [0, 1) for a text: the same text, the same number; close texts land far apart. */
-export function seededUnit(text: string): number {
-  let h = 2166136261;
+/** A text's sum, to go on with from another text's. */
+function sumOf(text: string, from = 2166136261): number {
+  let h = from;
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  return h;
+}
+/** A number in [0, 1) for a sum: close ones land far apart. */
+function unitOf(sum: number): number {
+  let h = sum;
   h ^= h >>> 16;
   h = Math.imul(h, 0x85ebca6b);
   h ^= h >>> 13;
@@ -30,10 +35,12 @@ export function seededUnit(text: string): number {
   return (h >>> 0) / 4294967296;
 }
 
+/** A number in [0, 1) for a text: the same text, the same number; close texts land far apart. */
+export const seededUnit = (text: string): number => unitOf(sumOf(text));
+
 /** Numbers in [0, 1) one after another from a seed: a shuffle that comes out the same for the same seed. */
 export function seededRandom(seedText: string): () => number {
-  let seed = 2166136261;
-  for (let i = 0; i < seedText.length; i++) seed = Math.imul(seed ^ seedText.charCodeAt(i), 16777619);
+  let seed = sumOf(seedText);
   return () => {
     seed = (seed + 0x6d2b79f5) | 0;
     let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
@@ -55,10 +62,19 @@ export interface Liveliness {
   liked?: (t: Track) => boolean;
   /** when today began, ms: songs heard the days before rest a little; today's own plays don't, so a mix holds through the day */
   dayStart?: number;
+  /** the weights worked out so far, for several mixes drawn from the same songs */
+  weights?: Map<Track, number>;
 }
 
 /** How much a song is wanted in today's mix, about 0.2 to 3.4. */
 export function songWeight(t: Track, live: Liveliness = {}): number {
+  const known = live.weights?.get(t);
+  if (known !== undefined) return known;
+  const w = weigh(t, live);
+  live.weights?.set(t, w);
+  return w;
+}
+function weigh(t: Track, live: Liveliness): number {
   const c = live.counts?.[t.id];
   const plays = c?.plays ?? 0;
   let w = plays > 0 ? 1 + Math.min(1, Math.log2(1 + plays) / 4) : 1.15;
@@ -115,14 +131,42 @@ export function takeVaried<T extends Track>(ordered: Iterable<T>, size: number, 
  */
 export function pickVaried(pool: readonly Track[], size: number, seed: string, live: Liveliness = {}, caps = capsFor(size), already: readonly Track[] = []): Track[] {
   // A weighted draw where every song has its own lot (Efraimidis–Spirakis): the highest lots win.
-  const lots = pool.map((t) => ({ t, lot: Math.log(Math.max(1e-12, seededUnit(`${seed}|${t.id}`))) / Math.max(1e-6, songWeight(t, live)) }));
-  lots.sort((a, b) => b.lot - a.lot);
-  return takeVaried(
-    lots.map((l) => l.t),
-    size,
-    caps,
-    already
-  );
+  const start = sumOf(`${seed}|`);
+  const lots = new Float64Array(pool.length);
+  for (let i = 0; i < pool.length; i++) lots[i] = Math.log(Math.max(1e-12, unitOf(sumOf(pool[i].id, start)))) / Math.max(1e-6, songWeight(pool[i], live));
+  return takeVaried(highestFirst(pool, lots), size, caps, already);
+}
+
+/**
+ * The items by their lots, the highest first, equal ones as they stand, put in order only as far as somebody
+ * looks: a mix takes some fifty out of thousands, and there are a good dozen mixes.
+ */
+function* highestFirst<T>(items: readonly T[], lots: Float64Array): Generator<T> {
+  let left = items.length;
+  const heap = new Uint32Array(left);
+  for (let i = 0; i < left; i++) heap[i] = i;
+  const before = (a: number, b: number): boolean => lots[a] > lots[b] || (lots[a] === lots[b] && a < b);
+  const sink = (from: number): void => {
+    const moving = heap[from];
+    let at = from;
+    for (;;) {
+      let next = 2 * at + 1;
+      if (next >= left) break;
+      if (next + 1 < left && before(heap[next + 1], heap[next])) next += 1;
+      if (!before(heap[next], moving)) break;
+      heap[at] = heap[next];
+      at = next;
+    }
+    heap[at] = moving;
+  };
+  for (let i = (left >> 1) - 1; i >= 0; i--) sink(i);
+  while (left > 0) {
+    const top = heap[0];
+    left -= 1;
+    heap[0] = heap[left];
+    if (left > 1) sink(0);
+    yield items[top];
+  }
 }
 
 function plainShuffle<T>(items: readonly T[], random: () => number): T[] {

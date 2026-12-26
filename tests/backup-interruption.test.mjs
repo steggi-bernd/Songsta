@@ -15,3 +15,21 @@ for(const boundary of ["a.json","b.json","listens.jsonl"]) test(`a process kille
     const restarted=spawnSync(process.execPath,[runner,"read"],{encoding:"utf8",windowsHide:true,timeout:10000});assert.equal(restarted.status,0,restarted.stderr);assert.deepEqual(JSON.parse(restarted.stdout),{a:{old:"a"},b:null,journal:"old journal\n"});assert.ok(!fs.existsSync(path.join(data,".restore-rollback.json")));
   }finally{assert.equal(path.dirname(path.resolve(dir)),path.resolve(os.tmpdir()));fs.rmSync(dir,{recursive:true,force:true});}
 });
+for (const [what, text] of [["half written", '[{"name":"a.js'], ["empty", ""], ["for no file of the app's", '[{"name":"../../x.json","before":"1"}]']]) test(`an import's note that is ${what} is set aside, and the app reads its files`, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "songsta-backup-note-"));
+  try {
+    const data = path.join(dir, "data"), bundle = path.join(dir, "persist.cjs"), runner = path.join(dir, "run.cjs");
+    fs.mkdirSync(data);
+    fs.writeFileSync(path.join(data, "a.json"), '{"kept":1}');
+    fs.writeFileSync(path.join(data, ".restore-rollback.json"), text);
+    fs.writeFileSync(bundle, code);
+    fs.writeFileSync(runner, `const Module=require('node:module');const real=Module._load;Module._load=function(name,...args){if(name==='electron')return{app:{getPath:()=>__dirname}};return real.call(this,name,...args)};const p=require('./persist.cjs');process.stdout.write(JSON.stringify([p.readData('a'),p.readData('b')]));p.writeData('b',{now:2}).then(()=>process.stdout.write(JSON.stringify(p.readData('b'))))`);
+    const run = spawnSync(process.execPath, [runner], { encoding: "utf8", windowsHide: true, timeout: 10000 });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout, '[{"kept":1},null]{"now":2}');
+    assert.equal(fs.existsSync(path.join(data, ".restore-rollback.json")), false);
+    assert.equal(fs.readFileSync(path.join(data, ".restore-rollback.json.damaged"), "utf8"), text);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

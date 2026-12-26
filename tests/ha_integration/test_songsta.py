@@ -210,7 +210,7 @@ async def test_songsta_end_to_end(hass: HomeAssistant, bridge: Bridge) -> None:
 
     # The speakers and the rooms reached the service: nothing is given to Songsta yet.
     status = await hass.async_add_executor_job(bridge.say, "status")
-    assert status["linked"] and status["version"] == "1.0.0" and status["haVersion"]
+    assert status["linked"] and status["version"] == "1.2.1" and status["haVersion"]
     assert set(status["areas"]) >= {"Küche", "Schlafzimmer", "Wohnzimmer"}
     assert {p["entity"]: p["area"] for p in status["players"]} == {KITCHEN: "Küche", BEDROOM: "Schlafzimmer"}
     assert not any(p["on"] for p in status["players"])

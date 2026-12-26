@@ -7,12 +7,13 @@
  * Library tracks carry route keys instead of catalogue ids: `albumId` opens
  * the library album page, `artistId` the library artist page.
  */
-import type { JellyfinLibrary } from "../../electron/jellyfin";
+import type { JellyfinLibrary, JellyfinTrack } from "../../electron/jellyfin";
 import type { LocalTrack } from "../../electron/local-library";
 import type { SubsonicLibrary, SubsonicTrack } from "../../electron/subsonic";
 import type { Track } from "../types";
 import { jellyfinToTrack } from "./jellyfinItem";
 import { withRoutes } from "./libraryCore";
+import { onlySongs } from "./savedState";
 
 export * from "./libraryCore";
 export { jellyfinToTrack };
@@ -94,18 +95,18 @@ export const localFoldersRead = (): string[] | null => readFolders;
 
 export async function loadLocalTracks(): Promise<Track[]> {
   const lib = (await window.bytune?.localLibrary().catch(() => null)) as { tracks?: LocalTrack[]; folders?: { path?: string }[] } | null;
-  readFolders = lib ? (lib.folders ?? []).map((f) => f.path ?? "").filter(Boolean) : null;
-  return (lib?.tracks ?? []).map(localToTrack);
+  readFolders = lib ? (lib.folders ?? []).map((f) => f?.path ?? "").filter(Boolean) : null;
+  return onlySongs(lib?.tracks).map((t) => localToTrack(t as unknown as LocalTrack));
 }
 
 export async function loadJellyfinTracks(): Promise<Track[]> {
   const lib = (await window.bytune?.jellyfinLibrary().catch(() => null)) as JellyfinLibrary | null;
-  return (lib?.tracks ?? []).map(jellyfinToTrack);
+  return onlySongs(lib?.tracks).map((t) => jellyfinToTrack(t as unknown as JellyfinTrack));
 }
 
 export async function loadSubsonicTracks(): Promise<Track[]> {
   const lib = (await window.bytune?.subsonicLibrary().catch(() => null)) as SubsonicLibrary | null;
-  return (lib?.tracks ?? []).map(subsonicToTrack);
+  return onlySongs(lib?.tracks).map((t) => subsonicToTrack(t as unknown as SubsonicTrack));
 }
 
 export async function loadAllLibraryTracks(): Promise<Track[]> {

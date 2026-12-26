@@ -107,6 +107,16 @@ export function withoutGroup(groups: readonly Group[], groupId: string): Group[]
   return groups.filter((g) => g.id !== groupId);
 }
 
+/** "Undo" for a group dissolved: it stands where it stood again, with what of it no other group has taken in meanwhile. */
+export function withGroupBack(groups: readonly Group[], group: Group, at: number): Group[] {
+  const taken = new Set(groups.flatMap((g) => g.items));
+  const items = group.items.filter((k) => !taken.has(k));
+  if (!items.length || groups.some((g) => g.id === group.id)) return [...groups];
+  const next = [...groups];
+  next.splice(Math.max(0, Math.min(at, next.length)), 0, { ...group, items });
+  return next;
+}
+
 /** A name for a new group that no other one has: "Group 1", "Group 2" … */
 export function newGroupName(groups: readonly Group[], named: (n: number) => string): string {
   const taken = new Set(groups.map((g) => g.name));

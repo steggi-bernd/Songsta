@@ -11,6 +11,7 @@ const stubs = {
   "stores/devices": `const known = { others: [] }; export const useDevices = { getState: () => known, setState(next) { Object.assign(known, next); } }; export const isAround = () => true;`,
   "stores/localMusic": `export const fileOfSong = () => null;`,
   "stores/downloads": `export const useDownloads = { getState: () => ({ kept: globalThis.__kept ?? {}, covers: {} }), subscribe() {} }; export const downloadsLine = () => "";`,
+  "stores/heard": `export const heardCopy = () => null; export const heardMark = () => "m";`,
   "stores/library": `export const useLibrary = { getState: () => ({ muted: globalThis.__muted, tracks: globalThis.__library, byId: new Map(globalThis.__library.map((t) => [t.id, t])), loaded: true, data: { tracks: [], counts: globalThis.__counts }, notePlayed(t) { globalThis.__plays.push(t.id); } }), subscribe() {} };`,
   "stores/playlists": `export const findSong = (wire) => ({ thumb: "", ...wire });`,
   "stores/session": `export const useSession = { getState: () => ({ session: null }) }; export const here = (x) => x;`,
@@ -22,7 +23,7 @@ const stubs = {
   storage: `export const readJson = async (name) => globalThis.__files[name] ?? null; export const writeJson = (name, value) => { globalThis.__files[name] = value === null ? null : JSON.parse(JSON.stringify(value)); }; export const removeJson = () => undefined;`,
   jellyfin: `export const streamUrl = () => "http://test/song";`,
   addresses: `export const withoutServer = (x) => x;`,
-  quality: `export const ORIGINAL = { kind: "original" }; export const chooseStream = () => ORIGINAL; export const levelGain = () => 0; export const sameChoice = () => true; export const stepDown = () => null;`,
+  quality: `export const withHeard = (wanted) => wanted; export const ORIGINAL = { kind: "original" }; export const chooseStream = () => ORIGINAL; export const levelGain = () => 0; export const sameChoice = () => true; export const stepDown = () => null;`,
 };
 /** The native player, as far as its list goes: what the app asks of it happens to it here. */
 globalThis.__player = {

@@ -41,16 +41,16 @@ export function isPlaceholder(s: string | undefined | null): boolean {
   return PLACEHOLDERS.has((s ?? "").trim().toLowerCase());
 }
 
-/** Lowercase, accents and punctuation stripped, edition noise removed. */
+/** Lowercase, accents and punctuation stripped, edition noise removed. Every script's letters stay: "Кино" is a name too. */
 export function norm(s: string): string {
   return s
     .toLowerCase()
     .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\p{M}+/gu, "")
     .replace(/\((?:[^)]*(?:remaster|deluxe|edition|version|expanded|anniversary|bonus)[^)]*)\)/g, "")
     .replace(/\[(?:[^\]]*(?:remaster|deluxe|edition|version|expanded|anniversary|bonus)[^\]]*)\]/g, "")
     .replace(/&/g, "and")
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
 }
 

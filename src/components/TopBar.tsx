@@ -132,7 +132,7 @@ function SourcesAndSettings() {
   const subsonicConnected = useAvailability((s) => s.subsonicConnected);
   const jellyfin = useAvailability((s) => s.jellyfin);
   const subsonic = useAvailability((s) => s.subsonic);
-  const reach = (up: boolean | null): string => (up === false ? " — can't be reached" : up ? " — connected" : "");
+  const reach = (name: string, up: boolean | null): string => (up === false ? T("{name}: can't be reached", { name }) : up ? T("{name}: connected", { name }) : name);
   const newer = useNewerVersion();
   // A library's analysis while it runs: a ring round its button, and the count in its label.
   const localScan = analysisOf(usePassageProgress((s) => s.running.local));
@@ -152,7 +152,7 @@ function SourcesAndSettings() {
       {jellyfinConnected && (
         <ClusterButton
           icon={Server}
-          label={T("Jellyfin{reach}", { reach: reach(jellyfin) }) + (jellyfinScan?.words ?? "")}
+          label={reach("Jellyfin", jellyfin) + (jellyfinScan?.words ?? "")}
           active={view.name === "jellyfin"}
           dot={jellyfin}
           progress={jellyfinScan?.share}
@@ -162,7 +162,7 @@ function SourcesAndSettings() {
       {subsonicConnected && (
         <ClusterButton
           icon={Disc3}
-          label={T("Navidrome{reach}", { reach: reach(subsonic) }) + (subsonicScan?.words ?? "")}
+          label={reach("Navidrome", subsonic) + (subsonicScan?.words ?? "")}
           active={view.name === "subsonic"}
           dot={subsonic}
           progress={subsonicScan?.share}
@@ -172,7 +172,7 @@ function SourcesAndSettings() {
       <ClusterButton
         icon={Settings}
         label={newer ? T("Settings — Songsta {version} is out", { version: newer }) : T("Settings")}
-        active={view.name === "settings" || view.name === "homeassistant"}
+        active={view.name === "settings" || view.name === "homeassistant" || view.name === "plugin"}
         dot={newer ? true : null}
         onClick={() => navigate({ name: "settings" })}
       />
@@ -383,22 +383,20 @@ export function TopBar() {
        so its content centres in the full 68px — equal space above and below. */
     <div
       className={`app-drag relative h-[68px] shrink-0 flex items-center gap-3 chrome-glass z-20 ${
-        isMac ? "pl-[84px]" : "pl-[30px]"
+        isMac ? "pl-[84px]" : "pl-6"
       }`}
     >
       {/* Left cluster — the brand, then the history + refresh controls
           (Spotify's top-bar model: 32px circular buttons, 16px glyphs). Off
-          the Mac the mark starts at 36px (30px + its button's 6px) and stays
-          there whether the library is open or folded: open, the covers' left
-          edge is there (see the list in Sidebar.tsx); folded,
-          the 24px mark sits on the 80px rail's centre (48px).
+          the Mac the mark's middle is 44px in (24px + half its 40px button),
+          on the line of the library's covers and the player bar's cover
+          (Sidebar.tsx), whether the library is open or folded.
           The arrows stand still as well, clear of the folded rail: Back's
-          chevron begins at 96px, where the page beside the rail begins (the
-          rail ends at 88px, and the chevron used to sit right on that line). */}
+          chevron begins at 88px, where the page beside the rail begins. */}
       <div className="flex items-center gap-1 shrink-0">
         <button
           onClick={goHome}
-          className="app-no-drag flex items-center justify-center px-1.5 h-10 rounded-full hover:bg-ink-hi/[0.06] transition-colors"
+          className="app-no-drag grid w-10 h-10 place-items-center rounded-full hover:bg-ink-hi/[0.06] transition-colors"
           title={T("Songsta")}
         >
           <BrandHeader />
@@ -408,7 +406,7 @@ export function TopBar() {
           title={T("Go back")}
           aria-label={T("Go back")}
           disabled={!canBack}
-          className={`app-no-drag ml-[11px] w-9 h-9 grid place-items-center rounded-full transition-colors ${
+          className={`app-no-drag ml-1.5 w-9 h-9 grid place-items-center rounded-full transition-colors ${
             canBack
               ? "text-ink-hi/90 hover:text-ink-hi hover:bg-ink-hi/[0.08]"
               : "text-ink-hi/30 pointer-events-none"

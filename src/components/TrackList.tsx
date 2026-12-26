@@ -1,5 +1,5 @@
-import { Fragment, memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { AlertCircle, ArrowDownCircle, Check, ChevronDown, ChevronUp, FolderOpen, Heart, List, Loader2, MoreHorizontal, Pause, Play, Plus, Search, Smartphone, X } from "lucide-react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { AlertCircle, ArrowDownCircle, Check, ChevronDown, ChevronUp, FolderOpen, Heart, List, ListChecks, Loader2, MoreHorizontal, Pause, Play, Plus, Search, Smartphone, X } from "lucide-react";
 import { isElsewhere, sourceOf, useAvailabilityCheck } from "../stores/availability";
 import { likesOrderIds, ownPhone, useHomeSync } from "../lib/homeSync";
 import { byPlace, elsewhereLine, placeFilterLabels, type PlaceFilter } from "../lib/songPlace";
@@ -37,15 +37,21 @@ import { useDrag, type TrackSource } from "../lib/dnd";
 import { fmtMinutes, fmtTime } from "../lib/format";
 import { flowOrder } from "../lib/flowOrder";
 import { camelotLabel, camelotOf, keyLabel } from "../lib/soundMatch";
-import { soundOf, useSound } from "../stores/sound";
+import { NO_FACTS, soundOf, useSound } from "../stores/sound";
+import { songFilter, soundQuery } from "../lib/soundQuery";
 import { skipsOf } from "../stores/skips";
+import { useRowWindow } from "../lib/rowWindow";
 import type { SoundFacts } from "../../electron/sound-analysis";
 import { Artwork, EqBars, EmptyState } from "./primitives";
 import { ArtistLinks } from "./ArtistLinks";
+import { SelectionBar, selectionMenu, type ListRemoval } from "./SelectionBar";
 import type { Track } from "../types";
 import { T } from "../lib/i18n";
 
 /** How long you've listened to a song, as short as a column needs it: "38 min", "2 h 5 min". */
+/** A row with the hairline under it (TrackRow's h-[60px]). */
+const ROW_PX = 61;
+
 const heardCell = (seconds: number): string => (seconds < 60 ? "" : fmtMinutes(seconds));
 
 /** How much of a download is in: a ring the size of the row's other glyphs. */
@@ -162,7 +168,17 @@ interface TrackRowProps {
   sourceTracks?: Track[];
   /** a song only another device of the person has: where it is and whether that's around (lib/songPlace.ts) */
   elsewhere?: string;
+  /** while several songs are being picked: whether this one is; undefined = nothing is being picked */
+  picked?: boolean;
+  onPick: (index: number, how: PickHow) => void;
+  /** a right-click on a picked row: the menu for all of them */
+  onPickedMenu: (x: number, y: number) => void;
+  /** the picked songs right now: dragged by one of them, they all come along */
+  pickedNow: () => Track[];
 }
+
+/** One row more or less (a click, Ctrl and a click), or everything from the row picked before to this one (Shift and a click). */
+type PickHow = "toggle" | "range";
 
 /**
  * One song row. Memoized: a list re-renders on every track change or
@@ -184,6 +200,10 @@ const TrackRow = memo(function TrackRow({
   sourceName,
   sourceTracks,
   elsewhere,
+  picked,
+  onPick,
+  onPickedMenu,
+  pickedNow,
 }: TrackRowProps) {
   const liked = useLibrary((s) => likedIdSet(s.liked).has(track.id));
   // Liked on another device of the person, and only there (mockup D3): a like of this profile, changed there.
@@ -193,10 +213,11 @@ const TrackRow = memo(function TrackRow({
   const openContextMenu = useUI((s) => s.openContextMenu);
   const navigate = useUI((s) => s.navigate);
   const from: TrackSource | undefined = sourceName && sourceTracks ? { name: sourceName, tracks: sourceTracks, index } : undefined;
-  const drag = useDrag({ track, from });
+  const drag = useDrag({ track, from, several: picked ? pickedNow : undefined });
 
   const openMenu = (x: number, y: number): void => {
-    openContextMenu(x, y, menuFor(track, from));
+    if (picked) onPickedMenu(x, y);
+    else openContextMenu(x, y, [...menuFor(track, from), { label: T("Select several"), icon: ListChecks, separatorBefore: true, action: () => onPick(index, "toggle") }]);
   };
 
   /** The row's own spot plays it — and pauses/resumes it once it's the current song. */
@@ -211,7 +232,12 @@ const TrackRow = memo(function TrackRow({
     <div
       {...tintHoverHandlers(track.thumb)}
       {...drag.props}
-      onClick={activate}
+      onClick={(e) => {
+        if (e.shiftKey) onPick(index, "range");
+        else if (e.ctrlKey || e.metaKey || picked !== undefined) onPick(index, "toggle");
+        else activate();
+      }}
+      aria-selected={picked}
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -221,27 +247,33 @@ const TrackRow = memo(function TrackRow({
       aria-disabled={!available || undefined}
       // Long lists: rows off screen are neither laid out nor painted.
       style={{ contentVisibility: "auto", containIntrinsicSize: "auto 60px" }}
-      className={`group flex items-center gap-3.5 h-[60px] px-3 rounded-lg select-none ${available ? "cursor-pointer" : "cursor-default"} ${
-        isCurrent ? "bg-ink-hi/[0.14]" : "hover:bg-ink-hi/[0.05]"
+      className={`song-row group flex items-center gap-3.5 h-[60px] px-3 rounded-lg select-none ${available ? "cursor-pointer" : "cursor-default"} ${
+        picked ? "bg-accent/[0.16]" : isCurrent ? "bg-ink-hi/[0.14]" : "hover:bg-ink-hi/[0.05]"
       } ${drag.dragging || !available ? "opacity-40" : muted ? "opacity-60" : ""}`}
     >
-      {/* index (EQ bars while playing); on hover, play/pause at the same spot */}
-      <div className="row-number w-7 shrink-0 grid place-items-center text-[13px] text-ink-faint tabular-nums">
-        <span className={available || isCurrent ? "group-hover:hidden" : ""}>
-          {isCurrent && isPlaying ? <EqBars /> : <span className={isCurrent ? "text-accent font-medium" : ""}>{index + 1}</span>}
-        </span>
-        {(available || isCurrent) && (
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              activate();
-            }}
-            className="hidden group-hover:block text-ink-hi hover:text-ink-hi transition-colors"
-            title={isCurrent && isPlaying ? T("Pause") : T("Play")}
-            aria-label={isCurrent && isPlaying ? T("Pause {title}", { title: track.title }) : T("Play {title}", { title: track.title })}
-          >
-            {isCurrent && isPlaying ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
-          </button>
+      {/* index (EQ bars while playing); on hover, play/pause at the same spot; a tick while songs are being picked */}
+      <div className={`row-number w-7 shrink-0 grid place-items-center text-[13px] text-ink-faint tabular-nums ${picked === undefined ? "row-index" : ""}`}>
+        {picked !== undefined ? (
+          <PickMark on={picked} title={track.title} onPress={() => onPick(index, "toggle")} />
+        ) : (
+          <>
+            <span className={available || isCurrent ? "group-hover:hidden" : ""}>
+              {isCurrent && isPlaying ? <EqBars /> : <span className={isCurrent ? "text-accent font-medium" : ""}>{index + 1}</span>}
+            </span>
+            {(available || isCurrent) && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  activate();
+                }}
+                className="hidden group-hover:block text-ink-hi hover:text-ink-hi transition-colors"
+                title={isCurrent && isPlaying ? T("Pause") : T("Play")}
+                aria-label={isCurrent && isPlaying ? T("Pause {title}", { title: track.title }) : T("Play {title}", { title: track.title })}
+              >
+                {isCurrent && isPlaying ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+              </button>
+            )}
+          </>
         )}
       </div>
 
@@ -320,7 +352,7 @@ const TrackRow = memo(function TrackRow({
       )}
 
       {/* A like and a saved copy stay in view; the rest shows on hover. */}
-      <div className="w-[88px] shrink-0 flex items-center justify-end gap-0.5">
+      <div className="row-tools w-[88px] shrink-0 flex items-center justify-end gap-0.5">
         <button
           onClick={(e) => {
             e.stopPropagation();
@@ -333,7 +365,9 @@ const TrackRow = memo(function TrackRow({
         >
           <Heart key={liked || likedThere ? "liked" : "unliked"} className={`w-4 h-4 animate-icon-pop ${liked || likedThere ? "fill-accent text-accent" : ""}`} />
         </button>
-        <FileButton track={track} />
+        <span className="row-file flex">
+          <FileButton track={track} />
+        </span>
         <button
           onClick={(e) => {
             e.stopPropagation();
@@ -355,6 +389,26 @@ const TrackRow = memo(function TrackRow({
     </div>
   );
 });
+
+/** The row's tick while several songs are being picked, where its number stands otherwise. */
+function PickMark({ on, title, onPress }: { on: boolean; title: string; onPress: () => void }) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={on}
+      aria-label={title}
+      onClick={(e) => {
+        if (e.shiftKey) return; // the row takes it: everything up to here
+        e.stopPropagation();
+        onPress();
+      }}
+      className={`w-[18px] h-[18px] grid place-items-center rounded-full border-[1.5px] transition-colors ${on ? "bg-accent border-accent text-black" : "border-ink-hi/35 hover:border-ink-hi/70"}`}
+    >
+      {on && <Check className="w-3 h-3" strokeWidth={3.5} />}
+    </button>
+  );
+}
 
 /** A song's key as its place on the Camelot wheel ("8A"), its name ("a-Moll") on hover. */
 function KeyCell({ facts }: { facts?: SoundFacts }) {
@@ -385,7 +439,6 @@ const COLUMN_LABEL: Record<TrackColumn, string> = {
   time: T("Time"),
 };
 const NO_COUNTS = {};
-const NO_FACTS: Record<string, SoundFacts> = {};
 
 const SORT_LABEL: Record<SortKey, string> = {
   title: T("Title"),
@@ -508,6 +561,10 @@ interface TrackListProps {
   sourceName?: string;
   emptyLabel?: string;
   emptyTitle?: string;
+  /** tempo and key stand in it whatever columns are chosen: it's a list of songs found by them */
+  showSound?: boolean;
+  /** takes several picked songs out of the list (a playlist's); a stable reference isn't needed */
+  removal?: ListRemoval;
 }
 
 /** A column's name, as an order: the time column orders by length. */
@@ -537,6 +594,8 @@ export function TrackList({
   newestFirst = false,
   listKey,
   searchLabel,
+  showSound = false,
+  removal,
 }: TrackListProps) {
   const rawChoice = useSettings((s) => s.trackColumns);
   const savedChoice = useMemo(() => readColumns(rawChoice), [rawChoice]);
@@ -570,10 +629,13 @@ export function TrackList({
   // A column being dragged to another place: the head and the rows show it there at once, it's kept when let go.
   const [dragChoice, setDragChoice] = useState<ReturnType<typeof moved> | null>(null);
   const [movingKey, setMovingKey] = useState<TrackColumn | null>(null);
-  const choice = dragChoice ?? savedChoice;
-
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
+  // Looking for a tempo or a key ("120–130 bpm", "8A"): the list shows both for as long, the choice stays as it is.
+  const asksSound = useMemo(() => !!soundQuery(query), [query]);
+  const withSound = showSound || asksSound;
+  const chosen = dragChoice ?? savedChoice;
+  const choice = useMemo(() => (withSound ? { ...chosen, shown: [...new Set<TrackColumn>([...chosen.shown, "tempo", "key"])] } : chosen), [chosen, withSound]);
 
   // When a song joined: this list, where the list knows. Songs that were in the list before
   // dates were kept (likes from older versions, say) fall back to the day the library got them —
@@ -607,14 +669,16 @@ export function TrackList({
     }),
     [tracks, showAlbum, addedOf, facts]
   );
-  const columns = useMemo(() => columnsFor(choice, has, room), [choice, has, room]);
+  // A page narrower than a row's fixed parts (both side panels open in a small window): the title gets their room (index.css).
+  const tight = room > 0 && room < 412;
+  const columns = useMemo(() => (tight ? [] : columnsFor(choice, has, room)), [choice, has, room, tight]);
   const showsPlays = columns.some((c) => c.key === "plays" || c.key === "heard") || sort?.key === "plays" || sort?.key === "heard";
   const showsSound = columns.some((c) => c.key === "tempo" || c.key === "key");
   const playCounts = useCatalog((s) => (showsPlays ? s.playCounts : NO_COUNTS)) as Record<string, { plays: number } | undefined>;
   const widths = useMemo(() => Object.fromEntries(TRACK_COLUMNS.map((c) => [`--col-${c.key}`, `${widthOf(choice, c.key)}px`])) as CSSProperties, [choice]);
 
   // The songs as they show: in the order asked for, then what the search lets through.
-  const ordered = useMemo(() => {
+  const whole = useMemo(() => {
     let list = tracks;
     if (sort) {
       const order = sort.key === "added" ? addedForOrder(tracks.map((t) => addedOf(t)), newestFirst) : null;
@@ -630,8 +694,12 @@ export function TrackList({
         flow: (list) => flowOrder(list.map((t) => ({ item: t, facts: soundOf(t, facts), artist: t.artist, skips: skipsOf(t.id) })), { arc: true }),
       });
     }
-    return query.trim() ? list.filter((t) => matchesSearch(t, query)) : list;
-  }, [tracks, sort, addedOf, newestFirst, playCounts, query, facts]);
+    return list;
+  }, [tracks, sort, addedOf, newestFirst, playCounts, facts]);
+  const ordered = useMemo(
+    () => (query.trim() ? whole.filter(songFilter(query, { factsOf: (t: Track) => soundOf(t, facts), textFits: matchesSearch })) : whole),
+    [whole, query, facts]
+  );
   // Then the filter by where songs are, when some are only on another device.
   const shown = useMemo(
     () => (elsewhereIds.size && placeFilter !== "all" ? byPlace(ordered, placeFilter, available, (t) => elsewhereIds.has(t.id)) : ordered),
@@ -781,6 +849,60 @@ export function TrackList({
   const playOwn = useCallback((i: number) => onPlay?.(Math.max(0, tracks.indexOf(shown[i]))), [onPlay, tracks, shown]);
   const play = onPlay ? (shown === tracks ? onPlay : playOwn) : playFromList;
 
+  // Several songs picked (null: nothing is being picked), by song: they stay picked while a search in the list hides them.
+  const [picks, setPicks] = useState<ReadonlySet<string> | null>(null);
+  /** the row a range starts from: the one picked last */
+  const pickFrom = useRef<string | null>(null);
+  const pick = useCallback(
+    (i: number, how: PickHow) => {
+      const id = shown[i]?.id;
+      if (id === undefined) return;
+      const start = how === "range" && pickFrom.current !== null ? shown.findIndex((t) => t.id === pickFrom.current) : -1;
+      setPicks((before) => {
+        const next = new Set(before ?? []);
+        if (start >= 0) for (const t of shown.slice(Math.min(start, i), Math.max(start, i) + 1)) next.add(t.id);
+        else if (how === "range" || !next.delete(id)) next.add(id);
+        return next;
+      });
+      // A range grows and shrinks from the same row, as in a file list.
+      if (start < 0) pickFrom.current = id;
+    },
+    [shown]
+  );
+  const stopPicking = useCallback(() => {
+    setPicks(null);
+    pickFrom.current = null;
+  }, []);
+  // Songs that left the list can't stay picked.
+  const pickedTracks = useMemo(() => (picks ? whole.filter((t) => picks.has(t.id)) : []), [picks, whole]);
+  const pickedRef = useRef(pickedTracks);
+  pickedRef.current = pickedTracks;
+  const pickedNow = useCallback(() => pickedRef.current, []);
+  const allPicked = !!picks && shown.length > 0 && shown.every((t) => picks.has(t.id));
+  const pickAll = useCallback(() => setPicks((before) => (before && shown.every((t) => before.has(t.id)) ? new Set() : new Set([...(before ?? []), ...shown.map((t) => t.id)]))), [shown]);
+  const removalNow = useRef(removal);
+  removalNow.current = removal;
+  const pickedMenu = useCallback((x: number, y: number) => openContextMenu(x, y, selectionMenu(pickedTracks, removalNow.current, stopPicking)), [openContextMenu, pickedTracks, stopPicking]);
+  const picking = picks !== null;
+  useEffect(() => {
+    if (!picking) return;
+    const onKey = (e: KeyboardEvent): void => {
+      const ui = useUI.getState();
+      const field = (e.target as HTMLElement | null)?.closest?.("input, textarea, [contenteditable]");
+      if (field || ui.contextMenu || ui.nowPlayingOpen || document.querySelector('[role="dialog"]')) return;
+      if (e.key === "Escape") stopPicking();
+      else if (e.key.toLowerCase() === "a" && (e.ctrlKey || e.metaKey)) pickAll();
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [picking, stopPicking, pickAll]);
+
+  const body = useRef<HTMLDivElement | null>(null);
+  const rows = useRowWindow(shown.length, ROW_PX, body);
+
   if (!tracks.length) {
     return <EmptyState icon={Play} title={emptyTitle} body={emptyLabel ?? T("Tracks will appear here.")} />;
   }
@@ -791,7 +913,7 @@ export function TrackList({
   };
 
   return (
-    <div ref={root} style={widths}>
+    <div ref={root} style={widths} data-tight={tight || undefined}>
       {searchLabel !== undefined && (
         <div className="flex items-center justify-end gap-1 -mt-1 mb-2 min-h-[36px]">
           {searching ? (
@@ -866,9 +988,9 @@ export function TrackList({
             e.stopPropagation();
             chooseColumns(e.clientX, e.clientY);
           }}
-          className="group/head flex items-center gap-3.5 px-3 pb-2.5 mb-1 border-b border-ink-hi/[0.06] text-[10.5px] font-semibold uppercase tracking-[0.14em] text-ink-ghost"
+          className="song-row group/head flex items-center gap-3.5 px-3 pb-2.5 mb-1 border-b border-ink-hi/[0.06] text-[10.5px] font-semibold uppercase tracking-[0.14em] text-ink-ghost"
         >
-          <div className="w-7 shrink-0">
+          <div className="row-index w-7 shrink-0">
             <button
               onClick={() => setSort(null)}
               title={T("The list's own order")}
@@ -904,7 +1026,7 @@ export function TrackList({
             )
           )}
           {/* Over the rows' buttons, at the head's right end: which columns there are. */}
-          <div className="w-[88px] shrink-0 flex justify-end">
+          <div className="row-tools w-[88px] shrink-0 flex justify-end">
             <button
               onClick={(e) => {
                 const at = e.currentTarget.getBoundingClientRect();
@@ -931,11 +1053,13 @@ export function TrackList({
           )}
         </div>
       )}
-      <div>
+      <div ref={body}>
         {shown.length === 0 && query.trim() ? (
           <div className="py-10 text-center text-sm text-ink-dim">{T("No song here matches “{query}”", { query: query.trim() })}</div>
         ) : null}
-        {shown.map((track, i) => {
+        {rows.from > 0 && <div aria-hidden style={{ height: rows.from * ROW_PX }} />}
+        {shown.slice(rows.from, rows.to).map((track, at) => {
+          const i = rows.from + at;
           const isCurrent = sameSong(track.id, currentId);
           return (
             <Fragment key={`${track.id}-${i}`}>
@@ -955,6 +1079,10 @@ export function TrackList({
                 sourceName={sourceName}
                 sourceTracks={shown}
                 elsewhere={elsewhereOf(track)}
+                picked={picks ? picks.has(track.id) : undefined}
+                onPick={pick}
+                onPickedMenu={pickedMenu}
+                pickedNow={pickedNow}
               />
               {/* Hairline divider, inset to the title column — mobile's
                   ROW_DIVIDER_INSET clears the 52dp artwork the same way. */}
@@ -962,7 +1090,9 @@ export function TrackList({
             </Fragment>
           );
         })}
+        {rows.to < shown.length && <div aria-hidden style={{ height: (shown.length - rows.to) * ROW_PX - 1 }} />}
       </div>
+      {picking && <SelectionBar tracks={pickedTracks} all={allPicked} removal={removal} onAll={pickAll} onClose={stopPicking} />}
     </div>
   );
 }

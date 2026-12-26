@@ -13,7 +13,7 @@ async function harness() {
   const jobs = [];
   class Worker extends EventEmitter {
     constructor(_file, { workerData }) { super(); this.data = workerData; this.stopped = false; jobs.push(this); if (workerData.request.action === "status") setImmediate(() => this.complete()); }
-    sound(track = this.data.tracks[0], value = facts) { this.emit("message", { sound: { id: track.id, sig: track.sig, facts: value } }); }
+    sound(track = this.data.tracks[0], value = facts) { this.emit("message", { sounds: [{ id: track.id, sig: track.sig, facts: value }] }); }
     complete() { this.emit("message", { value: { total: 1, indexed: this.stopped ? 0 : 1, failed: 0, running: false, bytes: 0, pendingSound: this.stopped ? 1 : 0 } }); this.emit("exit", 0); }
     postMessage() { this.stopped = true; this.complete(); }
   }

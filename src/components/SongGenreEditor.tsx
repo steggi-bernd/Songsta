@@ -291,7 +291,7 @@ function SongGenreEditor({ songs, title, onClose }: { songs: Track[]; title: str
           )}
 
           <div className="flex items-end justify-between gap-4">
-            <p className="text-[12.5px] leading-snug text-ink-dim">{T("Your genres count everywhere in Songsta, on genre pages, in mixes and in Sounds like, and go to your other devices.")}</p>
+            <p className="text-[12.5px] leading-snug text-ink-dim">{T("Your genres count everywhere in Songsta, on genre pages, in mixes and in Song DNA, and go to your other devices.")}</p>
             <Btn variant="white" size="md" onClick={onClose}>
               {T("Done")}
             </Btn>

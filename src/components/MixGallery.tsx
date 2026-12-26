@@ -9,18 +9,28 @@ import { familyOf, type GenreFamily } from "../lib/genres";
 import { useLibraryIndex } from "../lib/catalogIndex";
 import { genresOfTrack, useAlbumGenres } from "../lib/albumGenres";
 import { allMixes, inFlow, momentMix, type Mix } from "../lib/mixes";
+import { startOfDay } from "../lib/variety";
+import { keptWhile } from "../lib/keptWhile";
 import { offerMixes } from "../lib/mixShare";
 import { useMomentScores } from "../lib/moments";
+import { menuAt, songsMenuItems } from "../lib/collectionMenu";
 import { fmtMinutes, plural } from "../lib/format";
 import { T } from "../lib/i18n";
 import { energyOf, soundOf, useSound } from "../stores/sound";
-import { skipsOf } from "../stores/skips";
+import { skipsOf, useSkips } from "../stores/skips";
 import { songKey, useCatalog, useFreshPlayCounts } from "../stores/catalog";
 import { usePlayer } from "../stores/player";
 import { useLibrary } from "../stores/library";
 import { tintHoverHandlers, useUI } from "../stores/ui";
 import { playCollection, useCollectionPlayback } from "./LibraryCards";
 import { PlayOverlay } from "./primitives";
+
+// Worked out once for the head of the page and the gallery at its foot, and the one for this time of day on its
+// own: it's asked about every minute, the others only change with the library and the listening.
+const lasting = keptWhile<Mix[]>();
+const ofTheMoment = keptWhile<Mix | null>();
+const together = keptWhile<Mix[]>();
+const skipsThen = keptWhile<unknown>();
 
 /** Every mix of the library, the one for this time of day first. */
 export function useLibraryMixes(): Mix[] {
@@ -33,13 +43,16 @@ export function useLibraryMixes(): Mix[] {
   const voted = useAlbumGenres((s) => s.voted);
   // Liked songs come a little more often (lib/variety.ts).
   const liked = useLibrary((s) => s.liked);
-  const mixes = useMemo(() => {
+  // A skip counts from the next minute on: the mixes don't change under the hand that skips.
+  const skips = skipsThen([moment.at], () => useSkips.getState().skips);
+  const now = ofTheMoment([tracks, moment.scores, moment.at, sound, skips], () =>
+    inFlow(momentMix(tracks, moment.scores, songKey, moment.at || Date.now()), (t) => soundOf(t, sound), (t) => skipsOf(t.id))
+  );
+  const rest = lasting([tracks, playCounts, sound, voted, liked, skips, startOfDay()], () => {
     const likedKeys = new Set(liked.map((t) => songKey(t.id)));
-    const now = inFlow(momentMix(tracks, moment.scores, songKey, moment.at || Date.now()), (t) => soundOf(t, sound), (t) => skipsOf(t.id));
-    const rest = allMixes(tracks, playCounts, { energyOf: (t) => energyOf(t, sound), sound: (t) => soundOf(t, sound), skips: (t) => skipsOf(t.id), genres: genresOfTrack, liked: (t) => likedKeys.has(songKey(t.id)) });
-    return now ? [now, ...rest] : rest;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tracks, playCounts, moment.scores, moment.at, sound, voted, liked]);
+    return allMixes(tracks, playCounts, { energyOf: (t) => energyOf(t, sound), sound: (t) => soundOf(t, sound), skips: (t) => skipsOf(t.id), genres: genresOfTrack, liked: (t) => likedKeys.has(songKey(t.id)) });
+  });
+  const mixes = together([now, rest], () => (now ? [now, ...rest] : rest));
   // Home Assistant asks for them by name (lib/mixShare.ts).
   useEffect(() => offerMixes(mixes), [mixes]);
   return mixes;
@@ -81,7 +94,7 @@ function hueOf(mix: Mix): number {
 
 function MixCard({ mix }: { mix: Mix }) {
   const navigate = useUI((s) => s.navigate);
-  const { active, playing } = useCollectionPlayback(mix.tracks);
+  const { active, playing } = useCollectionPlayback(mix.tracks, true);
   // Two covers of two different albums (an album's songs can each carry their own copy of its cover).
   const covers = useMemo(() => {
     const out: string[] = [];
@@ -103,6 +116,7 @@ function MixCard({ mix }: { mix: Mix }) {
       role="button"
       tabIndex={0}
       onClick={open}
+      onContextMenu={menuAt(() => songsMenuItems(mix.tracks, mix.title))}
       onKeyDown={(e) => {
         if (e.key !== "Enter" && e.key !== " ") return;
         e.preventDefault();
@@ -183,7 +197,7 @@ export function MixGallery() {
             ))}
         </div>
       </div>
-      <div className="grid gap-x-[18px] gap-y-5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(250px, 1fr))" }}>
+      <div className="grid gap-x-[18px] gap-y-5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 250px), 1fr))" }}>
         {shown.map((m) => (
           <MixCard key={m.id} mix={m} />
         ))}

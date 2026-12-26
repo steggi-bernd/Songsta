@@ -40,6 +40,17 @@ export function chooseStream(track: { bitrate?: number }, mode: QualityMode, ban
   return transcodeOr(track, AUTO_KBPS.find((kbps) => kbps <= limit) ?? AUTO_KBPS[AUTO_KBPS.length - 1]);
 }
 
+/**
+ * A copy that already lies on the phone (stores/heard.ts): the file itself always
+ * wins. A smaller one does where the line costs or isn't there, or when nothing
+ * better was wanted.
+ */
+export function withHeard(wanted: StreamChoice, heard: StreamChoice | null, saving: boolean): StreamChoice {
+  if (!heard) return wanted;
+  if (heard.kind !== "transcode" || saving) return heard;
+  return wanted.kind === "transcode" && heard.kbps >= wanted.kbps ? heard : wanted;
+}
+
 /** The limit one step below what just failed to play smoothly; null at the bottom already. */
 export function stepDown(track: { bitrate?: number }, current: StreamChoice): number | null {
   const now = current.kind === "transcode" ? current.kbps : ownKbps(track);

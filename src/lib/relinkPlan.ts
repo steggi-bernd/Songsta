@@ -31,7 +31,8 @@ export function planRelink(
   recordings: readonly Track[] = songs
 ): RelinkPlan {
   const songById = new Map(songs.map((s) => [s.id, s]));
-  const byIdentity = recordingIndex(recordings);
+  // Only worked out when a song is gone: with thousands of songs it takes a while, and mostly none is.
+  let byIdentity: ReturnType<typeof recordingIndex> | null = null;
   const swaps = new Map<string, Track>();
   const gone: Track[] = [];
   const looked = new Set<string>();
@@ -49,7 +50,7 @@ export function planRelink(
     }
     // A safe replacement is useful even when the old drive/server is currently away.
     // Reachability is only evidence for deletion, never required to recognize another copy.
-    const stand = replacementRecording(entry, byIdentity);
+    const stand = replacementRecording(entry, (byIdentity ??= recordingIndex(recordings)));
     if (stand) swaps.set(entry.id, songById.get(stand.id) ?? stand);
     else if (fromHere(entry) && inLibrary(entry)) gone.push(entry);
   }

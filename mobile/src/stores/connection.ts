@@ -26,12 +26,15 @@ interface ConnectionState {
 let asking: Promise<Reach> | null = null;
 let again: ReturnType<typeof setTimeout> | null = null;
 
+/** What the server there calls itself. An answer that takes too long counts as none, with the screen off too: there the question's own timer stands still, and an address that is gone would hold everything up for minutes. */
+const idAt = (address: string, ms: number): Promise<string | null> => Promise.race([serverIdAt(address, ms), Player.wait(ms).then(() => null)]);
+
 async function ask(): Promise<Reach> {
   const session = useSession.getState().session;
   if (!session) return "offline";
   const [homeId, awayId] = await Promise.all([
-    serverIdAt(session.home, useConnection.getState().metered ? ASK_HOME_ON_MOBILE_MS : ASK_MS),
-    session.away ? serverIdAt(session.away, ASK_MS) : Promise.resolve(null),
+    idAt(session.home, useConnection.getState().metered ? ASK_HOME_ON_MOBILE_MS : ASK_MS),
+    session.away ? idAt(session.away, ASK_MS) : Promise.resolve(null),
   ]);
   const { reach, server, serverId } = pickAddress(session, session.serverId, homeId, awayId);
   if (server) await useSession.getState().moveTo(server, serverId);

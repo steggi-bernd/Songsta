@@ -32,6 +32,8 @@ import {
 } from "./backup-transfer";
 import { exportAll as statsExportAll, replayForBackup, replayFilesFromBackup, reloadStatsAfterRestore, type MonthBucket } from "./stats";
 import { journalForBackup, journalFromBackup, reloadJournalAfterRestore, type Listen } from "./listens";
+import { pluginsForBackup, pluginsFromBackup } from "./plugin-store";
+import { reloadAllPlugins } from "./plugins";
 import * as transition from "./data-transition";
 
 const BACKUP_VERSION = 2;
@@ -51,6 +53,8 @@ export interface BackupFile {
   replay?: unknown;
   journal?: Listen[];
   stores?: Record<string, unknown>;
+  /** which plugins there are and how they're set; not their code, not their secrets */
+  plugins?: unknown;
 }
 
 export async function backupExport(parent: BrowserWindow | null): Promise<{ path?: string; cancelled?: boolean }> {
@@ -71,7 +75,7 @@ export async function backupExport(parent: BrowserWindow | null): Promise<{ path
     return JSON.parse(JSON.stringify({ app: "bytune", version: BACKUP_VERSION, exportedAt: now.toISOString(),
       settings: settingsToBackup(persist.readData("settings")), library: persist.readData("library"), player: persist.readData("player"),
       recentSearches: searchesToBackup(persist.readData("recent-searches")), listening: statsExportAll(), replay, journal: journal.map(l => !l.device && !l.originDevice && replay.owner ? { ...l, originDevice: replay.owner } : l),
-      stores: Object.fromEntries(PORTABLE_STORES.map(name => [name, persist.readData(name)]).filter(([, value]) => value !== null)) }));
+      stores: Object.fromEntries(PORTABLE_STORES.map(name => [name, persist.readData(name)]).filter(([, value]) => value !== null)), plugins: pluginsForBackup() }));
   });
   const text = JSON.stringify(file, null, 2);
   if (Buffer.byteLength(text, "utf8") > MAX_BACKUP_BYTES) throw new Error("This backup exceeds the supported size");
@@ -96,7 +100,7 @@ export async function backupImport(
   const file = res.filePaths[0];
   const stat = await fs.promises.stat(file).catch(() => null);
   if (!stat || !stat.isFile() || stat.size > MAX_BACKUP_BYTES) {
-    throw new Error("That backup file is too large to import");
+    throw new Error("That file is too big to be a backup.");
   }
   let raw: unknown;
   try {
@@ -110,7 +114,7 @@ export async function backupImport(
   const doc = raw as Record<string, unknown>;
   if (doc.app !== "bytune") throw new Error("That backup is from another app");
   if (!Number.isInteger(doc.version) || Number(doc.version) < 1 || Number(doc.version) > BACKUP_VERSION) {
-    throw new Error("That backup was written by a newer version of Songsta");
+    throw new Error("That backup comes from a newer Songsta. Update the app first, then import it.");
   }
 
   // Store sections must be real zustand envelopes — anything else used to be
@@ -156,7 +160,10 @@ export async function backupImport(
       files["replay-state.json"] = JSON.stringify(restored.replay);
       files["listens.jsonl"] = restoredJournal ?? journalFromBackup(currentJournal, true);
     }
+    const plugins = pluginsFromBackup(doc.plugins);
+    if (plugins) files["plugins.json"] = plugins;
     await persist.replaceDataFiles(files);
+    if (plugins) reloadAllPlugins();
     if (restored) { reloadJournalAfterRestore(); reloadStatsAfterRestore(); }
     transition.invalidateResetDocuments();
     return { restored: true, months: restored?.months ?? 0 };

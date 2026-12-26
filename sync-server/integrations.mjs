@@ -26,6 +26,8 @@ export function createIntegrations({ adapters, dataDir, jellyfinUrl, core }) {
       const engine = [...engines.values()].find(engine => engine.isRoom(id));
       return engine?.commandsArrived(owner, id);
     },
+    deviceSaid: (owner, device, doc) => Promise.all([...engines.values()].map(engine => engine.deviceSaid(owner, device, doc))),
+    rest: () => Promise.all([...engines.values()].map(engine => engine.rest())),
     close() { for (const engine of engines.values()) engine.close(); },
   };
 }

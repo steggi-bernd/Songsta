@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_name">In riproduzione</string>
+    <string name="widget_description">Cosa sta suonando, con i suoi pulsanti; più grande, anche ciò che hai ascoltato per ultimo</string>
+    <string name="widget_empty">Tocca per ascoltare</string>
+    <string name="widget_play">Riproduci o metti in pausa</string>
+    <string name="widget_previous">Brano precedente</string>
+    <string name="widget_next">Brano successivo</string>
+    <string name="widget_like">Mi piace</string>
+</resources>

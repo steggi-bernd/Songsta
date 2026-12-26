@@ -34,29 +34,53 @@ import { mergeDuplicates } from "../src/lib/duplicates";
 import { localToTrack, jellyfinToTrack, subsonicToTrack } from "../src/lib/libraryTracks";
 import type { DnaResult } from "./song-dna";
 
-function snapshot(request: PassageRequest): IndexTrack[] {
+/** A song as every job needs it, whatever it's for: what its file is, and which songs are the same one. */
+interface Listed { source: PassageSource; scope?: string; sig: string; group: string; track: { id: string; title: string; artist: string; genre?: string; path?: string } }
+/** The songs of all sources, worked out once per library: every song started asks, and with thousands it takes a while. */
+let listed: { from: unknown[]; songs: Listed[]; end: NodeJS.Timeout } | null = null;
+function listSongs(): Listed[] {
   const local = readLocalLibrary().tracks;
-  const catalogue = local.map(localToTrack);
-  const tracks: IndexTrack[] = local.map(t => ({ id: t.id, sig: Math.floor(t.mtime) + ":" + t.size, path: request.action === "scan" && request.source === "local" ? t.path : undefined,
-    ...(request.action === "genre" ? { artist: t.artist, genre: t.genre } : {}),
-    ...(request.action === "scan" ? { title: t.title } : {}) }));
-  for (const source of ["jf", "ss"] as const) {
+  const servers = (["jf", "ss"] as const).flatMap(source => {
     const server = source === "jf" ? jellyfin : subsonic;
     const scope = server.analysisScope();
-    if (!scope) continue;
-    const scanning = request.action === "scan" && request.source === source;
-    for (const t of server.readLibrary().tracks) {
+    return scope ? [{ source, scope, tracks: server.readLibrary().tracks }] : [];
+  });
+  // (Without any songs every reading brings a list of its own.)
+  const from: unknown[] = [local.length ? local : null, ...servers.flatMap(s => [s.scope, s.tracks.length ? s.tracks : null])];
+  const was = listed;
+  if (was) clearTimeout(was.end);
+  let songs = was && was.from.length === from.length && was.from.every((v, i) => v === from[i]) ? was.songs : null;
+  if (!songs) {
+    const catalogue = local.map(localToTrack);
+    songs = local.map(t => ({ source: "local", sig: Math.floor(t.mtime) + ":" + t.size, group: t.id, track: t }));
+    for (const { source, scope, tracks } of servers) for (const t of tracks) {
       catalogue.push("itemId" in t ? jellyfinToTrack(t) : subsonicToTrack(t));
-      const sig = JSON.stringify([scope, "itemId" in t ? t.audioRevision : t.fileSize, t.duration, t.codec, t.bitrate, t.sampleRate, t.addedAt]);
-      const url = scanning && (source === "jf" ? proxyUrlForJellyfin(t.id) : proxyUrlForSubsonic(t.id));
-      if (scanning && !url) throw new Error("Stream proxy unavailable");
-      tracks.push({ id: t.id, sig, path: url ? url + "&analysis=" + scope : undefined,
-        title: scanning ? t.title : undefined, artist: request.action === "genre" ? t.artist : undefined,
-        genre: request.action === "genre" ? t.genre : undefined });
+      songs.push({ source, scope, sig: JSON.stringify([scope, "itemId" in t ? t.audioRevision : t.fileSize, t.duration, t.codec, t.bitrate, t.sampleRate, t.addedAt]), group: t.id, track: t });
     }
+    const { versions } = mergeDuplicates(catalogue);
+    for (const s of songs) s.group = versions.get(s.track.id)?.[0].id ?? s.track.id;
   }
-  const { versions } = mergeDuplicates(catalogue);
-  for (const t of tracks) t.group = versions.get(t.id)?.[0].id ?? t.id;
+  // Let go of after a while without a question.
+  const end = setTimeout(() => (listed = null), 60_000);
+  end.unref?.();
+  listed = { from, songs, end };
+  return songs;
+}
+
+function snapshot(request: PassageRequest): IndexTrack[] {
+  const tracks = listSongs().map(({ source, scope, sig, group, track: t }): IndexTrack => {
+    const scanning = request.action === "scan" && request.source === source;
+    let file: string | undefined;
+    if (scanning && source === "local") file = t.path;
+    else if (scanning) {
+      const url = source === "jf" ? proxyUrlForJellyfin(t.id) : proxyUrlForSubsonic(t.id);
+      if (!url) throw new Error("Stream proxy unavailable");
+      file = url + "&analysis=" + scope;
+    }
+    return { id: t.id, sig, group, path: file,
+      ...(request.action === "genre" ? { artist: t.artist, genre: t.genre } : {}),
+      ...(scanning || (request.action === "scan" && source === "local") ? { title: t.title } : {}) };
+  });
   // The status asks too: a song left alone after a failure isn't counted as still to do.
   if (request.action === "scan" || request.action === "status") for (const t of tracks) t.skip = hooks.skip?.(t.id, t.sig) ?? false;
   return tracks;
@@ -68,6 +92,15 @@ function job<T>(request: PassageRequest, onWorker?: (w: Worker) => void): Promis
   const expected = new Map(tracks.map(track => [track.id, track]));
   const scopes = { jf: jellyfin.analysisScope(), ss: subsonic.analysisScope() };
   const currentScope = (id: string) => id.startsWith("jf:") ? scopes.jf === jellyfin.analysisScope() : id.startsWith("ss:") ? scopes.ss === subsonic.analysisScope() : true;
+  /** What was measured, or known already, by the hundred: the account is looked at once for all of them. */
+  const heard = (sounds: AnalysedSound[]) => {
+    const here = new Map<string, boolean>();
+    for (const sound of sounds) {
+      const from = sound.id.slice(0, sound.id.indexOf(":"));
+      if (!here.has(from)) here.set(from, currentScope(sound.id));
+      if (here.get(from) && expected.get(sound.id)?.sig === sound.sig) hooks.sound?.(sound);
+    }
+  };
   const dir = app.isPackaged ? path.join(process.resourcesPath, "app.asar.unpacked", "dist-electron") : __dirname;
   const worker = new Worker(path.join(dir, "passage-worker.js"), {
     workerData: { file: indexFile(), tracks, request },
@@ -76,7 +109,7 @@ function job<T>(request: PassageRequest, onWorker?: (w: Worker) => void): Promis
   const done = new Promise<T>((resolve, reject) => {
     worker.on("message", m => {
       if (m.status) { current = m.status; if (request.action === "scan" && request.source) { hooks.status?.(m.status, request.source); progressListener?.(request.source, m.status); } }
-      else if (m.sound) { if (expected.get(m.sound.id)?.sig === m.sound.sig && currentScope(m.sound.id)) hooks.sound?.(m.sound); }
+      else if (m.sounds) heard(m.sounds);
       else if (m.failed) { const track = expected.get(m.failed.id); if (track && track.sig === m.failed.sig && currentScope(track.id)) hooks.failed?.(track); }
       else if (m.error) reject(new Error("Passage analysis failed"));
       else { if (request.action === "scan") hooks.complete?.(); resolve(m.value); }

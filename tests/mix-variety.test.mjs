@@ -156,3 +156,15 @@ test("a list that is half one artist has that artist spread over it, not left ov
   assert.ok(order.slice(-6).filter(isJuno).length <= 4, "the end isn't hers alone");
   assert.ok(order.slice(0, 8).filter(isJuno).length >= 2, "she's there from the start");
 });
+
+test("fifty picked out of thousands are the first fifty of the whole draw, whatever order the pool comes in", () => {
+  const pool = Array.from({ length: 4000 }, (_, i) => song(`s${i}`, `Artist ${i % 700}`, `Album ${i % 1500}`));
+  const free = { perAlbum: Infinity, perArtist: Infinity };
+  const ids = (list) => list.map((t) => t.id);
+  const whole = ids(v.pickVaried(pool, pool.length, "seed", {}, free));
+  assert.equal(new Set(whole).size, pool.length, "each song once");
+  assert.deepEqual(ids(v.pickVaried(pool, 50, "seed", {}, free)), whole.slice(0, 50));
+  assert.deepEqual(ids(v.pickVaried([...pool].reverse(), pool.length, "seed", {}, free)), whole, "by the lots alone");
+  assert.deepEqual(ids(v.pickVaried(pool.slice(0, 1), 5, "seed")), ["s0"]);
+  assert.deepEqual(v.pickVaried([], 5, "seed"), []);
+});

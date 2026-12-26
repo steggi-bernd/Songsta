@@ -15,12 +15,11 @@ import { useAlbumEdits } from "../stores/albumEdits";
 import { versionsOf } from "../stores/catalog";
 import { useUI } from "../stores/ui";
 import type { Track } from "../types";
-import { T } from "../lib/i18n";
+import { countText } from "../lib/counts";
+import { T, textLocale } from "../lib/i18n";
 
 /** Rows a section shows before "Show all". */
 const FIRST = 12;
-
-const plural = (n: number, one: string, many = `${one}s`): string => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
 function Section({ title, hint, count, children }: { title: string; hint: string; count: number; children: ReactNode }) {
   return (
@@ -39,7 +38,7 @@ function More({ total, open, onToggle }: { total: number; open: boolean; onToggl
   if (total <= FIRST) return null;
   return (
     <button onClick={onToggle} className="w-full px-4 py-2.5 text-left text-[13px] font-semibold text-ink-dim hover:text-ink-hi transition-colors">
-      {open ? T("Show fewer") : T("Show all {toLocaleString}", { toLocaleString: total.toLocaleString("en-US") })}
+      {open ? T("Show fewer") : T("Show all {toLocaleString}", { toLocaleString: total.toLocaleString(textLocale()) })}
     </button>
   );
 }
@@ -89,14 +88,14 @@ export function LibraryCheckView() {
       <header className="animate-slide-up">
         <h1 className="font-display text-[30px] font-bold tracking-[-0.03em] text-ink-hi">{T("Library check")}</h1>
         <p className="text-[13px] text-ink-faint mt-1">
-          {T("{value} · Songsta only changes how it shows your music — your files stay as they are.", { value: found ? T("{count} to look at", { count: plural(found, "thing") }) : T("Nothing to fix") })}</p>
+          {T("{value} · Songsta only changes how it shows your music — your files stay as they are.", { value: found ? T("{count} to look at", { count: found.toLocaleString(textLocale()) }) : T("Nothing to fix") })}</p>
       </header>
 
       {loose > 0 && (
         <Section title={T("Songs without an album")} count={loose} hint={T("Their tags name no album, so they show on no album page. Put them on one by hand — or fix their tags.")}>
           <div className="px-4 py-3 flex items-center gap-4">
             <div className="min-w-0 flex-1 text-[14px] text-ink-hi">
-              {T("{count} on no album", { count: plural(loose, "song") })}</div>
+              {T("{count} on no album", { count: countText(loose, "song") })}</div>
             <Btn size="sm" variant="accent" icon={Disc3} onClick={() => navigate({ name: "loose" })}>{T("Show them")}</Btn>
           </div>
         </Section>
@@ -111,7 +110,7 @@ export function LibraryCheckView() {
                   <span key={n.name}>
                     {i > 0 && <span className="text-ink-faint"> · </span>}
                     <span className="font-semibold">{n.name}</span>
-                    <span className="text-ink-faint"> {plural(n.songs, "song")}</span>
+                    <span className="text-ink-faint"> {countText(n.songs, "song")}</span>
                   </span>
                 ))}
               </div>
@@ -134,7 +133,7 @@ export function LibraryCheckView() {
               <div className="min-w-0 flex-1">
                 <div className="text-[14px] font-semibold text-ink-hi truncate">{into.title}</div>
                 <div className="text-[12.5px] text-ink-dim truncate">
-                  {T("{artist} · also as", { artist: into.artist })}{" "}{parts.map((p) => `“${p.title}”`).join(", ")}
+                  {T("{artist} · also as", { artist: into.artist })}{" "}{parts.map((p) => T("“{text}”", { text: p.title })).join(", ")}
                 </div>
               </div>
               <Btn size="sm" variant="accent" icon={Merge} onClick={() => parts.forEach((p) => useAlbumEdits.getState().merge(p.key, into.key))}>{T("Merge into one")}</Btn>

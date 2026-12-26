@@ -46,6 +46,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     link.async_start()
 
     voice = SongstaVoice(hass, link)
+    # (Its tools for language models find it here: llm.py.)
+    link.voice = voice
     voice.async_update()
     entry.async_on_unload(link.async_add_list_listener(voice.async_update))
     entry.async_on_unload(link.async_add_listener(voice.async_update))

@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Base64
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -112,7 +113,8 @@ class Media3PlayerModule : Module() {
       Player.REPEAT_MODE_ALL -> "all"
       Player.REPEAT_MODE_ONE -> "one"
       else -> "off"
-    }
+    },
+    "sleepMs" to (if (PlaybackTuning.sleepAt == 0L) 0L else (PlaybackTuning.sleepAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L)).toDouble()
   )
 
   private fun emitState(player: Player) {
@@ -202,7 +204,7 @@ class Media3PlayerModule : Module() {
       Events("onClose")
     }
 
-    Events("onState", "onError", "onNetwork", "onOutput", "onSocket", "onZoneTick", "onZoneControl", "onLocalScan", "onAppUpdate")
+    Events("onState", "onError", "onNetwork", "onOutput", "onSocket", "onZoneTick", "onZoneControl", "onLocalScan", "onAppUpdate", "onSongCache", "onAsk")
 
     OnActivityResult { _, payload ->
       if (payload.requestCode == PICK_IMAGE) {
@@ -353,6 +355,7 @@ class Media3PlayerModule : Module() {
 
     OnCreate {
       watchNetwork()
+      SongCache.onChange = { sendEvent("onSongCache") }
       appContext.reactContext?.let { reactContext ->
         output = SoundOutput(reactContext) { now -> sendEvent("onOutput", now) }.also { watch -> main.post { watch.start() } }
         sockets = LanSockets(reactContext) { news -> sendEvent("onSocket", news) }
@@ -362,6 +365,8 @@ class Media3PlayerModule : Module() {
     }
 
     OnDestroy {
+      AppAsks.deaf()
+      SongCache.onChange = null
       output?.stop()
       output = null
       sockets?.closeAll()
@@ -406,6 +411,11 @@ class Media3PlayerModule : Module() {
       if (service != null) service.setSongVolume(volume)
       else withPlayer { player -> player.volume = volume }
     }.runOnQueue(Queues.MAIN)
+
+    /** So many milliseconds later, also in the background, where the app's own timers stand still. */
+    AsyncFunction("wait") { ms: Double, promise: Promise ->
+      main.postDelayed({ promise.resolve(null) }, ms.toLong())
+    }
 
     AsyncFunction("getNetwork") {
       val manager = (appContext.reactContext as Context).getSystemService(ConnectivityManager::class.java)
@@ -550,6 +560,19 @@ class Media3PlayerModule : Module() {
       AppUpdate.clear(context)
     }
 
+    /** How much of what was heard stays on the phone (SongCache.kt), and whether the next song also comes over mobile data. */
+    AsyncFunction("songCacheSet") { bytes: Double, aheadOnMobile: Boolean ->
+      SongCache.set(context, bytes.toLong(), aheadOnMobile)
+    }
+
+    AsyncFunction("songCacheSongs") {
+      SongCache.songs(context)
+    }
+
+    AsyncFunction("songCacheClear") {
+      SongCache.clear(context)
+    }
+
     AsyncFunction("downloadStart") { url: String, headers: Map<String, String>, fileName: String, wifiOnly: Boolean, label: String ->
       SongDownloads.start(context, url, headers, fileName, wifiOnly, label).toDouble()
     }
@@ -577,6 +600,24 @@ class Media3PlayerModule : Module() {
     AsyncFunction("downloadExisting") { paths: List<String> ->
       SongDownloads.existing(paths)
     }
+
+    /** The app listens now: what a car or the widget asked before goes to it at once (AppAsks.kt). */
+    AsyncFunction("asksHeard") {
+      AppAsks.listen { ask -> sendEvent("onAsk", ask) }
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("askAnswer") { id: Int, answer: String ->
+      AppAsks.answer(id, answer)
+    }.runOnQueue(Queues.MAIN)
+
+    /** What's on now, and the widget's tiles (OutsideNow.kt). */
+    AsyncFunction("outsideNow") { now: String ->
+      OutsideNow.now(context, now)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("outsideTiles") { tiles: String ->
+      OutsideNow.tiles(context, tiles)
+    }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("setQueue") { items: List<QueueItem>, startIndex: Int, startMs: Double, play: Boolean ->
       withPlayer { player ->
@@ -641,6 +682,12 @@ class Media3PlayerModule : Module() {
 
     AsyncFunction("pause") {
       withPlayer { player -> player.pause() }
+    }.runOnQueue(Queues.MAIN)
+
+    /** The sleep timer: in so many milliseconds the music has gone quiet and pauses; 0 turns it off. */
+    AsyncFunction("sleepIn") { ms: Double ->
+      PlaybackTuning.sleepAt = if (ms > 0) SystemClock.elapsedRealtime() + ms.toLong() else 0L
+      PlaybackTuning.service?.applySleep()
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("seekTo") { positionMs: Double ->

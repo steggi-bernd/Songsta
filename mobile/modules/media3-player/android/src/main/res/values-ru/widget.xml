@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_name">Сейчас играет</string>
+    <string name="widget_description">Что играет, с кнопками; крупнее — и то, что ты слушал в последнее время</string>
+    <string name="widget_empty">Нажми, чтобы включить</string>
+    <string name="widget_play">Играть или пауза</string>
+    <string name="widget_previous">Предыдущая песня</string>
+    <string name="widget_next">Следующая песня</string>
+    <string name="widget_like">Нравится</string>
+</resources>

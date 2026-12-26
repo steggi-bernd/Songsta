@@ -75,7 +75,7 @@ test("artwork scheme gate: web/data/blob/localart only, hostile schemes collapse
 });
 
 test("stream proxy: origins outside the app are refused; media/null/dev still allowed", async () => {
-  const outfile = await bundle("../electron/stream-proxy.ts", { "local-library": "export const localStreamPath = () => null;" }, []);
+  const outfile = await bundle("../electron/stream-proxy.ts", { "local-library": "export const lookForSong = async () => undefined; export const localStreamPath = () => null;" }, []);
   const { originAllowed } = require(outfile);
   assert.equal(originAllowed(undefined, "127.0.0.1:5000"), true, "media element sends no Origin");
   assert.equal(originAllowed("null", "127.0.0.1:5000"), true, "packaged renderer fetch (file:// origin)");
@@ -88,7 +88,7 @@ test("stream proxy: origins outside the app are refused; media/null/dev still al
 
 test("download filenames: traversal, reserved names and bidi spoofing are neutralized", async () => {
   const outfile = await bundle("../electron/downloads.ts", {
-    persist: "export const readData = () => null; export const writeData = async () => {}; export const writeDataSync = () => {}; export const drainWrites = async () => {}; export const resetAppData = async () => {};",
+    persist: "export const readData = () => null; export const readKept = (n) => readData(n); export const writeData = async () => {}; export const writeDataSync = () => {}; export const drainWrites = async () => {}; export const resetAppData = async () => {};",
   }, ["electron", "music-metadata", "./stream-proxy", "./canvas", "./local-library"]);
   const { sanitizeFilename } = require(outfile);
   for (const hostile of ["../../etc/passwd", "C:\\Windows\\evil", "..", "CON", "NUL.mp3", "aux"]) {
@@ -113,8 +113,8 @@ test("local-library scan bounds hostile tag strings and oversize artwork", async
         b.onResolve({ filter: /^electron$|^\.\/persist$|^\.\/local-paths$|^music-metadata$/ }, (a) => ({ path: a.path, namespace: "stub" }));
         b.onLoad({ filter: /.*/, namespace: "stub" }, (a) => ({
           contents: a.path === "electron" ? "module.exports = globalThis.__es;"
-            : a.path === "./persist" ? "module.exports = { readData: () => null, writeData: async (n, v) => { globalThis.__store.set(n, v); }, writeDataSync: () => {} };"
-            : a.path === "./local-paths" ? "export const isUnderPath = (p, root) => p.startsWith(root); export const foldPathCase = (p) => p.toLowerCase();"
+            : a.path === "./persist" ? "module.exports = { readData: () => null, readKept: () => null, writeData: async (n, v) => { globalThis.__store.set(n, v); }, writeDataSync: () => {} };"
+            : a.path === "./local-paths" ? "export const isUnderPath = (p, root) => p.startsWith(root); export const foldPathCase = (p) => p.toLowerCase(); export const platformName = () => 'win32';"
             : "module.exports = globalThis.__parse;",
           loader: "js",
         }));

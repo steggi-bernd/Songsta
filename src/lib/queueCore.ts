@@ -8,7 +8,8 @@
  * device, the undo of branches). `key` says which ids are the same song: on the computer a song can stand
  * as a local file and as the server's copy (stores/catalog.ts songKey); on the phone an id is a song.
  */
-import { orderUpTo, orderWithout, putBack, withoutSongs, type QueueBranch } from "./queueSections";
+import { bringBack } from "./bringBack";
+import { branchOwners, branchPlaces, orderUpTo, orderWithout, putBack, tendedBranches, withoutSongs, type QueueBranch } from "./queueSections";
 
 export interface QueueState<T> {
   queue: T[];
@@ -25,6 +26,9 @@ export interface BranchUndo<T> {
   before: T[];
   unshuffled: T[] | null;
 }
+
+/** How songs are shuffled; `before`: the one they come after. */
+export type Mix<T> = (songs: T[], before?: T) => T[];
 
 type Song = { id: string };
 type Key = (id: string) => string;
@@ -108,29 +112,38 @@ export function enqueue<T extends Song>(s: QueueState<T>, tracks: T[], key: Key 
 }
 
 /**
- * The list's own order (shuffle on) with a branch in it: right behind the song playing and the songs asked
- * for by hand that stay, its songs out of the rest. The song playing keeps its place, also when it's one
+ * The list's own order (shuffle on) with a branch in it: right behind the song playing and the `before` songs
+ * the branch comes after, its songs out of the rest. The song playing keeps its place, also when it's one
  * of the branch: shuffle going off goes on from it (Codex, 2026-11-21: the computer's rule took it out,
  * so the branch went to the front and shuffle off didn't bring the list back; the phone's had it right).
  */
-function branchedOrder<T extends Song>(order: T[], current: T | undefined, lineKept: number, next: T[], key: Key): T[] {
+function branchedOrder<T extends Song>(order: T[], current: T | undefined, before: number, next: T[], key: Key): T[] {
   const inBranch = new Set(next.map((t) => key(t.id)));
   const at = current ? order.findIndex((t) => key(t.id) === key(current.id)) : -1;
   if (at < 0) return [...order.filter((t) => !inBranch.has(key(t.id))), ...next];
   const after = order.slice(at + 1).filter((t) => !inBranch.has(key(t.id)));
-  return [...order.slice(0, at + 1), ...after.slice(0, lineKept), ...next, ...after.slice(lineKept)];
+  return [...order.slice(0, at + 1), ...after.slice(0, before), ...next, ...after.slice(before)];
+}
+
+/** Mixed so that it shows: a few songs often came out just as they were, as if shuffle had done nothing. */
+function stirred<T>(songs: T[], mix: Mix<T>, before?: T): T[] {
+  const next = mix(songs, before);
+  return songs.length < 2 || next.some((t, i) => t !== songs[i]) ? next : [...next.slice(1), next[0]];
 }
 
 /**
  * A list's songs from one of them on, as a branch behind what was asked for by hand (or at `pos`): a song
  * of it already in the line plays with the branch, once; from the very song playing, the list just plays
  * on behind it. Needs a song on; another branch of the same list is taken back first, by the caller.
+ * `mix`: shuffle is on, so behind the song chosen the branch comes mixed as well. `coming`: its songs as they
+ * come now.
  */
-export function branchOff<T extends Song>(s: QueueState<T>, rest: T[], name: string, key: Key = sameId, pos?: number): { undo: BranchUndo<T>; startsHere: boolean; state: Pick<QueueState<T>, "queue" | "lineEnd" | "unshuffled" | "branches"> } {
+export function branchOff<T extends Song>(s: QueueState<T>, rest: T[], name: string, key: Key = sameId, pos?: number, mix?: Mix<T>): { undo: BranchUndo<T>; startsHere: boolean; coming: T[]; state: Pick<QueueState<T>, "queue" | "lineEnd" | "unshuffled" | "branches"> } {
   const { queue, index, unshuffled, branches } = s;
   const current = queue[index];
   const startsHere = !!current && key(rest[0].id) === key(current.id);
-  const next = startsHere ? rest.slice(1) : rest;
+  const own = startsHere ? rest.slice(1) : rest;
+  const next = !mix ? own : startsHere ? stirred(own, mix, current) : [own[0], ...stirred(own.slice(1), mix, own[0])];
   const end = lineEndOf(s);
   const at = clamp(pos === undefined ? end : Math.round(pos), index + 1, queue.length);
   const keys = new Set(rest.map((t) => key(t.id)));
@@ -140,13 +153,111 @@ export function branchOff<T extends Song>(s: QueueState<T>, rest: T[], name: str
   return {
     undo: { before: queue.slice(end), unshuffled },
     startsHere,
+    coming: next,
     state: {
       queue: [...queue.slice(0, index + 1), ...head, ...next, ...queue.slice(at).filter(keep)],
       lineEnd: end - gone + (at <= end ? next.length : 0),
-      unshuffled: unshuffled && branchedOrder(unshuffled, current, end - index - 1 - gone, next, key),
-      branches: [...withoutSongs(branches, new Set(rest.map((t) => t.id))), { name, trackId: rest[0].id, started: startsHere, ids: rest.map((t) => t.id) }],
+      unshuffled: unshuffled && branchedOrder(unshuffled, current, head.length, own, key),
+      branches: [...withoutSongs(branches, new Set(rest.map((t) => t.id))), { name, trackId: rest[0].id, started: startsHere, ids: rest.map((t) => t.id), ...(mix ? { mixed: true } : {}) }],
     },
   };
+}
+
+/** A branch as another device sent it, its songs as they're to come, back in its list's own order; `places`: where each of them stands in it. */
+export function inOwnOrder<T>(songs: readonly T[], places: unknown): T[] {
+  if (!Array.isArray(places) || places.length !== songs.length || !places.every((at) => typeof at === "number" && Number.isFinite(at))) return [...songs];
+  return songs.map((song, i) => ({ song, at: places[i] as number })).sort((a, b) => a.at - b.at).map(({ song }) => song);
+}
+
+/** These songs in the order of a list. One that's in it twice stands for its last copy: the first has been heard. */
+function inOrderOf<T extends Song>(songs: T[], order: string[], key: Key): T[] {
+  const places = new Map<string, number[]>();
+  order.forEach((id, i) => places.set(id, [...(places.get(id) ?? []), i]));
+  const left = new Map<string, number>();
+  for (const t of songs) left.set(key(t.id), (left.get(key(t.id)) ?? 0) + 1);
+  return songs
+    .map((t) => {
+      const copies = left.get(key(t.id)) ?? 1;
+      left.set(key(t.id), copies - 1);
+      const at = places.get(key(t.id)) ?? [];
+      return { t, at: at[Math.max(0, at.length - copies)] ?? order.length };
+    })
+    .sort((a, b) => a.at - b.at)
+    .map(({ t }) => t);
+}
+
+/** Where each branch's songs still to come stand (branchPlaces). */
+const placesIn = <T extends Song>(s: Pick<QueueState<T>, "queue" | "index" | "lineEnd">, branches: readonly QueueBranch[], key: Key): Map<QueueBranch, number[]> => branchPlaces(s.queue, s.index, s.lineEnd, branches, key);
+
+/**
+ * The queue with the songs of some branches (`which`) mixed, or back in their lists' own order (`mix` null),
+ * each branch within the places it has; what was asked for singly stays where it is. The song a branch was
+ * chosen by keeps its place while it hasn't come on: it was asked for by name (the user, 2026-12-25: shuffle
+ * mustn't lose the branch, its first song or where it stands).
+ */
+function arranged<T extends Song>(queue: T[], places: ReadonlyMap<QueueBranch, number[]>, which: (b: QueueBranch) => boolean, mix: Mix<T> | null, key: Key): T[] {
+  const out = queue.slice();
+  for (const [branch, all] of places) {
+    if (!which(branch)) continue;
+    const chosen = mix && !branch.started ? all.find((i) => key(queue[i].id) === key(branch.trackId)) : undefined;
+    const free = all.filter((i) => i !== chosen);
+    if (free.length < 2) continue;
+    const songs = free.map((i) => queue[i]);
+    const next = mix ? stirred(songs, mix, queue[free[0] - 1]) : inOrderOf(songs, branch.ids.map(key), key);
+    free.forEach((place, n) => (out[place] = next[n]));
+  }
+  return out;
+}
+
+/** The same branches, these of them mixed or not; the very same list when nothing changes. */
+function marked(branches: QueueBranch[], which: (b: QueueBranch) => boolean, mixed: boolean): QueueBranch[] {
+  if (!branches.some((b) => which(b) && !!b.mixed !== mixed)) return branches;
+  return branches.map((b) => {
+    if (!which(b) || !!b.mixed === mixed) return b;
+    const { mixed: _was, ...rest } = b;
+    return mixed ? { ...rest, mixed: true } : rest;
+  });
+}
+
+/** The branches with songs to come among those asked for by hand; not one dropped further down, nor one on its last song. */
+export function branchesInLine<T extends Song>(s: Pick<QueueState<T>, "queue" | "index" | "lineEnd" | "branches">, key: Key = sameId): QueueBranch[] {
+  const end = lineEndOf(s);
+  return [...placesIn(s, s.branches, key)].flatMap(([branch, at]) => (at[0] < end ? [branch] : []));
+}
+
+/**
+ * One branch mixed, or in its list's own order (`mix` null), whatever the rest of the queue does: by its
+ * button in the queue. Null when there's no such branch.
+ */
+export function mixBranch<T extends Song>(s: Pick<QueueState<T>, "queue" | "index" | "lineEnd" | "branches">, name: string, mix: Mix<T> | null, key: Key = sameId): Pick<QueueState<T>, "queue" | "branches"> | null {
+  const isIt = (b: QueueBranch): boolean => b.name === name;
+  if (!s.branches.some(isIt)) return null;
+  return { queue: arranged(s.queue, placesIn(s, s.branches, key), isIt, mix, key), branches: marked(s.branches, isIt, !!mix) };
+}
+
+/**
+ * Shuffled, a song further down that's asked for comes up, and what it jumped stays to come. In a branch that
+ * plays in its list's own order it doesn't: the branch goes on from there, as an unshuffled list does.
+ */
+export function comesUp<T extends Song>(s: Pick<QueueState<T>, "queue" | "index" | "lineEnd" | "branches">, at: number, key: Key = sameId): boolean {
+  if (at <= s.index + 1) return false;
+  for (const [branch, places] of placesIn(s, s.branches, key)) if (places.includes(at)) return !!branch.mixed;
+  return true;
+}
+
+/**
+ * The branches as the queue stands now (tendedBranches); null when they're the same. The songs of one that's
+ * through leave the list's own order as well: shuffle going off doesn't play them again.
+ */
+export function tended<T extends Song>(s: QueueState<T>, key: Key = sameId): Pick<QueueState<T>, "branches" | "unshuffled"> | null {
+  const { queue, index, unshuffled } = s;
+  const branches = tendedBranches(s.branches, queue, index);
+  if (branches === s.branches) return null;
+  const through = s.branches.filter((b) => !branches.some((kept) => kept.name === b.name));
+  if (!unshuffled || !through.length) return { branches, unshuffled };
+  const brought = new Set(through.flatMap((b) => b.ids.map(key)));
+  const heard = queue.slice(0, index).filter((t) => brought.has(key(t.id)));
+  return { branches, unshuffled: orderWithout(unshuffled, heard, queue.slice(index), (t) => key(t.id)) };
 }
 
 /**
@@ -179,6 +290,40 @@ export function removeEntry<T extends Song>(s: QueueState<T>, at: number): Queue
     lineEnd: at < lineEnd ? lineEnd - 1 : lineEnd,
     unshuffled: unshuffled && (copy >= 0 ? unshuffled.filter((_, i) => i !== copy) : unshuffled),
     branches: stillThere ? branches : withoutSongs(branches, new Set([gone])),
+  };
+}
+
+/**
+ * "Undo" for songs that went from what comes next (cleared, or one taken out). `before`: the queue before
+ * that, `after`: right behind it. Nothing else happened since: exactly as it was, branches and all.
+ * Otherwise the songs that went come back to their places among what's still to come (what was heard
+ * meanwhile stays heard), those asked for by hand among those asked for by hand. Another queue plays by
+ * now, without the song that played then: null, they'd be out of place in it.
+ */
+export function undoRemoval<T extends Song>(now: QueueState<T>, before: QueueState<T>, after: QueueState<T>, key: Key = sameId): QueueState<T> | null {
+  if (now.queue === after.queue && now.index === after.index && now.lineEnd === after.lineEnd && now.unshuffled === after.unshuffled) {
+    const { queue, index, lineEnd, unshuffled, branches } = before;
+    return { queue, index, lineEnd, unshuffled, branches };
+  }
+  const keyOf = (t: T): string => key(t.id);
+  const played = before.queue[before.index];
+  if (!played || !now.queue.some((t) => keyOf(t) === keyOf(played))) return null;
+  const heard = new Set(now.queue.slice(0, now.index + 1).map(keyOf));
+  const parts = (s: QueueState<T>): [T[], T[]] => [s.queue.slice(s.index + 1, lineEndOf(s)), s.queue.slice(lineEndOf(s))];
+  const [line, rest] = parts(now);
+  const [askedThen, restThen] = parts(before);
+  // Heard since, or by now in the other part: it's there already.
+  const without = (songs: T[], elsewhere: T[]): T[] => {
+    const there = new Set(elsewhere.map(keyOf));
+    return songs.filter((t) => !heard.has(keyOf(t)) && !there.has(keyOf(t)));
+  };
+  const asked = bringBack(line, without(askedThen, rest), keyOf);
+  return {
+    queue: [...now.queue.slice(0, now.index + 1), ...asked, ...bringBack(rest, without(restThen, line), keyOf)],
+    index: now.index,
+    lineEnd: asked.length ? now.index + 1 + asked.length : 0,
+    unshuffled: now.unshuffled && bringBack(now.unshuffled, before.unshuffled ?? [], keyOf),
+    branches: now.branches,
   };
 }
 
@@ -250,16 +395,40 @@ export function oneOfAKind<T extends object>(list: T[], keep: number): T[] {
   return out;
 }
 
-/** Shuffle on: what was asked for by hand stays next, the rest is mixed; the list's own order is kept for later. */
-export function shuffleOn<T extends object>(s: Pick<QueueState<T>, "queue" | "index" | "lineEnd">, mix: (songs: T[]) => T[]): Pick<QueueState<T>, "queue" | "unshuffled"> {
-  const end = lineEndOf(s);
-  const own = oneOfAKind(s.queue, s.index);
-  return { unshuffled: own, queue: [...own.slice(0, end), ...mix(own.slice(end))] };
+/**
+ * Round again from the first song, with repeat: what was asked for by hand was heard, and is part of the list by now.
+ * Null when there was nothing of it. (A list of its own, so the devices following hear of it.)
+ */
+export function roundAgain<T extends Song>({ queue, lineEnd, branches }: Pick<QueueState<T>, "queue" | "lineEnd" | "branches">): Pick<QueueState<T>, "queue" | "lineEnd" | "branches"> | null {
+  return lineEnd || branches.length ? { queue: [...queue], lineEnd: 0, branches: [] } : null;
 }
 
-/** Shuffle off: the list's own order again from the song playing on, behind what was asked for by hand. Needs a song on. */
-export function shuffleOff<T extends Song>(s: QueueState<T>, muted: (id: string) => boolean): Pick<QueueState<T>, "queue" | "unshuffled"> {
-  const { queue, index, unshuffled } = s;
+/**
+ * Shuffle on: what was asked for by hand stays next, each branch in it mixed behind the song it was chosen by;
+ * the rest is mixed, up to `keepFrom` (what comes by itself after the list, lib/queueAhead.ts). The list's own
+ * order is kept for later.
+ */
+export function shuffleOn<T extends Song>(s: Pick<QueueState<T>, "queue" | "index" | "lineEnd"> & { branches?: QueueBranch[] }, mix: Mix<T>, key: Key = sameId, keepFrom = s.queue.length): Pick<QueueState<T>, "queue" | "unshuffled" | "branches"> {
+  const branches = s.branches ?? [];
+  const end = lineEndOf(s);
+  const own = oneOfAKind(s.queue, s.index);
+  const places = placesIn({ ...s, queue: own }, branches, key);
+  const queue = arranged(own, places, () => true, mix, key);
+  // The list around a branch dropped further down is mixed, the branch stays where it was put.
+  const taken = new Set([...places.values()].flat());
+  const free = own.flatMap((_, i) => (i >= end && i < keepFrom && !taken.has(i) ? [i] : []));
+  const next = stirred(free.map((i) => own[i]), mix, queue[end - 1]);
+  free.forEach((place, n) => (queue[place] = next[n]));
+  return { unshuffled: own, queue, branches: marked(branches, () => true, true) };
+}
+
+/**
+ * Shuffle off: the list's own order again from the song playing on, behind what was asked for by hand, whose
+ * branches go back into their lists' order too, all of their songs still to come. Needs a song on.
+ */
+export function shuffleOff<T extends Song>(s: QueueState<T>, muted: (id: string) => boolean, key: Key = sameId): Pick<QueueState<T>, "queue" | "unshuffled" | "branches"> {
+  const { index, unshuffled, branches } = s;
+  const queue = arranged(s.queue, placesIn(s, branches, key), (b) => !!b.mixed, null, key);
   const current = queue[index];
   const end = lineEndOf(s);
   const list = unshuffled ?? queue;
@@ -271,14 +440,19 @@ export function shuffleOff<T extends Song>(s: QueueState<T>, muted: (id: string)
     const copies = list.flatMap((t, i) => (t.id === current.id ? [i] : []));
     at = copies.length ? copies[Math.min(Math.max(1, heard), copies.length) - 1] : -1;
   }
+  // Not in the list itself (back in a branch that was through): it goes on from the last song of it that was heard.
+  for (let i = index - 1; at < 0 && i >= 0; i--) at = list.findIndex((t) => t.id === queue[i].id);
   const line = new Set(queue.slice(index + 1, end).map((t) => t.id));
-  const upcoming = (at >= 0 ? list.slice(at + 1) : queue.slice(end)).filter((t) => !line.has(t.id) && !muted(t.id));
-  return { unshuffled: null, queue: [...queue.slice(0, end), ...upcoming] };
+  // Mixed, a branch's later songs may have been heard already: they're no part of the list behind it.
+  const brought = branchOwners(branches);
+  const heard = new Set(queue.slice(0, index + 1).flatMap((t) => (brought.has(t.id) ? [t.id] : [])));
+  const upcoming = (at >= 0 ? list.slice(at + 1) : queue.slice(end)).filter((t) => !line.has(t.id) && !heard.has(t.id) && !muted(t.id));
+  return { unshuffled: null, queue: [...queue.slice(0, end), ...upcoming], branches: marked(branches, () => true, false) };
 }
 
 /**
  * What another device edited: these songs come after the song playing, with `line` of them asked for by
- * hand. From `cut` on the queue stays as it is: what that device knew nothing of (syncEngine keptFrom).
+ * hand. From `cut` on the queue stays as it is: what that device knew nothing of (queueSections keptFrom).
  * What it took out stays out, also from the list's own order and the branches; nothing coming at all is a
  * clear, as if made here (`cleared`: the caller drops its branch undo too).
  */
@@ -294,7 +468,8 @@ export function replaceComing<T extends Song>(s: QueueState<T>, tracks: T[], lin
     state: {
       queue: [...queue.slice(0, index + 1), ...coming],
       lineEnd: line ? index + 1 + line : 0,
-      unshuffled: unshuffled && orderWithout(unshuffled, left, coming, (t) => key(t.id)),
+      // A song that's new here goes into the list's own order too, behind the one in front of it.
+      unshuffled: unshuffled && bringBack(orderWithout(unshuffled, left, coming, (t) => key(t.id)), queue[index] ? [queue[index], ...coming] : coming, (t) => key(t.id)),
       branches: withoutSongs(branches, new Set(left.filter((t) => !stays.has(key(t.id))).map((t) => t.id))),
     },
   };

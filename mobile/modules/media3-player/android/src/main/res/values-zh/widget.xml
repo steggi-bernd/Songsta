@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_name">正在播放</string>
+    <string name="widget_description">正在播放的歌曲和控制按钮；放大后还会显示最近听过的内容</string>
+    <string name="widget_empty">点按播放</string>
+    <string name="widget_play">播放或暂停</string>
+    <string name="widget_previous">上一首</string>
+    <string name="widget_next">下一首</string>
+    <string name="widget_like">喜欢</string>
+</resources>

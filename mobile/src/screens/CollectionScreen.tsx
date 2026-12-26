@@ -8,25 +8,28 @@ import { useNavigation, useRoute } from "@react-navigation/native";
 import { PullDownToClose } from "../components/PullDownToClose";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
-import { ChevronLeft, CircleMinus, EllipsisVertical, Image as ImageIcon, ImageOff, Pause, Pencil, Pin, PinOff, Play, Search, Shuffle, Trash2 } from "lucide-react-native";
+import { ArrowUpDown, ChevronLeft, CircleMinus, EllipsisVertical, Image as ImageIcon, ImageOff, Pause, Pencil, Pin, PinOff, Play, Plus, Search, Shuffle, Trash2 } from "lucide-react-native";
 import { useEffect, useMemo, useState } from "react";
 import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import Player from "../../modules/media3-player";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { NameDialog } from "../components/PlaylistSheets";
+import { AddSongsSheet, PlaylistOrderSheet } from "../components/PlaylistTools";
 import { MenuSheet } from "../components/Sheet";
 import { DownloadButton, useSongMenu } from "../components/SongMenu";
 import { LIKED_LIST, playlistListKey } from "../shared";
-import { CoverGrid, picture as pictureSource, SearchField, TrackRow } from "../components/ui";
-import { artistTracks, fmtTime, matchesQuery, plural, songFinder, type Track, type WireTrack } from "../shared";
+import { CoverGrid, picture as pictureSource, SearchField, TrackRow, useLikedPicture } from "../components/ui";
+import { artistTracks, fmtTime, matchesQuery, plural, songFilter, songFinder, soundLine, soundQuery, type Track, type WireTrack } from "../shared";
 import { byPlace, elsewhereLine, placeFilterLabels, type OtherDevice, type PlaceFilter } from "../../../src/lib/songPlace";
 import { useDevices } from "../stores/devices";
 import { sizeLine, useDownloads } from "../stores/downloads";
 import { likedSongIds, useArtistPhoto, useLibrary } from "../stores/library";
 import { usePlayer } from "../stores/player";
 import { playlistTracks, usePlaylists, type PlaylistTrack } from "../stores/playlists";
-import { showDialog } from "../stores/popups";
+import { useSelection } from "../stores/selection";
+import { sharedSoundOf } from "../stores/soundShare";
 import { colors, PAGE_END } from "../theme";
+import { deletePlaylist, takeOutOfPlaylist } from "../undo";
 import { useLiked } from "./ArtistScreen";
 import { T } from "../shared";
 
@@ -76,6 +79,8 @@ export function CollectionScreen() {
   const playlist = usePlaylists((s) => (playlistId ? s.playlists.find((p) => p.id === playlistId) : undefined));
   const [menu, setMenu] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  /** songs being added by a search, or the order being changed */
+  const [working, setWorking] = useState<"add" | "order" | null>(null);
   const kept = useDownloads((s) => s.kept);
   // What's on its way stands on top, with how far it is.
   const onItsWay = useDownloads((s) => Object.keys(s.loading).join("|"));
@@ -88,6 +93,7 @@ export function CollectionScreen() {
   const artistSongs = useMemo(() => (artistName ? artistTracks(shownTracks, artistName) : []), [artistName, shownTracks]);
   const artistLiked = useLiked(artistSongs);
   const photo = useArtistPhoto(artistName);
+  const likedPicture = useLikedPicture();
 
   const { title, tracks: shown } = useMemo((): { title: string; tracks: PlaylistTrack[] } => {
     switch (params.kind) {
@@ -133,10 +139,14 @@ export function CollectionScreen() {
   const [finding, setFinding] = useState(false);
   const [query, setQuery] = useState("");
   const found = useMemo(() => {
-    const searched = finding && query.trim() ? shown.filter((t) => matchesQuery(t, query)) : shown;
+    const searched = finding && query.trim() ? shown.filter(songFilter(query, { factsOf: sharedSoundOf, textFits: matchesQuery })) : shown;
     return anyMissing ? byPlace(searched, place, (t) => !t.missing, (t) => !!t.missing) : searched;
   }, [finding, query, shown, anyMissing, place]);
-  const swipeList = useMemo(() => ({ tracks, name: title }), [tracks, title]);
+  // Looked for by tempo or key ("120–130 bpm", "8A"): each row says what it measures.
+  const asksSound = useMemo(() => finding && !!soundQuery(query), [finding, query]);
+  const swipeList = useMemo(() => ({ tracks, name: title, rows: found, playlistId: playlistId ?? undefined }), [tracks, title, found, playlistId]);
+  // Songs being picked here: "All" means the rows that show now.
+  useEffect(() => useSelection.getState().follow(swipeList), [swipeList]);
 
   // Exactly this list playing: its button pauses, not while an album plays one of its songs.
   const playingHere = usePlayer((s) => s.context === title && tracks.some((t) => t.id === s.queue[s.index]?.id));
@@ -148,14 +158,15 @@ export function CollectionScreen() {
     shown.length ? plural(shown.length, T("song"), T("songs")) : "",
     // Some only elsewhere (mockup D3): how many play here now.
     anyMissing ? T("{count} playable now", { count: tracks.length }) : "",
-    keptBytes ? sizeLine(keptBytes) : seconds > 0 ? `about ${fmtTime(seconds)}` : "",
+    keptBytes ? sizeLine(keptBytes) : seconds > 0 ? T("about {time}", { time: fmtTime(seconds) }) : "",
   ]
     .filter(Boolean)
     // A line too long for the screen breaks between its parts, not inside one.
     .map((part) => part.replace(/ /g, " "))
     .join(" • ")
     .toUpperCase();
-  const picture = playlist?.cover ?? photo ?? tracks.find((t) => t.thumb)?.thumb;
+  // Liked Songs show the picture chosen for them on any device (lib/likedPicture.ts on the computer).
+  const picture = playlist?.cover ?? (params.kind === "liked" ? likedPicture : null) ?? photo ?? tracks.find((t) => t.thumb)?.thumb;
   const choosePicture = async (): Promise<void> => {
     if (!playlist) return;
     const cover = await Player.pickImage();
@@ -238,6 +249,20 @@ export function CollectionScreen() {
                 <Text style={styles.pillText}>{pause ? T("Pause") : T("Play")}</Text>
               </Pressable>
             </View>
+            {!!playlist && (
+              <View style={styles.places}>
+                <Pressable onPress={() => setWorking("add")} accessibilityRole="button" style={[styles.place, styles.tool]}>
+                  <Plus size={15} color={colors.ink} strokeWidth={2.4} />
+                  <Text style={styles.placeText}>{T("Add songs")}</Text>
+                </Pressable>
+                {shown.length > 1 && (
+                  <Pressable onPress={() => setWorking("order")} accessibilityRole="button" style={[styles.place, styles.tool]}>
+                    <ArrowUpDown size={15} color={colors.ink} strokeWidth={2.4} />
+                    <Text style={styles.placeText}>{T("Change the order")}</Text>
+                  </Pressable>
+                )}
+              </View>
+            )}
           </View>
         }
         ListEmptyComponent={<Text style={styles.empty}>{query.trim() ? T("Nothing in this list by that name.") : T("No songs here yet.")}</Text>}
@@ -247,12 +272,14 @@ export function CollectionScreen() {
             list={swipeList}
             missing={item.missing}
             missingLine={missingLine}
+            subtitle={asksSound ? [soundLine(sharedSoundOf(item)), item.artist].filter(Boolean).join(" · ") : undefined}
             onLongPress={
               playlist
                 ? () =>
                     useSongMenu.getState().open(item, {
                       plain: item.missing,
-                      extras: [{ label: T("Remove from this playlist"), Icon: CircleMinus, run: () => usePlaylists.getState().removeTrack(playlist.id, item.entryId ?? item.id) }],
+                      list: swipeList,
+                      extras: [{ label: T("Remove from this playlist"), Icon: CircleMinus, run: () => takeOutOfPlaylist(playlist.id, [item.entryId ?? item.id]) }],
                     })
                 : undefined
             }
@@ -270,6 +297,8 @@ export function CollectionScreen() {
           subtitle={plural(tracks.length, T("song"), T("songs"))}
           onClose={() => setMenu(false)}
           rows={[
+            { label: T("Add songs"), Icon: Plus, run: () => setWorking("add") },
+            ...(shown.length > 1 ? [{ label: T("Change the order"), Icon: ArrowUpDown, run: () => setWorking("order") }] : []),
             { label: playlist.pinned ? T("Unpin from Your Library") : T("Pin to the top of Your Library"), Icon: playlist.pinned ? PinOff : Pin, run: () => usePlaylists.getState().togglePin(playlist.id) },
             { label: T("Rename"), Icon: Pencil, run: () => setRenaming(true) },
             { label: playlist.cover ? T("Change picture…") : T("Choose a picture…"), Icon: ImageIcon, run: () => void choosePicture() },
@@ -278,11 +307,7 @@ export function CollectionScreen() {
               label: T("Delete"),
               Icon: Trash2,
               danger: true,
-              run: () =>
-                showDialog(T("Delete “{name}”?", { name: playlist.name }), T("It goes from all your devices."), [
-                  { text: T("Cancel"), style: "cancel" },
-                  { text: T("Delete"), style: "destructive", onPress: () => usePlaylists.getState().remove(playlist.id) },
-                ]),
+              run: () => deletePlaylist(playlist.id),
             },
           ]}
         />
@@ -298,6 +323,8 @@ export function CollectionScreen() {
             setRenaming(false);
           }}
         />
+        <AddSongsSheet playlist={playlist} visible={working === "add"} onClose={() => setWorking(null)} />
+        <PlaylistOrderSheet playlist={playlist} visible={working === "order"} onClose={() => setWorking(null)} />
     </>
     )}
     </>
@@ -314,6 +341,7 @@ const styles = StyleSheet.create({
   places: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 8, marginTop: 12 },
   place: { height: 32, paddingHorizontal: 12, borderRadius: 16, backgroundColor: "rgba(255,255,255,0.13)", justifyContent: "center" },
   placeOn: { backgroundColor: "#ffffff" },
+  tool: { flexDirection: "row", alignItems: "center", gap: 6, height: 34, borderRadius: 17 },
   placeText: { color: "#ffffff", fontSize: 13, fontWeight: "700" },
   placeTextOn: { color: "#000000" },
   meta: { color: "rgba(255,255,255,0.78)", fontSize: 11, fontWeight: "600", letterSpacing: 1.5, marginTop: 6, textAlign: "center" },

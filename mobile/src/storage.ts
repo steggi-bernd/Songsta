@@ -9,11 +9,24 @@ const nextOf = (name: string): File => new File(Paths.document, `${name}.next`);
 const pendingOf = (name: string): File => new File(Paths.document, `${name}.pending`);
 const recoveryFile = (): File => new File(Paths.document, ".restore-rollback.json");
 const validName = (name: string): boolean => /^[a-zA-Z0-9_-]+\.json(?:\.(?:next|pending))?$/.test(name);
+function readJournal(journal: File): { name: string; before: string | null }[] | null {
+  try {
+    const entries = JSON.parse(journal.textSync());
+    const whole = Array.isArray(entries) && entries.every((e) => e && validName(String(e.name)) && (e.before === null || typeof e.before === "string"));
+    return whole ? entries : null;
+  } catch {
+    return null;
+  }
+}
 function recoverRestore(): void {
   const journal = recoveryFile();
   if (!journal.exists) return;
-  const entries = JSON.parse(journal.textSync()) as { name: string; before: string | null }[];
-  if (!Array.isArray(entries) || entries.some(e => !e || !validName(e.name) || (e.before !== null && typeof e.before !== "string"))) throw new Error("Invalid backup recovery journal");
+  const entries = readJournal(journal);
+  if (!entries) {
+    // Damaged (the battery went flat in just that moment): what the import had written by then stays. The app has to start.
+    journal.delete();
+    return;
+  }
   for (const { name, before } of entries) {
     const file = new File(Paths.document, name);
     if (before === null) { if (file.exists) file.delete(); }
@@ -28,10 +41,6 @@ function validJson(file: File): boolean {
 
 /** A backup was put back (phoneBackup.ts): nothing still running here writes over it before the app starts anew. */
 let held = false;
-
-export function holdFiles(): void {
-  held = true;
-}
 
 export async function readJson<T>(name: string): Promise<T | null> {
   recoverRestore();

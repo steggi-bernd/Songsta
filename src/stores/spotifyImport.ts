@@ -14,7 +14,9 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { storage } from "../lib/persist";
+import { takeBack } from "../lib/savedState";
 import { parseSpotifyExport, readExportFiles, type ExportFile, type FilePlaylist, type SpotifyEntry } from "../lib/spotifyImport";
+import { errorWords } from "../lib/errorWords";
 import { T } from "../lib/i18n";
 
 /** Far more than any Liked Songs export — guards the renderer against a wrong pick. */
@@ -125,7 +127,7 @@ export const useSpotifyImport = create<SpotifyImportState>()(
           const { entries, dated } = parseSpotifyExport(text, fileName);
           set({ fileName, entries, dated, error: null });
         } catch (err) {
-          set({ error: err instanceof Error ? err.message : T("Couldn't read that file.") });
+          set({ error: errorWords(err, T("Couldn't read that file.")) });
         }
       },
 
@@ -258,6 +260,7 @@ export const useSpotifyImport = create<SpotifyImportState>()(
     {
       name: "spotify-import",
       storage: createJSONStorage(() => storage),
+      merge: takeBack,
       partialize: (s) =>
         ({
           fileName: s.fileName,

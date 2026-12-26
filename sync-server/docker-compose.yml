@@ -14,6 +14,8 @@ services:
       SONGSTA_ADAPTERS: ${SONGSTA_ADAPTERS-generic}
       SONGSTA_HA: ${SONGSTA_HA:-on}
       JELLYFIN_URL: ${JELLYFIN_URL:-http://jellyfin:8096}
+      # Your time zone, such as Europe/Berlin: Replay counts what the rooms play by its days and hours.
+      TZ: ${TZ:-UTC}
     ports:
       - "${SYNC_PORT:-8196}:8196"
     volumes:

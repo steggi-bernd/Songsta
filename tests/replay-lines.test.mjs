@@ -184,33 +184,9 @@ test("the period before: too little music, someone else on top, the same genre, 
   assert.equal(running.topArtistAgain, true);
   assert.equal(running.comparable, false);
   assert.deepEqual(running.genreShifts, []);
-  assert.equal(L.replayChange(running, "2026-10", "October"), null);
   // nothing before: no comparison at all
   const none = L.replayFacts(input(genred));
   assert.equal(none.topArtistAgain || none.topGenreNew || none.comparable, false);
-});
-
-test("the change card: which way the time went, both numbers, German and English only", () => {
-  const up = L.replayChange(L.replayFacts(input({ before: periodBefore() })), "2026-10", "September");
-  assert.match(up.id, /^change\.up\d$/);
-  assert.match(up.headline, /September/);
-  assert.match(up.body, /600/);
-  assert.match(up.body, /300/);
-  assert.match(L.replayChange(L.replayFacts(input({ before: periodBefore({ totalMs: 900 * MIN }) })), "2026-10", "September").id, /^change\.down\d$/);
-  assert.match(L.replayChange(L.replayFacts(input({ before: periodBefore({ totalMs: 560 * MIN }) })), "2026-10", "September").id, /^change\.same\d$/);
-  // the same line on every opening of the period
-  const facts = L.replayFacts(input({ before: periodBefore() }));
-  assert.deepEqual(L.replayChange(facts, "2026-10", "September"), L.replayChange(facts, "2026-10", "September"));
-  L.setLanguage("de");
-  try {
-    const de = L.replayChange(facts, "2026-10", "September");
-    assert.match(de.headline + de.body, /September/);
-    assert.match(de.body, /Minuten/);
-    L.setLanguage("fr");
-    assert.equal(L.replayChange(facts, "2026-10", "septembre"), null);
-  } finally {
-    L.setLanguage("en");
-  }
 });
 
 // An album run (2026-11-28, Codex's "Ein Album am Stück"): an album's songs heard of all it has; never for a
@@ -240,4 +216,12 @@ test("an album run's line: from four fifths of the album on, by its id", () => {
   assert.equal(L.replayLineOf("topAlbum.full", full, {}), null);
   const ids = new Set(months.map((p) => L.replayLine("topAlbum", full, p, { album: "Night Ferry" })?.id));
   assert.ok(ids.has("topAlbum.full"), [...ids].join());
+});
+
+test("a second favourite time is one at another part of the day, not the hour beside the first", () => {
+  const hours = (at) => Array.from({ length: 24 }, (_, h) => (at[h] ?? 0) * MIN);
+  const close = (at) => L.replayFacts(input({ hours: hours(at) })).peakHourRatio < 1.2;
+  assert.equal(close({ 20: 300, 21: 280 }), false);
+  assert.equal(close({ 20: 300, 21: 280, 8: 270 }), true);
+  assert.equal(close({ 23: 300, 1: 290 }), false, "across midnight they are neighbours too");
 });

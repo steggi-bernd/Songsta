@@ -34,6 +34,8 @@ export interface Track {
   bitsPerSample?: number;
   /** bits per second */
   bitrate?: number;
+  /** playing right now as a smaller copy made by the server: its rate (lib/librarySource.ts); never kept */
+  streamKbps?: number;
   /** lossless source, when the decoder said so (local files) */
   lossless?: boolean;
   /** the file's container where a server names it ("flac", "m4a" …) */

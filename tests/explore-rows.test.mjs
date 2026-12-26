@@ -9,7 +9,7 @@ const load = async (path) => {
   const out = await build({ entryPoints: [fileURLToPath(new URL(path, import.meta.url))], bundle: true, platform: "node", format: "esm", write: false });
   return import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString("base64")}`);
 };
-const { albumOrders, artistOrders, DEFAULT_EXPLORE_SORTS, groupFiling, nextSort, playlistOrders, playlistRowsOf, sortRows } = await load("../src/lib/exploreRows.ts");
+const { albumFormat, albumOrders, artistOrders, DEFAULT_EXPLORE_SORTS, genreOrders, groupFiling, lengthStretch, nextSort, playlistOrders, playlistRowsOf, sortRows } = await load("../src/lib/exploreRows.ts");
 const { arrangeGroups } = await load("../src/lib/libraryGroups.ts");
 
 const song = (id, duration = 200) => ({ id, title: id, artist: "Lumen Harbor", album: "Night Ferry", duration });
@@ -43,6 +43,52 @@ test("the playlists sort by name, size, length, plays and when they were made", 
   assert.deepEqual(by("created"), ["Road trip 10", "Fresh this month", "Road trip 9", "Liked Songs"]);
   // A new column starts from the newest, as the other tabs' dates do.
   assert.deepEqual(nextSort(DEFAULT_EXPLORE_SORTS.playlists, playlistOrders.find((o) => o.key === "created")), { by: "created", desc: true });
+});
+
+/* ------------------------------------------------------------ albums by the format of their files (2026-12-25) */
+
+const files = (title, ...tracks) => ({ album: { key: title, title, artist: "Vesper", tracks: tracks.map((t, i) => ({ ...song(`${title}${i}`), ...t })), duration: 0, addedAt: 0, kind: "album", date: null }, plays: 0 });
+const cd = { codec: "FLAC", bitsPerSample: 16, sampleRate: 44100 };
+const hiRes = { codec: "FLAC", bitsPerSample: 24, sampleRate: 96000 };
+const mp3 = (kbps) => ({ codec: "MPEG 1 Layer 3", bitrate: kbps * 1000, sampleRate: 44100 });
+
+test("albums sort by the format of their worst file, from the ones one might replace on", () => {
+  const rows = [
+    files("CD", cd, cd),
+    files("Studio", hiRes, hiRes),
+    files("Unknown", {}),
+    files("Old rips", mp3(128), mp3(128)),
+    files("One bad apple", cd, mp3(320), cd),
+    files("Variable", mp3(230), mp3(250), mp3(270)),
+    files("Mixed resolutions", hiRes, cd),
+  ];
+  const by = (desc) => sortRows(rows, albumOrders, { by: "format", desc }).map((r) => r.album.title);
+  assert.deepEqual(by(false), ["Old rips", "Variable", "One bad apple", "CD", "Mixed resolutions", "Studio", "Unknown"]);
+  // What the files are isn't known: last, whichever way it runs.
+  assert.deepEqual(by(true), ["Studio", "CD", "Mixed resolutions", "One bad apple", "Variable", "Old rips", "Unknown"]);
+  // The first click starts from the worst.
+  assert.deepEqual(nextSort({ by: "title", desc: false }, albumOrders.find((o) => o.key === "format")), { by: "format", desc: false });
+});
+
+test("an album's format says what its files are, and the stretch it stands under", () => {
+  const says = (...tracks) => {
+    const { text, section } = albumFormat(files("x", ...tracks).album);
+    return [text, section];
+  };
+  assert.deepEqual(says(cd, cd), ["FLAC 16/44.1", "CD quality"]);
+  assert.deepEqual(says(hiRes), ["FLAC 24/96", "Hi-Res"]);
+  assert.deepEqual(says({ codec: "DSD", bitsPerSample: 1, sampleRate: 2822400 }), ["DSD", "Hi-Res"]);
+  assert.deepEqual(says(mp3(320), mp3(320)), ["MP3 320", "320 kbps"]);
+  assert.deepEqual(says(mp3(320), cd), ["MP3 320 + FLAC", "320 kbps"]);
+  assert.deepEqual(says(mp3(230), mp3(250), mp3(270)), ["MP3 250", "192–255 kbps"]);
+  assert.deepEqual(says({ codec: "AAC", bitrate: 96000 }), ["AAC 96", "Under 128 kbps"]);
+  assert.deepEqual(says({ codec: "MPEG-4/AAC", bitrate: 256000 }, mp3(256)), ["AAC/MP3 256", "256–319 kbps"]);
+  assert.deepEqual(says({ container: "ogg" }), ["Vorbis", "Lossy"]);
+  assert.deepEqual(says({}), ["—", "Format unknown"]);
+  // Its stretches follow the order, so each heading comes once.
+  const order = albumOrders.find((o) => o.key === "format");
+  const sorted = sortRows([96, 128, 190, 192, 255, 256, 319, 320, 500].map((k) => files(`k${k}`, mp3(k))), albumOrders, { by: "format", desc: false }).map(order.section);
+  assert.deepEqual([...new Set(sorted)].length, sorted.filter((s, i) => s !== sorted[i - 1]).length);
 });
 
 /* ------------------------------------------------------------ groups among the rows (2026-12-11) */
@@ -96,4 +142,29 @@ test("the orders that run by a text say which, for the letters beside the list",
   assert.deepEqual(texts(albumOrders, wall[0]), [["title", "Anthem"], ["artist", "Vesper"]]);
   assert.deepEqual(texts(artistOrders, { artist: { name: "Aster" } }), [["name", "Aster"]]);
   assert.deepEqual(texts(playlistOrders, { list: { name: "Evenings" } }), [["name", "Evenings"]]);
+});
+
+test("every order that runs by neither name nor year has headings for the tiles' timeline, each once in its order (2026-12-18)", () => {
+  for (const orders of [albumOrders, artistOrders, genreOrders, playlistOrders]) {
+    for (const o of orders) assert.equal(!!o.section, !o.textOf && o.key !== "released", `${o.key} has headings`);
+  }
+  const album = (title, kind, n, duration, addedAt) => ({ album: { title, artist: "Lumen Harbor", kind, tracks: Array.from({ length: n }, (_, i) => song(`${title}${i}`)), duration, addedAt, year: 2020 }, plays: n });
+  const rows = [album("A", "album", 12, 2900, Date.UTC(2026, 2, 3)), album("B", "single", 1, 210, Date.UTC(2026, 11, 1)), album("C", "ep", 4, 1100, 0), album("D", "album", 9, 2500, Date.UTC(2026, 2, 20))];
+  const heads = (key, desc) => {
+    const order = albumOrders.find((o) => o.key === key);
+    return sortRows(rows, albumOrders, { by: key, desc }).map(order.section);
+  };
+  assert.deepEqual(heads("type", false), ["Album", "Album", "EP", "Single"]);
+  assert.deepEqual(heads("songs", true), ["11–13 songs", "8–10 songs", "2–4 songs", "1 song"]);
+  assert.deepEqual(heads("length", true), ["40–50 minutes", "40–50 minutes", "10–20 minutes", "Under 10 minutes"]);
+  // Without a date at the end, whichever way round.
+  assert.equal(heads("added", true).at(-1), "No date");
+  assert.equal(heads("added", false).at(-1), "No date");
+  assert.deepEqual(heads("plays", false), ["1 play", "2–4 plays", "5–9 plays", "10–24 plays"]);
+  assert.equal(lengthStretch(80 * 60), "1–1.5 hours");
+  assert.equal(lengthStretch(11 * 3600), "Over 10 hours");
+  for (const o of albumOrders.filter((o) => o.section)) {
+    const seen = sortRows(rows, albumOrders, { by: o.key, desc: true }).map(o.section);
+    assert.deepEqual([...new Set(seen)], seen.filter((h, i) => h !== seen[i - 1]), `${o.key}: a heading comes once`);
+  }
 });

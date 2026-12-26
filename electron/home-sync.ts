@@ -20,6 +20,8 @@ const ALLOWED_PATH = /^\/v1\/(docs\/[a-z]+|changes\?since=-?\d+&wait=\d+(&device
 const UNGRANT_PATH = /^\/v1\/(protect\/grants\/[a-f0-9]{16}|home\/profiles\/[a-f0-9]{32}\/unlock)$/;
 /** A device's plays taken out of the shared history (DELETE only). */
 const REMOVE_PATH = /^\/v1\/listens\?device=[A-Za-z0-9._%:-]+$/;
+/** Where this computer says what it plays. */
+const OWN_PRESENCE_PATH = /^\/v1\/devices\/[A-Za-z0-9._%:-]+$/;
 /** What the service says about itself: its version and documents, asked once it's linked. */
 const HEALTH_PATH = "/health";
 /** Home Assistant (sync-server/ha.mjs): how the link stands, and a speaker given to Songsta or taken back. */
@@ -42,7 +44,7 @@ export interface HomeSyncInfo {
 }
 
 function customAddress(): string {
-  const raw = persist.readData(STORE) as { address?: unknown } | null;
+  const raw = persist.readKept(STORE) as { address?: unknown } | null;
   return typeof raw?.address === "string" ? raw.address : "";
 }
 
@@ -88,7 +90,27 @@ export async function request(method: unknown, path: unknown, body: unknown, tim
   if (typeof path !== "string" || !(removal || ha || ALLOWED_PATH.test(path) || (method === "GET" && path === HEALTH_PATH))) {
     throw new Error("Not a request for the sync service");
   }
-  return call(method as string, path, body, timeoutMs);
+  const at = Date.now();
+  const res = await call(method as string, path, body, timeoutMs);
+  if (method === "PUT" && OWN_PRESENCE_PATH.test(path) && res.status === 200) lastSaid = { path, doc: (body as { doc?: Record<string, unknown> } | null)?.doc ?? {}, at, to: haSession() };
+  return res;
+}
+
+/** What this computer last said about itself (its presence), and when. */
+let lastSaid: { path: string; doc: Record<string, unknown>; at: number; to: string } | null = null;
+
+/**
+ * Songsta closes while music plays: said to the others right away. Without it they show it playing on until this
+ * computer hasn't been heard of for a while, and speakers that play along with it play on for as long.
+ */
+export async function sayStopped(): Promise<void> {
+  const said = lastSaid;
+  lastSaid = null;
+  if (!said || said.doc.playing !== true || said.to !== haSession()) return;
+  const { positionMs, durationMs } = said.doc;
+  const now = typeof positionMs === "number" ? positionMs + (Date.now() - said.at) : 0;
+  const doc = { ...said.doc, playing: false, positionMs: typeof durationMs === "number" && durationMs > 0 ? Math.min(now, durationMs) : now };
+  await call("PUT", said.path, { doc }, 1500).catch(() => undefined);
 }
 
 /** Home Assistant's Songsta integration links with a code (sync-server/ha.mjs): asked for here, with the Jellyfin key
@@ -115,6 +137,44 @@ export async function haUnlink(): Promise<{ status: number; body: unknown }> {
   if (haSession() !== session) throw new Error("The sync connection changed; try again");
   if (res.status === 200) await jellyfin.dropHomeAssistantKey().catch(() => undefined);
   return res;
+}
+
+/** A key of its own for another system (Node-RED, n8n, a script): what the page gets to see of them all. */
+export interface HaClient {
+  id: string;
+  name: string;
+  /** it steers the rooms, too; or it only sees what plays */
+  control: boolean;
+}
+
+/**
+ * The keys of other systems. Calls of their own, as for the linking: the page can't reach the bridge's settings
+ * with a request of its making. A new key comes back this once, to be shown and copied; nothing here keeps it.
+ */
+async function haClientCall(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<{ clients: HaClient[]; id: string; key: string }> {
+  if (homeLinkLogin()) throw new Error("Home Assistant needs the sync service next to your Jellyfin server");
+  const session = haSession();
+  const res = await call(method, `/v1/ha/clients${path}`, body, 15_000);
+  if (haSession() !== session) throw new Error("The sync connection changed; try again");
+  const b = (res.body ?? {}) as { clients?: unknown; id?: unknown; key?: unknown; error?: unknown };
+  if (res.status < 200 || res.status > 299) throw new Error(typeof b.error === "string" ? b.error.slice(0, 200) : `The sync service answered ${res.status}`);
+  const clients = (Array.isArray(b.clients) ? b.clients : []).flatMap((c: { id?: unknown; name?: unknown; scopes?: unknown } | null) =>
+    typeof c?.id === "string" ? [{ id: c.id, name: String(c.name ?? "").slice(0, 80), control: Array.isArray(c.scopes) && c.scopes.includes("control") }] : []
+  );
+  return { clients, id: typeof b.id === "string" ? b.id : "", key: typeof b.key === "string" && /^[a-f0-9]{64}$/.test(b.key) ? b.key : "" };
+}
+
+export const haClients = async (): Promise<HaClient[]> => (await haClientCall("GET", "")).clients;
+
+export async function haMakeClient(name: unknown, control: unknown): Promise<{ id: string; key: string }> {
+  const { id, key } = await haClientCall("POST", "", { name: String(name ?? "").trim().slice(0, 80), scopes: control === true ? ["read", "control"] : ["read"] });
+  if (!id || !key) throw new Error("The sync service gave no key");
+  return { id, key };
+}
+
+export async function haDropClient(id: unknown): Promise<HaClient[]> {
+  if (typeof id !== "string" || !/^[a-f0-9]{16}$/.test(id)) throw new Error("No such key");
+  return (await haClientCall("DELETE", `/${id}`)).clients;
 }
 
 /** Async key operations must remain bound to the login and destination that began them. */

@@ -10,6 +10,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import type { SoundFacts } from "../../electron/sound-analysis";
 import type { KeyChanges } from "../lib/soundShare";
 import { storage } from "../lib/persist";
+import { takeBack } from "../lib/savedState";
 
 export interface KeyEdit {
   /** pitch class, 0 = C */
@@ -65,7 +66,7 @@ export const useKeyEdits = create<KeyEditsState>()(
         set({ keys, gone });
       },
     }),
-    { name: "key-edits", storage: createJSONStorage(() => storage), version: 1, partialize: (s) => ({ keys: s.keys, gone: s.gone }) as KeyEditsState }
+    { name: "key-edits", storage: createJSONStorage(() => storage), version: 1, merge: takeBack, partialize: (s) => ({ keys: s.keys, gone: s.gone }) as KeyEditsState }
   )
 );
 

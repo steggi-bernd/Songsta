@@ -415,6 +415,7 @@ export async function startSync(): Promise<void> {
       if (AppState.currentState === "active") created.presenceChanged();
       else void created.presenceNow();
     },
+    presenceNow: () => created.presenceNow(),
   });
   offPlaying = usePlayer.subscribe((s, prev) => {
     if (s.remote !== prev.remote || s.remoteVolume !== prev.remoteVolume) tellVolumeKeys();

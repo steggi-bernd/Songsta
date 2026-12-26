@@ -6,6 +6,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { lazyJSONStorage } from "../lib/persist";
+import { onlySongs, takeBack } from "../lib/savedState";
 import type { Track } from "../types";
 import { songKey } from "./catalog";
 
@@ -36,6 +37,10 @@ export const useMuted = create<MutedState>()(
     {
       name: "muted",
       storage: lazyJSONStorage<MutedState>(),
+      merge: (kept, own) => {
+        const s = takeBack(kept, own);
+        return { ...s, tracks: onlySongs(s.tracks) };
+      },
       partialize: (s) => ({ tracks: s.tracks, at: s.at }) as unknown as MutedState,
     }
   )

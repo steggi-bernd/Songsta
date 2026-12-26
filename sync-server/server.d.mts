@@ -27,6 +27,8 @@ export interface SyncHandler extends RequestListener {
   listensOf(userId: string): Promise<number>;
   /** a profile's "profile" document written (a person who just paired a device here) */
   putProfile(userId: string, doc: unknown): Promise<void>;
+  /** what waits to be written is on the disk: the service stops */
+  rest(): Promise<void>;
   /** its timers stopped */
   close(): void;
 }

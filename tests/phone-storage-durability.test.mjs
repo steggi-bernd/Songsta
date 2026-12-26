@@ -20,3 +20,18 @@ test("phone storage serializes before touching its sole recovery file",async()=>
 test("a failed phone restore leaves every existing JSON store unchanged",async()=>{const h=fixture();try{h.put("settings.json",{accent:"pink"});h.put("replay.json",{ms:123});const s=h.load();assert.equal(typeof s.restoreJsonFiles,"function");h.fault("write",n=>n.endsWith("replay.json.restore-next"));assert.throws(()=>s.restoreJsonFiles({"settings.json":{accent:"teal"},"replay.json":{ms:999}}),/injected/);assert.equal((await s.readJson("settings.json")).accent,"pink");assert.equal((await s.readJson("replay.json")).ms,123);}finally{h.close();}});
 test("a successful phone restore replaces all stores and blocks stale writers until restart",async()=>{const h=fixture();try{const s=h.load();assert.equal(typeof s.restoreJsonFiles,"function");s.restoreJsonFiles({"settings.json":{accent:"teal"},"replay.json":{ms:999}});s.writeJson("replay.json",{ms:1});s.removeJson("settings.json");assert.equal((await s.readJson("replay.json")).ms,999);assert.equal((await s.readJson("settings.json")).accent,"teal");const restarted=h.load();restarted.writeJson("replay.json",{ms:1000});assert.equal((await restarted.readJson("replay.json")).ms,1000);}finally{h.close();}});
 test("phone storage reports a failed write without deleting its committed main file",async()=>{const h=fixture();try{h.put("replay.json",{ms:123});const s=h.load();h.fault("write");assert.equal(s.writeJson("replay.json",{ms:999}),false);assert.equal((await s.readJson("replay.json")).ms,123);}finally{h.close();}});
+test("a damaged note about an import doesn't keep the phone from its files", async () => {
+  for (const text of ['[{"name":"settings.js', "", '[{"name":"../x.json","before":"1"}]']) {
+    const h = fixture();
+    try {
+      h.put("settings.json", { accent: "pink" });
+      fs.writeFileSync(path.join(h.dir, ".restore-rollback.json"), text);
+      const s = h.load();
+      assert.deepEqual({ ...(await s.readJson("settings.json")) }, { accent: "pink" });
+      assert.equal(s.writeJson("replay.json", { ms: 1 }), true);
+      assert.equal(fs.existsSync(path.join(h.dir, ".restore-rollback.json")), false);
+    } finally {
+      h.close();
+    }
+  }
+});

@@ -61,6 +61,7 @@ export function classifyGenre(tag?: string, album?: AlbumEvidence, siblings: rea
 export function buildGenreProfiles(tracks: Track[], known: Record<string, AlbumEvidence> = {}): Map<string, GenreProfile> {
   const albums = new Map<string, Track[]>();
   const profiles = new Map<string, GenreProfile>();
+  const byTag = new Map<string | undefined, GenreProfile>();
   for (const t of tracks) {
     const key = albumKeyOf(t);
     if (!key) { profiles.set(t.id, classifyGenre(t.genre)); continue; }
@@ -78,7 +79,18 @@ export function buildGenreProfiles(tracks: Track[], known: Record<string, AlbumE
     }
     // A majority of the other tracks must agree. A lone tagged track in a box set is insufficient.
     const fallback = [...counts].filter(([, n]) => n > (songs.length - 1) / 2).map(([id]) => id);
-    for (const t of songs) profiles.set(t.id, classifyGenre(t.genre, mixed ? undefined : known[key], t.genre?.trim() ? [] : fallback));
+    // The songs of an album mostly carry the same tag, and so do many albums: each tag is judged once.
+    const album = mixed ? undefined : known[key];
+    const here = album ? new Map<string | undefined, GenreProfile>() : byTag;
+    for (const t of songs) {
+      const lent = t.genre?.trim() ? [] : fallback;
+      let profile = lent.length ? undefined : here.get(t.genre);
+      if (!profile) {
+        profile = classifyGenre(t.genre, album, lent);
+        if (!lent.length) here.set(t.genre, profile);
+      }
+      profiles.set(t.id, profile);
+    }
   }
   return profiles;
 }

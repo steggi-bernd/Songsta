@@ -7,9 +7,9 @@ import { useEffect, useRef, useState } from "react";
 import { ImageIcon, ImageOff, X } from "lucide-react";
 import { upgradeArtwork } from "../lib/artwork";
 import { T } from "../lib/i18n";
+import { setLikedPicture, useLikedPicture } from "../lib/likedPicture";
 import { pickAlbumCover, pickPlaylistPicture } from "../lib/pickPicture";
 import { useLibrary } from "../stores/library";
-import { useSettings } from "../stores/settings";
 import { useUI } from "../stores/ui";
 import { LikedListCover } from "./LikedCover";
 import { Artwork, Btn, IconBtn } from "./primitives";
@@ -18,7 +18,7 @@ export type EditedList = { kind: "playlist"; id: string } | { kind: "liked" };
 
 export function PlaylistEditor({ list, onClose }: { list: EditedList; onClose: () => void }) {
   const playlist = useLibrary((s) => (list.kind === "playlist" ? s.playlists.find((p) => p.id === list.id) ?? null : null));
-  const likedCover = useSettings((s) => s.likedCover);
+  const likedCover = useLikedPicture();
   const toast = useUI((s) => s.toast);
   const liked = list.kind === "liked";
   const name = playlist?.name ?? "";
@@ -54,7 +54,7 @@ export function PlaylistEditor({ list, onClose }: { list: EditedList; onClose: (
     try {
       if (liked) {
         const url = await pickAlbumCover();
-        if (url) useSettings.getState().setLikedCover(url);
+        if (url) setLikedPicture(url);
       } else if (playlist) {
         const cover = await pickPlaylistPicture();
         if (cover) useLibrary.getState().setPlaylistCover(playlist.id, cover);
@@ -64,7 +64,7 @@ export function PlaylistEditor({ list, onClose }: { list: EditedList; onClose: (
     }
   };
   const removePicture = (): void => {
-    if (liked) useSettings.getState().setLikedCover(null);
+    if (liked) setLikedPicture(null);
     else if (playlist) useLibrary.getState().setPlaylistCover(playlist.id, null);
   };
   const close = (): void => {

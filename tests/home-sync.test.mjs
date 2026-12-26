@@ -731,3 +731,59 @@ test("the whole library asked for here while the phone is followed: the phone ge
   assert.deepEqual(player().queue.map((t) => t.title), ["C", "A", "D"]);
   assert.equal(player().drawn.length, 3);
 });
+
+/* --------------------------------- shuffle and branches (the user, 2026-12-25) */
+
+const titles = () => player().queue.map((t) => t.title);
+const ALL = ["lists", "kept", "edits", "handover", "branches"];
+
+test("a branch of files on the phone stays a branch here, where the same songs are other copies", async () => {
+  await followingPhone("a");
+  const file = (n) => ({ ...wire(n), id: `phone:${n}` });
+  phone.note("a", { queueId: "q-branch", shuffle: true, doc: { lineEnd: 4, branches: [{ name: "Mix", trackId: "phone:b", started: false, ids: ["phone:b", "phone:c", "phone:d"], mixed: true }] } }, [wire("a"), file("b"), file("d"), file("c")]);
+  phone.say("a", { queueId: "q-branch", shuffle: true, abilities: ALL });
+  await until(() => player().branches.length === 1, "the phone's branch");
+  const here = (title) => player().queue.find((t) => t.title === title).id;
+  assert.deepEqual(player().branches[0].ids, ["B", "C", "D"].map(here));
+  assert.equal(player().branches[0].trackId, here("B"));
+  assert.equal(player().branches[0].ids.some((id) => id.startsWith("phone:")), false);
+  assert.equal(player().branches[0].mixed, true);
+  // Its button here: the phone is told, and it's shown at once.
+  player().mixBranch("Mix", false);
+  assert.deepEqual(titles(), ["A", "B", "C", "D"]);
+  await until(() => phone.heard("mixBranch").length === 1, "told the phone");
+  assert.deepEqual(phone.heard("mixBranch")[0], { action: "mixBranch", name: "Mix", on: false, target: "phone" });
+  assert.equal(phone.heard("editQueue").length + phone.heard("setUpcoming").length, 0, "and nothing else");
+});
+
+test("branched off here while the phone plays shuffled: it's asked to play the branch the way it's shown here", async () => {
+  await followingPhone("a", { shuffle: true, abilities: ALL });
+  usePlayer.setState({ shuffle: true });
+  player().branchOff([local.b, local.c, local.d], "Mix");
+  await until(() => phone.heard("branchOff").length === 1, "asked the phone");
+  const word = phone.heard("branchOff")[0];
+  assert.deepEqual(word.tracks.map((t) => t.title), titles().slice(1, 4));
+  assert.deepEqual(word.order.map((at) => ["B", "C", "D"][at]), word.tracks.map((t) => t.title));
+  assert.equal(word.tracks[0].title, "B", "the song chosen first");
+  usePlayer.setState({ shuffle: false });
+});
+
+test("the phone branches off here: mixed the way it's shown there while shuffle is on, and put in order by its button", async () => {
+  await playingHere(0);
+  usePlayer.setState({ queue: [local.a], index: 0, branches: [], lineEnd: 0 });
+  player().toggleShuffle();
+  phone.tell({ action: "branchOff", name: "Mix", tracks: [wire("b"), wire("d"), wire("c")], order: [0, 2, 1] });
+  await until(() => player().queue.length === 4, "the branch");
+  assert.deepEqual(titles(), ["A", "B", "D", "C"]);
+  assert.equal(player().branches[0].mixed, true);
+  phone.tell({ action: "mixBranch", name: "Mix", on: false });
+  await until(() => titles().join("") === "ABCD", "in its own order");
+  assert.equal(player().shuffle, true);
+  phone.tell({ action: "cancelBranch", name: "Mix" });
+  await until(() => player().queue.length === 1, "taken back");
+  // Shuffle off: the same word lands in the list's own order.
+  player().toggleShuffle();
+  phone.tell({ action: "branchOff", name: "Mix", tracks: [wire("b"), wire("d"), wire("c")], order: [0, 2, 1] });
+  await until(() => player().queue.length === 4, "the branch again");
+  assert.deepEqual(titles(), ["A", "B", "C", "D"]);
+});

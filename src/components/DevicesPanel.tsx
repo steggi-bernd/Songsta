@@ -3,8 +3,9 @@
  * moves the music to a device; the plus lets another one play along; a device can
  * also play something of its own (lib/zones.ts). This computer's own outputs are
  * here too, and the other computers and phones running Songsta, with what they play.
+ * Home Assistant's rooms play together with any of them (lib/playTogether.ts).
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Bluetooth, Cable, Check, Headphones, Laptop, ListChecks, Loader2, MoreHorizontal, Pause, Play, Plus, Power, RefreshCw, SkipForward, Smartphone, Speaker, Split, Timer, Tv, Volume2, X, Pencil } from "lucide-react";
 import { listOutputDevices } from "../lib/audio";
 import type { OutputDeviceChoice } from "../lib/audio-output";
@@ -14,7 +15,10 @@ import { keepDeviceOn, pairTv, switchDeviceOff, useSwitchOffs } from "../lib/dev
 import { PlugDialog } from "./PlugDialog";
 import { playAheadText, TimingDialog } from "./TimingDialog";
 import { isAround, otherDevices, useHomeSync } from "../lib/homeSync";
-import { pickMusicFor, useZones, zoneJoin, zoneLeave, zoneNext, zoneStop, zoneToggle, zoneVolume, type ZoneView } from "../lib/zones";
+import { deviceName, joinRoom, leaveAllRooms, leaveRoom, pickMusicFor, playingOn, playTogether, type DeviceChoice } from "../lib/playTogether";
+import { ROOM_AHEAD_MAX_MS, ROOM_AHEAD_STEP_MS, roomsWith } from "../lib/roomGroups";
+import type { RemoteDevice } from "../lib/syncEngine";
+import { useZones, zoneJoin, zoneLeave, zoneNext, zoneStop, zoneToggle, zoneVolume, type ZoneView } from "../lib/zones";
 import { useDeviceNames } from "../stores/deviceNames";
 import { usePlayer } from "../stores/player";
 import { useSettings } from "../stores/settings";
@@ -135,11 +139,41 @@ function VolumeRow({ value, onChange }: { value: number; onChange: (v: number) =
   );
 }
 
+/** A slider's value while a finger is on it, and until the speaker says it itself. */
+const VOLUME_HELD_MS = 1500;
+const VOLUME_EVERY_MS = 150;
+
+/** A room's own volume, beside the others that play along. */
+function RoomVolume({ id, value }: { id: string; value: number }) {
+  const [held, setHeld] = useState<number | null>(null);
+  const timers = useRef<{ send?: number; release?: number; wanted: number }>({ wanted: value });
+  useEffect(() => {
+    const t = timers.current;
+    return () => window.clearTimeout(t.release);
+  }, []);
+  const set = (level: number): void => {
+    const t = timers.current;
+    t.wanted = level;
+    setHeld(level);
+    window.clearTimeout(t.release);
+    t.release = window.setTimeout(() => setHeld(null), VOLUME_HELD_MS);
+    t.send ??= window.setTimeout(() => {
+      t.send = undefined;
+      void otherDevices.send(id, { action: "volume", level: t.wanted });
+    }, VOLUME_EVERY_MS);
+  };
+  return <VolumeRow value={held ?? value} onChange={set} />;
+}
+
+/** In a choice, this computer's own speakers. */
+const HERE = "here";
+
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="mt-4">
       <h3 className="mb-2 px-1 text-[11.5px] font-semibold uppercase tracking-[0.08em] text-ink-faint">{title}</h3>
-      <div className="grid grid-cols-2 gap-2">{children}</div>
+      {/* Dense: a small tile fills the gap that a wide one leaves beside another. */}
+      <div className="grid grid-flow-dense grid-cols-2 gap-2">{children}</div>
     </section>
   );
 }
@@ -187,7 +221,7 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
   const syncStatus = useHomeSync((s) => s.status);
   const zones = useZones((s) => s.zones);
   const pickingFor = useZones((s) => s.pickingFor);
-  const pickingWith = useZones((s) => s.pickingWith);
+  const deviceId = useHomeSync((s) => s.deviceId);
   const names = useDeviceNames((s) => s.names);
   const track = usePlayer((s) => s.queue[s.index] ?? null);
   const playing = usePlayer((s) => s.playing);
@@ -196,13 +230,8 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
   const [openOutputs, setOpenOutputs] = useState(false);
   /** choosing several at once; a click on a tile then only marks it */
   const [choosing, setChoosing] = useState<Set<string> | null>(null);
-  const toggleChosen = (id: string): void => {
-    if (!choosing) return;
-    const next = new Set(choosing);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setChoosing(next);
-  };
+  /** rooms told to come along or leave, until it's done */
+  const [moving, setMoving] = useState<readonly string[]>([]);
 
   useEffect(() => {
     void searchCastDevices();
@@ -220,6 +249,8 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
   const pairedTvs = useSettings((s) => s.pairedTvs);
   const [plugging, setPlugging] = useState<CastDevice | null>(null);
   const [timing, setTiming] = useState<CastDevice | null>(null);
+  /** a room's timing, as set here until the room says it itself */
+  const [roomTiming, setRoomTiming] = useState<{ id: string; ms: number } | null>(null);
   const playAhead = useSettings((s) => s.playAhead);
   /** "On Den Receiver · Media Player", for what's plugged into one. */
   const plugLine = (id: string): string | null => {
@@ -233,6 +264,8 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
   const rooms = others.filter((d) => isAround(d) && d.presence.kind === "room");
   const around = others.filter((d) => isAround(d) && d.presence.kind !== "room");
   const here = !active && !followed;
+  // The rooms with the music that this computer plays, or shows.
+  const withMusic = new Set(roomsWith(rooms, followed?.id ?? deviceId));
   const inGroup = (id: string): boolean => members.some((m) => m.id === id);
   const zoneOn = (id: string): ZoneView | undefined => zones.find((z) => z.members.some((m) => m.id === id) || z.device.id === id);
   const withOthers = (zone: ZoneView, id: string): string => {
@@ -245,25 +278,57 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
     return outputs.find((o) => o.deviceId !== "" && o.activeDefault)?.label ?? T("System default");
   };
 
+  // One click: the music is there, and nowhere else.
   const takeHere = (): void => {
     if (followed) otherDevices.takeHere();
-    else if (active) void stopCasting();
+    else if (active) {
+      leaveAllRooms();
+      void stopCasting();
+    }
   };
 
-  const chosen = (): CastDevice[] => playable.filter((d) => choosing?.has(d.id));
+  /** What's ticked. The music is with one Songsta device at a time, or with speakers this computer plays to; rooms go with any of them. */
+  const kindOf = (id: string): "room" | "speaker" | "source" => (rooms.some((d) => d.id === id) ? "room" : playable.some((d) => d.id === id) ? "speaker" : "source");
+  const withTick = (picked: ReadonlySet<string>, id: string): Set<string> => {
+    const kind = kindOf(id);
+    const next = new Set([...picked].filter((x) => kind === "room" || kindOf(x) === "room" || (kind === "speaker" && kindOf(x) === "speaker")));
+    return next.add(id);
+  };
+  const toggleChosen = (id: string): void => {
+    if (!choosing) return;
+    if (!choosing.has(id)) return setChoosing(withTick(choosing, id));
+    const next = new Set(choosing);
+    next.delete(id);
+    setChoosing(next);
+  };
+  /** Choosing starts with where the music plays now. */
+  const startChoosing = (also?: string): void => {
+    const now = playingOn();
+    const picked = new Set([...(now.here ? [HERE] : []), ...now.speakers.map((d) => d.id), ...(now.other ? [now.other] : []), ...now.rooms]);
+    setChoosing(also ? withTick(picked, also) : picked);
+  };
+  const chosen = (): DeviceChoice => ({
+    here: !!choosing?.has(HERE),
+    speakers: playable.filter((d) => choosing?.has(d.id)),
+    other: around.find((d) => choosing?.has(d.id))?.id ?? null,
+    rooms: rooms.filter((d) => choosing?.has(d.id)).map((d) => d.id),
+  });
 
-  const playTogether = async (): Promise<void> => {
-    const [first, ...rest] = chosen();
-    setChoosing(null);
-    if (!first) return;
-    await moveTo(first);
-    for (const d of rest) await joinCast(d);
+  /** Something that takes a moment, with the rooms it's about turning meanwhile. */
+  const whileMoving = async (ids: readonly string[], what: Promise<void>): Promise<void> => {
+    setMoving((now) => [...now, ...ids]);
+    await what.finally(() => setMoving((now) => now.filter((id) => !ids.includes(id))));
   };
 
   /** The device being followed plays on until this one answers, and this computer stays silent on the way. */
-  const moveTo = (d: CastDevice): Promise<void> => castTo(d, followed ? () => otherDevices.takeHere(false) : undefined);
+  const moveTo = (d: CastDevice): Promise<void> => {
+    leaveAllRooms();
+    return castTo(d, followed ? () => otherDevices.takeHere(false) : undefined);
+  };
 
   const sendToDevice = (id: string, name: string): void => {
+    // A room that plays along takes over from here, which ends the others by itself; anything else is told to them.
+    if (kindOf(id) !== "room") leaveAllRooms();
     if (active) void stopCasting(false);
     void otherDevices.sendTo(id).then((sent) => useUI.getState().toast(sent ? T("Playing on {name}", { name }) : T("{name} can't be reached right now", { name }), sent ? "info" : "error"));
   };
@@ -271,8 +336,8 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
   const menu = (e: React.MouseEvent, d: CastDevice): void => {
     const zone = zoneOn(d.id);
     const items: MenuItem[] = [
-      { label: T("Play something else here"), icon: Play, action: () => pickMusicFor(d) },
-      { label: T("Choose several devices"), icon: ListChecks, action: () => setChoosing(new Set([d.id])) },
+      { label: T("Play something else here"), icon: Play, action: () => pickMusicFor({ here: false, speakers: [d], other: null, rooms: [] }) },
+      { label: T("Choose several devices"), icon: ListChecks, action: () => startChoosing(d.id) },
       { label: playAhead[d.id] ? T("Timing: {value}", { value: playAheadText(playAhead[d.id]) }) : T("Fine-tune timing…"), icon: Timer, action: () => setTiming(d) },
       ...(zone ? [{ label: T("Stop the music here"), icon: X, action: () => void zoneStop(zone.id) }] : []),
       ...(canSwitchOff(d.model) || pairedTvs.includes(d.id) ? [{ label: T("Switch off"), icon: Power, action: () => void switchDeviceOff(d) }] : []),
@@ -292,6 +357,22 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
             onConfirm: (value) => useDeviceNames.getState().rename(d.id, value === d.name ? "" : value),
           }),
       },
+    ];
+    useUI.getState().openContextMenu(e.clientX, e.clientY, items);
+  };
+
+  const roomMenu = (e: React.MouseEvent, d: RemoteDevice): void => {
+    const on = withMusic.has(d.id);
+    const ahead = d.presence.room?.aheadMs ?? 0;
+    const items: MenuItem[] = [
+      { label: T("Play something else here"), icon: Play, action: () => pickMusicFor({ here: false, speakers: [], other: null, rooms: [d.id] }) },
+      { label: T("Choose several devices"), icon: ListChecks, action: () => startChoosing(d.id) },
+      ...(on && withMusic.size + (followed?.kind === "room" ? 0 : 1) > 1
+        ? [{ label: T("Stop playing here"), icon: X, action: () => void whileMoving([d.id], leaveRoom(d.id)) }]
+        : !on && track
+          ? [{ label: T("Play along"), icon: Plus, action: () => void whileMoving([d.id], joinRoom(d.id)) }]
+          : []),
+      { label: ahead ? T("Timing: {value}", { value: playAheadText(ahead) }) : T("Fine-tune timing…"), icon: Timer, action: () => setRoomTiming({ id: d.id, ms: ahead }) },
     ];
     useUI.getState().openContextMenu(e.clientX, e.clientY, items);
   };
@@ -320,10 +401,10 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center justify-between gap-2 px-4 pb-1 pt-4">
+      <div className="flex items-center justify-between gap-2 pl-4 pr-3 pb-1 pt-4">
         <h2 className="text-[20px] font-extrabold tracking-[-0.4px] text-ink-hi">{T("Devices")}</h2>
         <div className="flex items-center gap-0.5 text-ink-hi">
-          <SmallButton title={T("Choose several devices")} onClick={() => setChoosing(choosing ? null : new Set())}>
+          <SmallButton title={T("Choose several devices")} onClick={() => (choosing ? setChoosing(null) : startChoosing())}>
             <ListChecks className="h-4 w-4" />
           </SmallButton>
           <SmallButton title={T("Look again")} onClick={() => void searchCastDevices()}>
@@ -335,10 +416,10 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
+      <div className="min-h-0 flex-1 overflow-y-auto scroll-center px-[5px] pb-4">
         {pickingFor && (
           <div className="mx-1 mt-2 flex items-center gap-2 rounded-xl bg-accent/20 px-3 py-2 text-[13px] text-ink-hi">
-            <span className="min-w-0 flex-1">{T("Choose a song or list: it plays on")}{" "}{[pickingFor, ...pickingWith].map(nameOf).join(" + ")}.</span>
+            <span className="min-w-0 flex-1">{T("Choose a song or list: it plays on")}{" "}{pickingFor}.</span>
             <button className="shrink-0 font-semibold underline" onClick={() => pickMusicFor(null)}>{T("Cancel")}</button>
           </div>
         )}
@@ -350,9 +431,10 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
             icon={Laptop}
             name={T("This computer")}
             line={`${secondStream ? T("Second stream · ") : ""}${here && playing && track ? T("Playing · ") : ""}${outputLabel()}`}
-            active={here}
+            active={here && !choosing}
             wide
-            onClick={takeHere}
+            picked={choosing ? choosing.has(HERE) : undefined}
+            onClick={() => (choosing ? toggleChosen(HERE) : takeHere())}
             onMenu={followed || secondStream ? hereMenu : undefined}
             actions={
               <>
@@ -367,7 +449,7 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
               </>
             }
           >
-            {openOutputs && (
+            {openOutputs && !choosing && (
               <div className="mt-2 flex flex-col gap-0.5">
                 {outputs.map((o) => (
                   <button
@@ -397,9 +479,10 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
                   icon={Icon}
                   name={d.presence.name}
                   line={song ? `${d.presence.separate ? T("Second stream · ") : ""}${d.presence.playing ? "" : T("Paused · ")}${song.title}` : T("Ready")}
-                  active={isFollowed}
-                  wide={isFollowed}
-                  onClick={() => (isFollowed ? undefined : sendToDevice(d.id, d.presence.name))}
+                  active={isFollowed && !choosing}
+                  wide={isFollowed && !choosing}
+                  picked={choosing ? choosing.has(d.id) : undefined}
+                  onClick={() => (choosing ? toggleChosen(d.id) : isFollowed ? undefined : sendToDevice(d.id, d.presence.name))}
                   actions={
                     song ? (
                       <SmallButton
@@ -411,7 +494,7 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
                     ) : undefined
                   }
                 >
-                  {isFollowed && remoteVolume !== null && <VolumeRow value={remoteVolume} onChange={(v) => usePlayer.getState().setVolume(v)} />}
+                  {!choosing && isFollowed && remoteVolume !== null && <VolumeRow value={remoteVolume} onChange={(v) => usePlayer.getState().setVolume(v)} />}
                 </Tile>
               );
             })}
@@ -424,29 +507,54 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
               const room = d.presence.room;
               const song = d.presence.track;
               const isFollowed = followed?.id === d.id;
+              const on = withMusic.has(d.id);
+              // One of several that have the music: it can stop here, and go on with the others.
+              const oneOfSeveral = on && (followed?.kind !== "room" || withMusic.size > 1);
               const player = room?.player || d.presence.name;
               const off = room?.state === "off" || room?.state === "unavailable";
+              // Its own song, paused, while music plays here: it's more likely wanted for that.
+              const canJoin = !on && !!track && !d.presence.playing && (playing || !song);
+              const says = room?.missing ? T("This song isn't on your server: silent here") : song ? `${d.presence.playing ? "" : T("Paused · ")}${song.title}` : off ? T("Off") : T("Ready");
               return (
                 <Tile
                   key={d.id}
                   icon={/\b(?:tv|cast|chromecast|fernseher)\b/i.test(player) ? Tv : Speaker}
                   name={room?.area || player}
-                  line={`${room?.area ? `${player} · ` : ""}${song ? `${d.presence.playing ? "" : T("Paused · ")}${song.title}` : off ? T("Off") : T("Ready")}`}
-                  active={isFollowed}
-                  wide={isFollowed}
-                  onClick={() => (isFollowed ? undefined : sendToDevice(d.id, d.presence.name))}
+                  line={room?.missing || !room?.area ? says : `${player} · ${says}`}
+                  active={on && !choosing}
+                  wide={on && !choosing}
+                  busy={moving.includes(d.id)}
+                  picked={choosing ? choosing.has(d.id) : undefined}
+                  onClick={() => (choosing ? toggleChosen(d.id) : on ? undefined : sendToDevice(d.id, deviceName(d.id)))}
+                  onMenu={(e) => roomMenu(e, d)}
                   actions={
-                    song ? (
-                      <SmallButton
-                        title={d.presence.playing ? T("Pause there") : T("Play there")}
-                        onClick={() => void otherDevices.send(d.id, { action: d.presence.playing ? "pause" : "play" })}
-                      >
-                        {d.presence.playing ? <Pause className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 fill-current" />}
+                    <>
+                      {song && (isFollowed || !on) && !canJoin && (
+                        <SmallButton
+                          title={d.presence.playing ? T("Pause there") : T("Play there")}
+                          onClick={() => void otherDevices.send(d.id, { action: d.presence.playing ? "pause" : "play" })}
+                        >
+                          {d.presence.playing ? <Pause className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 fill-current" />}
+                        </SmallButton>
+                      )}
+                      {oneOfSeveral && (
+                        <SmallButton title={T("Stop playing here")} onClick={() => void whileMoving([d.id], leaveRoom(d.id))}>
+                          <Check className="h-4 w-4" />
+                        </SmallButton>
+                      )}
+                      {canJoin && (
+                        <SmallButton title={T("Play along")} onClick={() => void whileMoving([d.id], joinRoom(d.id))}>
+                          <Plus className="h-4 w-4" />
+                        </SmallButton>
+                      )}
+                      <SmallButton title={T("More")} onClick={(e) => roomMenu(e, d)}>
+                        <MoreHorizontal className="h-4 w-4" />
                       </SmallButton>
-                    ) : undefined
+                    </>
                   }
                 >
-                  {isFollowed && remoteVolume !== null && <VolumeRow value={remoteVolume} onChange={(v) => usePlayer.getState().setVolume(v)} />}
+                  {!choosing && isFollowed && remoteVolume !== null && <VolumeRow value={remoteVolume} onChange={(v) => usePlayer.getState().setVolume(v)} />}
+                  {!choosing && on && !isFollowed && d.presence.volume !== undefined && <RoomVolume id={d.id} value={d.presence.volume} />}
                 </Tile>
               );
             })}
@@ -546,23 +654,49 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
           <div className="flex gap-2">
             <button
               disabled={!choosing.size}
-              onClick={() => void playTogether()}
-              className="h-9 flex-1 rounded-full bg-accent px-3 text-[13px] font-semibold text-black disabled:opacity-40"
+              onClick={() => {
+                const choice = chosen();
+                setChoosing(null);
+                void whileMoving(choice.rooms.filter((id) => !withMusic.has(id)), playTogether(choice));
+              }}
+              className="h-9 flex-auto whitespace-nowrap rounded-full bg-accent px-2.5 text-[13px] font-semibold text-black disabled:opacity-40"
             >{T("Play together")}</button>
             <button
               disabled={!choosing.size}
               onClick={() => {
-                const [first, ...rest] = chosen();
+                const choice = chosen();
                 setChoosing(null);
-                if (first) pickMusicFor(first, rest);
+                pickMusicFor(choice);
               }}
-              className="h-9 flex-1 rounded-full bg-ink-hi/[0.1] px-3 text-[13px] font-semibold text-ink-hi hover:bg-ink-hi/[0.16] disabled:opacity-40"
+              className="h-9 flex-auto whitespace-nowrap rounded-full bg-ink-hi/[0.1] px-2.5 text-[13px] font-semibold text-ink-hi hover:bg-ink-hi/[0.16] disabled:opacity-40"
             >{T("Other music")}</button>
           </div>
         </div>
       )}
       {plugging && <PlugDialog device={plugging} devices={playable} nameOf={nameOf} onClose={() => setPlugging(null)} />}
-      {timing && <TimingDialog device={timing} name={nameOf(timing)} onClose={() => setTiming(null)} />}
+      {timing && (
+        <TimingDialog
+          name={nameOf(timing)}
+          ms={playAhead[timing.id] ?? 0}
+          onSet={(ms) => useSettings.getState().setPlayAhead(timing.id, ms)}
+          note={T("Once one device is set, Songsta keeps the group closer together, with a short gap on a device now and then.")}
+          onClose={() => setTiming(null)}
+        />
+      )}
+      {roomTiming && (
+        <TimingDialog
+          name={deviceName(roomTiming.id)}
+          ms={roomTiming.ms}
+          onSet={(ms) => {
+            setRoomTiming({ ...roomTiming, ms });
+            void otherDevices.send(roomTiming.id, { action: "timing", aheadMs: ms });
+          }}
+          note={T("After a change, the speaker starts the song again at the right spot.")}
+          max={ROOM_AHEAD_MAX_MS}
+          step={ROOM_AHEAD_STEP_MS}
+          onClose={() => setRoomTiming(null)}
+        />
+      )}
     </div>
   );
 }

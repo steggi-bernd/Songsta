@@ -11,7 +11,7 @@ import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle } from "react-native-svg";
 import { colorFor, pairingPreview, PROFILE_COLORS, readOwnerSummary } from "../../../src/lib/profiles";
-import { T } from "../shared";
+import { T, textLocale } from "../shared";
 import { chooseProfile, homeLink } from "../homeLink";
 import { likedSongIds, useLibrary } from "../stores/library";
 import { useListens } from "../stores/listens";
@@ -108,8 +108,8 @@ export function ProfileChoice({ visible, onDone, onCancel }: { visible: boolean;
       <Text style={styles.rowLabel}>{label}</Text>
       <View style={styles.flex}>
         <Text style={styles.rowNumbers}>
-          {T("{mine} here + {theirs} there", { mine: mine.toLocaleString(), theirs: theirs.toLocaleString() })}
-          {total !== null ? <Text style={styles.rowTotal}>{`  →  ${total.toLocaleString()}`}</Text> : null}
+          {T("{mine} here + {theirs} there", { mine: mine.toLocaleString(textLocale()), theirs: theirs.toLocaleString(textLocale()) })}
+          {total !== null ? <Text style={styles.rowTotal}>{`  →  ${total.toLocaleString(textLocale())}`}</Text> : null}
         </Text>
         <Text style={styles.rowNote}>{note}</Text>
       </View>

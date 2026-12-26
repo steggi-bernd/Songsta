@@ -13,15 +13,13 @@ import { matchesQuery, subsonicToTrack } from "../lib/libraryTracks";
 import { announceRemoteLibraryChange } from "../stores/catalog";
 import { useUI } from "../stores/ui";
 import type { SubsonicLibrary, SubsonicStatus } from "../../electron/subsonic";
-import { T } from "../lib/i18n";
+import { errorWords } from "../lib/errorWords";
+import { T, textLocale } from "../lib/i18n";
 
 const inputClass =
   "w-full h-10 px-3 rounded-lg bg-ink-hi/[0.05] border border-ink-hi/10 text-[13.5px] text-ink-hi placeholder:text-ink-faint outline-none focus:border-ink-hi/25";
 
-function errorText(err: unknown): string {
-  const msg = err instanceof Error ? err.message : String(err ?? "");
-  return msg.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "") || T("Couldn't connect");
-}
+const errorText = (err: unknown): string => errorWords(err, T("Couldn't connect"));
 
 export function ConnectCard({ onConnected, plain }: { onConnected: (s: SubsonicStatus) => void; plain?: boolean }) {
   const [server, setServer] = useState("");
@@ -154,7 +152,7 @@ export function SubsonicView() {
       },
     });
 
-  const fetched = lib?.fetchedAt ? new Date(lib.fetchedAt).toLocaleString() : null;
+  const fetched = lib?.fetchedAt ? new Date(lib.fetchedAt).toLocaleString(textLocale()) : null;
 
   return (
     <div className="space-y-5">

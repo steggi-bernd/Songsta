@@ -9,6 +9,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { useCatalog } from "../stores/catalog";
 import type { ListenHost } from "./syncEngine";
 import { storage } from "./persist";
+import { takeBack } from "./savedState";
 
 interface Cursor {
   /** how many of this computer's plays the service has, in the order they counted */
@@ -32,6 +33,7 @@ export const useListenCursors = create<ListenCursorsState>()(
   persist((): ListenCursorsState => ({ byServer: {}, missing: false }), {
     name: "listen-sync",
     storage: createJSONStorage(() => storage),
+    merge: takeBack,
     version: 1,
     partialize: (s) => ({ byServer: s.byServer }) as ListenCursorsState,
   })

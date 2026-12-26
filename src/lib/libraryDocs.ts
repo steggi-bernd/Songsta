@@ -41,6 +41,7 @@ import {
   type StampedMap,
 } from "./librarySync";
 import { storage } from "./persist";
+import { takeBack } from "./savedState";
 import { albumPictureToShare, keepSharedAlbumPicture } from "./pickPicture";
 import { keyChangesFor, keysDocOf, sharedFor, soundKeyOf, soundsDocOf, type KeysDoc, type SoundsDoc } from "./soundShare";
 import type { LibraryDocHost } from "./syncEngine";
@@ -63,7 +64,7 @@ interface Moments {
 
 /** When each part of how the library is organised last changed, here or on the device it came from. */
 const useMoments = create<Moments>()(
-  persist(() => ({ clock: 0, edits: {}, covers: {}, merges: {} }) as Moments, { name: "library-sync", storage: createJSONStorage(() => storage) })
+  persist(() => ({ clock: 0, edits: {}, covers: {}, merges: {} }) as Moments, { name: "library-sync", storage: createJSONStorage(() => storage), merge: takeBack })
 );
 
 const clock = stampClock();

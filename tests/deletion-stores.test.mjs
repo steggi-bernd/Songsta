@@ -251,3 +251,54 @@ test("search hydration replays removes and clear/add order, not accidental addit
   s().pushSearch("before"); s().clearSearches(); s().pushSearch("after"); await finish();
   assert.deepEqual(h.snapshot().state.searches, ["after"]);
 });
+
+test("Undo on the computer: a playlist, its songs, likes and a folder come back, for the other devices too", async () => {
+  const h = await harness("library"), s = h.store.getState;
+  const names = (id) => s().getPlaylist(id).tracks.map((t) => t.id).join("");
+  // Several at once: each song once, and only the new ones count.
+  const first = s().createPlaylist("First"), p = s().createPlaylist("P");
+  assert.equal(s().addAllToPlaylist(p.id, ["a", "b", "c", "b"].map(track)), 3);
+  assert.equal(s().addAllToPlaylist(p.id, ["c", "d"].map(track)), 1);
+  assert.equal(s().addAllToPlaylist("missing", [track("a")]), 0);
+  assert.equal(names(p.id), "abcd");
+
+  // A playlist deleted: another device has taken the deletion over, then hears it's back.
+  const at = s().playlists.findIndex((x) => x.id === p.id), whole = s().getPlaylist(p.id);
+  s().deletePlaylist(p.id);
+  const deleted = h.snapshot();
+  s().bringPlaylistBack(whole, at);
+  s().bringPlaylistBack(whole, at);
+  assert.deepEqual(plain(s().playlists.map((x) => x.id)).sort(), [first.id, p.id].sort(), "back once");
+  assert.equal(s().playlists.findIndex((x) => x.id === p.id), at);
+  const everywhere = merged(h.snapshot(), deleted).playlists.find((x) => x.id === p.id);
+  assert.equal(everywhere?.tracks.map((t) => t.id).join(""), "abcd");
+
+  // Songs taken out, then put back in their places.
+  s().removeAllFromPlaylist(p.id, ["a", "c"]);
+  assert.equal(names(p.id), "bd");
+  const without = h.snapshot();
+  s().setPlaylistTracks(p.id, whole.tracks);
+  assert.equal(merged(h.snapshot(), without).playlists.find((x) => x.id === p.id).tracks.map((t) => t.id).join(""), "abcd");
+
+  // Likes: several on, off, and back where they stood; one liked meanwhile stays.
+  assert.equal(s().likeAll(["x", "y", "z"].map(track)), 3);
+  assert.equal(s().likeAll([track("y")]), 0);
+  const liked = s().liked;
+  s().unlikeAll(["x", "y"]);
+  assert.deepEqual(plain(s().liked.map((t) => t.id)), ["z"]);
+  s().toggleLike(track("new"));
+  s().bringLikesBack(liked);
+  assert.deepEqual(plain(s().liked.map((t) => t.id)).sort(), ["new", "x", "y", "z"]);
+  assert.equal(s().liked.findIndex((t) => t.id === "y") - s().liked.findIndex((t) => t.id === "x"), 1);
+
+  // A folder, with what was in it, except a playlist filed elsewhere since.
+  const f = s().createFolder("F"), other = s().createFolder("Other");
+  s().setPlaylistFolder(p.id, f.id);
+  s().setPlaylistFolder(first.id, f.id);
+  s().deleteFolder(f.id);
+  s().setPlaylistFolder(first.id, other.id);
+  s().bringFolderBack(f, 0, [p.id, first.id]);
+  assert.equal(s().getPlaylist(p.id).folderId, f.id);
+  assert.equal(s().getPlaylist(first.id).folderId, other.id);
+  assert.deepEqual(plain(s().folders.map((x) => x.id)), [f.id, other.id]);
+});

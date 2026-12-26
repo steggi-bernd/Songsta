@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_name">En cours de lecture</string>
+    <string name="widget_description">Ce qui passe, avec ses boutons ; en plus grand, aussi ce que tu as écouté en dernier</string>
+    <string name="widget_empty">Touche pour lancer</string>
+    <string name="widget_play">Lecture ou pause</string>
+    <string name="widget_previous">Titre précédent</string>
+    <string name="widget_next">Titre suivant</string>
+    <string name="widget_like">J’aime</string>
+</resources>

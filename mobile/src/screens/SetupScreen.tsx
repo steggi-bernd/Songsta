@@ -13,7 +13,7 @@ import { useLocalMusic } from "../stores/localMusic";
 import { useSession } from "../stores/session";
 import { useSettings } from "../stores/settings";
 import { colors } from "../theme";
-import { T } from "../shared";
+import { errorWords, T } from "../shared";
 
 type Step = "welcome" | "music" | "notifications" | "updates";
 
@@ -70,7 +70,7 @@ function ServerForm() {
     try {
       await signIn(server, user, password);
     } catch (err) {
-      setError(err instanceof Error ? err.message : T("That did not work"));
+      setError(errorWords(err, T("That did not work")));
     } finally {
       setBusy(false);
     }

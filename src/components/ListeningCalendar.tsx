@@ -156,7 +156,7 @@ export function ListeningCalendar({ days, width, height, head }: { days: { date:
     <div className="flex flex-col">
       <div className="flex items-end justify-between gap-4 flex-wrap">
         <div className="min-w-0">{head}</div>
-        {years.length > 1 && <Pills wrap options={years.map((y) => ({ key: String(y), label: String(y) }))} value={String(shownYear)} onChange={(k) => setYear(Number(k))} />}
+        {years.length > 1 && <Pills options={years.map((y) => ({ key: String(y), label: String(y) }))} value={String(shownYear)} onChange={(k) => setYear(Number(k))} />}
       </div>
 
       <div className="mt-6 overflow-x-auto pb-1">

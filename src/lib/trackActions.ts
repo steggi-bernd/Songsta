@@ -10,6 +10,7 @@ import {
   ListStart,
   Pencil,
   Play,
+  Blocks,
   Search,
   Split,
   Trash2,
@@ -33,11 +34,16 @@ import { useDeviceNames } from "../stores/deviceNames";
 import { useLibrary, type Playlist } from "../stores/library";
 import { useSettings } from "../stores/settings";
 import { openGenreEditor } from "../stores/genreEditor";
-import { isMuted, useMuted } from "../stores/muted";
+import { isMuted } from "../stores/muted";
 import { usePlayer } from "../stores/player";
 import { useUI, type MenuItem } from "../stores/ui";
 import type { Track } from "../types";
-import { T } from "./i18n";
+import { T, textLocale } from "./i18n";
+import { countText } from "./counts";
+import { pluginMenuItems } from "./pluginBridge";
+import { songsBeforeBranch } from "./queueSections";
+import { queueToKeep } from "./queueToKeep";
+import { deletePlaylist, takeOutOfPlaylist, toggleMuted } from "./undo";
 
 /**
  * Branch off: the song — next, or where it was dropped — and after it the rest
@@ -53,18 +59,57 @@ export function branchOff(from: TrackSource, at?: number): void {
     return;
   }
   player.branchOff(rest, from.name, at);
-  useUI.getState().toast(T("Branching off into “{name}” — {count} {value}", { name: from.name, count: rest.length, value: rest.length === 1 ? T("song") : T("songs") }));
+  sayBranch(from.name, rest.length);
 }
 
-/** After a song dropped into the queue: the rest of its list behind it, wherever the song is now. */
+/** Where a branch went: right after the song playing, or how many other songs asked for come before it. */
+function sayBranch(name: string, count: number): void {
+  const { queue, index, lineEnd, branches } = usePlayer.getState();
+  const waiting = songsBeforeBranch(queue, index, lineEnd, branches, name);
+  useUI.getState().toast(
+    waiting
+      ? T("Branching off into “{name}” after {songs}", { name, songs: countText(waiting, "other song") })
+      : T("Branching off into “{name}” — {count} {value}", { name, count, value: count === 1 ? T("song") : T("songs") })
+  );
+}
+
+/** The queue as a playlist, named first: the song playing and what comes next (lib/queueToKeep.ts), as they were when it was asked for. */
+export function saveQueueAsPlaylist(): void {
+  const songs = queueToKeep(usePlayer.getState());
+  if (!songs.length) return;
+  const suggested = T("Queue of {date}", { date: new Date().toLocaleDateString(textLocale(), { day: "numeric", month: "long" }) });
+  useUI.getState().openDialog({
+    title: T("Save the queue as a playlist"),
+    body: T("{songs}: the one playing and what comes next.", { songs: countText(songs.length, "song") }),
+    initialValue: suggested,
+    placeholder: T("Playlist name"),
+    confirmLabel: T("Save"),
+    onConfirm: (value) => {
+      const lib = useLibrary.getState();
+      const playlist = lib.createPlaylist(value.trim() || suggested);
+      // What was shown and counted, even if the music went on meanwhile.
+      lib.setPlaylistTracks(playlist.id, songs);
+      useUI.getState().toast(T("Saved as “{name}”", { name: playlist.name }), "success", undefined, {
+        label: T("Open"),
+        run: () => {
+          // The fullscreen player, whose queue it may be, would cover the page.
+          if (useUI.getState().nowPlayingOpen) useUI.getState().toggleNowPlaying();
+          useUI.getState().navigate({ name: "playlist", param: playlist.id });
+        },
+      });
+    },
+  });
+}
+
+/** After a song dropped into the queue: the rest of its list behind it, wherever the song is now. A branch like any other, begun by that song. */
 export function branchOffAfterDrop(from: TrackSource): void {
   const { queue, index } = usePlayer.getState();
   const song = from.tracks[from.index];
   const at = queue.findIndex((t, i) => i > index && t.id === song?.id);
-  const rest = from.tracks.slice(from.index + 1);
-  if (at < 0 || !rest.length) return;
-  usePlayer.getState().insertInQueue(rest, at + 1, true);
-  useUI.getState().toast(T("Then the rest of “{name}” — {count} {value}", { name: from.name, count: rest.length, value: rest.length === 1 ? T("song") : T("songs") }));
+  const rest = from.tracks.slice(from.index);
+  if (at < 0 || rest.length < 2) return;
+  usePlayer.getState().branchOff(rest, from.name, at);
+  useUI.getState().toast(T("Then the rest of “{name}” — {count} {value}", { name: from.name, count: rest.length - 1, value: rest.length === 2 ? T("song") : T("songs") }));
 }
 
 /** This very song is what a branch of this list started from, and it can still be taken back. */
@@ -89,7 +134,7 @@ export function trackMenuItems(track: Track, from?: TrackSource): MenuItem[] {
       icon: ListStart,
       action: () => {
         const inLine = usePlayer.getState().addToQueue(track);
-        useUI.getState().toast(inLine > 1 ? T("Added to queue, after {value} other {value2}", { value: inLine - 1, value2: inLine === 2 ? "song" : "songs" }) : T("Plays next"));
+        useUI.getState().toast(inLine > 1 ? T("Added to queue, after {count}", { count: countText(inLine - 1, "other song") }) : T("Plays next"));
       },
     },
     // Under it: the same, then the rest of the list the song is in. On the chosen song itself: back out of it.
@@ -116,10 +161,7 @@ export function trackMenuItems(track: Track, from?: TrackSource): MenuItem[] {
     {
       label: isMuted(track.id) ? T("Play again (unmute)") : T("Mute song"),
       icon: isMuted(track.id) ? Volume2 : VolumeX,
-      action: () => {
-        const nowMuted = useMuted.getState().toggle(track);
-        useUI.getState().toast(nowMuted ? T("“{title}” is skipped from now on", { title: track.title }) : T("“{title}” plays again", { title: track.title }));
-      },
+      action: () => toggleMuted(track),
     },
     // A song's genres by hand (components/SongGenreEditor.tsx; the user, 2026-12-05).
     { label: T("Edit genres…"), icon: Tags, action: () => openGenreEditor([track]) },
@@ -223,6 +265,11 @@ export function trackMenuItems(track: Track, from?: TrackSource): MenuItem[] {
     });
   }
 
+  // What the plugins add, each under its own name; several of them in a menu of their own.
+  const extra = pluginMenuItems(track);
+  if (extra.length > 3) items.push({ separatorBefore: true, label: T("Extensions"), icon: Blocks, children: extra });
+  else items.push(...extra.map((item, i) => (i ? item : { ...item, separatorBefore: true })));
+
   return items;
 }
 
@@ -236,10 +283,7 @@ export function playlistMenuItems(playlist: Playlist, track: Track, from?: Track
       label: T("Remove from this playlist"),
       icon: Trash2,
       danger: true,
-      action: () => {
-        useLibrary.getState().removeFromPlaylist(playlist.id, track.id);
-        useUI.getState().toast(T("Removed from playlist"));
-      },
+      action: () => takeOutOfPlaylist(playlist.id, [track.id]),
     },
     ...trackMenuItems(track, from),
   ];
@@ -302,7 +346,7 @@ export function playlistHeaderItems(playlist: Playlist): MenuItem[] {
   ];
 }
 
-/** "Delete playlist", asking first. The playlist's own page has it in its "More" menu beside the edit and download buttons. */
+/** "Delete playlist", asking first, since it goes from every device; the note after it still brings it back. The playlist's own page has it in its "More" menu beside the edit and download buttons. */
 export function playlistDeleteItem(playlist: Playlist): MenuItem {
   return {
     label: T("Delete playlist"),
@@ -311,14 +355,10 @@ export function playlistDeleteItem(playlist: Playlist): MenuItem {
     action: () => {
       useUI.getState().openDialog({
         title: T("Delete \"{name}\"?", { name: playlist.name }),
-        body: T("This can't be undone. The tracks themselves aren't affected."),
+        body: T("It goes from all your devices. The songs themselves stay."),
         confirmLabel: T("Delete"),
         danger: true,
-        onConfirm: () => {
-          useLibrary.getState().deletePlaylist(playlist.id);
-          useUI.getState().navigate({ name: "playlists" });
-          useUI.getState().toast(T("Playlist deleted"), "info");
-        },
+        onConfirm: () => deletePlaylist(playlist.id),
       });
     },
   };

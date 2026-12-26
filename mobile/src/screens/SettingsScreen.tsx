@@ -17,6 +17,7 @@ import { backupSummary, type BackupProblem, type PhoneBackup } from "../backup";
 import { exportBackup, pickBackup, restoreBackup } from "../phoneBackup";
 import { useConnection } from "../stores/connection";
 import { sizeLine, useDownloads } from "../stores/downloads";
+import { useHeard } from "../stores/heard";
 import { useLibrary } from "../stores/library";
 import { useLocalMusic } from "../stores/localMusic";
 import { usePlayer } from "../stores/player";
@@ -30,7 +31,7 @@ import { findComputers, forgetHomeLink, homeLink, loadHomeLink, pairWith, type F
 import { useListens } from "../stores/listens";
 import { usePlayed } from "../stores/played";
 import { colors, PAGE_END } from "../theme";
-import { T } from "../shared";
+import { errorWords, T } from "../shared";
 import { ProfileChoice } from "../components/ProfileChoice";
 import { JoinSheet } from "../components/ProfileParts";
 import { useProfiles } from "../stores/profiles";
@@ -49,6 +50,9 @@ const LEVELS: { value: Leveling; label: string; line: string }[] = [
   { value: "normal", label: T("Normal"), line: T("Loud songs come down to about −14 LUFS, as on Spotify") },
   { value: "loud", label: T("Loud"), line: T("Loud songs come down to about −11 LUFS") },
 ];
+
+/** what can stay of the songs heard, in GB */
+const HEARD_GB = [0, 1, 2, 5, 10];
 
 const QUALITIES: { value: QualityMode; label: string; line: string }[] = [
   { value: "auto", label: T("Automatic"), line: T("The best your connection carries, on mobile data up to AAC 256 kbps") },
@@ -137,6 +141,14 @@ const BACKUP_PROBLEM: Record<BackupProblem | "unreadable", string> = {
   unreadable: T("That file couldn't be read."),
 };
 
+/** How many of the folders' files the list leaves out, and why. */
+function notShown(inFolders: number, hidden: number): string {
+  const count = plural(inFolders, T("file"), T("files"));
+  return hidden === 1
+    ? T("Clips, recordings and voice notes stay out. Of {count}, one isn't listed by itself: filtered, or also on your server.", { count })
+    : T("Clips, recordings and voice notes stay out. Of {count}, {n} aren't listed by themselves: filtered, or also on your server.", { count, n: hidden });
+}
+
 function dayOf(at: number): string {
   try {
     return new Date(at).toLocaleDateString(textLocale(), { day: "numeric", month: "long", year: "numeric" });
@@ -151,7 +163,7 @@ function exportData(): void {
     (name) => {
       if (name) toast(T("Backup saved as {name}", { name }), true);
     },
-    (err: unknown) => showDialog(T("Export failed"), err instanceof Error ? err.message : undefined)
+    (err: unknown) => showDialog(T("Export failed"), errorWords(err) || undefined)
   );
 }
 
@@ -168,7 +180,7 @@ async function putBack(backup: PhoneBackup): Promise<void> {
       { cancelable: false }
     );
   } catch (err) {
-    showDialog(T("Import failed"), err instanceof Error ? err.message : undefined);
+    showDialog(T("Import failed"), errorWords(err) || undefined);
   }
 }
 
@@ -192,7 +204,7 @@ function importData(): void {
         ]
       );
     },
-    (err: unknown) => showDialog(T("Import failed"), err instanceof Error ? err.message : undefined)
+    (err: unknown) => showDialog(T("Import failed"), errorWords(err) || undefined)
   );
 }
 
@@ -274,6 +286,10 @@ export function SettingsScreen() {
   const change = settings.change;
   const newer = useNewerVersion();
   const streaming = usePlayer((s) => s.quality);
+  const heardCount = useHeard((s) => s.count);
+  const heardBytes = useHeard((s) => s.bytes);
+  // Only whole songs are told of; the space of those just begun is asked for when it's looked at.
+  useEffect(() => void useHeard.getState().look(), []);
   const folders = useLocalMusic((s) => s.folders);
   const onPhone = useLibrary((s) => s.data.tracks.filter((t) => t.localPath).length);
   const inFolders = useLocalMusic((s) => s.files.length);
@@ -551,7 +567,7 @@ export function SettingsScreen() {
                 <View style={styles.divider} />
                 <SwitchRow
                   title={T("Filter non-music audio")}
-                  line={inFolders > onPhone ? T("Clips, recordings and voice notes stay out. Of {count}, {value} {value2} listed on their own: filtered, or also on your server.", { count: plural(inFolders, T("file"), T("files")), value: inFolders - onPhone, value2: inFolders - onPhone === 1 ? "isn't" : "aren't" }) : T("Clips, recordings and voice notes stay out")}
+                  line={inFolders > onPhone ? notShown(inFolders, inFolders - onPhone) : T("Clips, recordings and voice notes stay out")}
                   value={settings.filterNonMusic}
                   onChange={(filterNonMusic) => change({ filterNonMusic })}
                 />
@@ -675,6 +691,48 @@ export function SettingsScreen() {
               </View>
               <Text style={styles.rowSub}>{QUALITIES.find((q) => q.value === streaming)?.line}</Text>
             </View>
+            <View style={styles.divider} />
+            <View style={styles.row}>
+              <Text style={styles.rowTitle}>{T("Keep what you've heard")}</Text>
+              <View style={styles.chips}>
+                {HEARD_GB.map((gb) => (
+                  <Chip key={gb} label={gb ? `${gb} GB` : T("Off")} active={settings.heardGb === gb} onPress={() => change({ heardGb: gb })} />
+                ))}
+              </View>
+              <Text style={styles.rowSub}>
+                {settings.heardGb
+                  ? T("Songs from the server stay on this phone and play again without it. What you heard longest ago goes first; downloads don't count and always stay.")
+                  : T("Songs from the server come over the network each time")}
+              </Text>
+            </View>
+            {settings.heardGb > 0 && (
+              <>
+                <View style={styles.divider} />
+                <SwitchRow
+                  title={T("Load ahead over mobile data")}
+                  line={T("The next song comes while the one before plays. Off: only on Wi-Fi")}
+                  value={settings.aheadOnMobile}
+                  onChange={(aheadOnMobile) => change({ aheadOnMobile })}
+                />
+              </>
+            )}
+            {heardCount > 0 && (
+              <>
+                <View style={styles.divider} />
+                <Pressable
+                  onPress={() =>
+                    showDialog(T("Empty this storage?"), T("{count} go from this phone. They stay on your server and come back as you hear them.", { count: plural(heardCount, T("song"), T("songs")) }), [
+                      { text: T("Cancel"), style: "cancel" },
+                      { text: T("Empty this storage"), style: "destructive", onPress: () => void useHeard.getState().clear() },
+                    ])
+                  }
+                  style={styles.action}
+                >
+                  <Trash2 size={20} color={colors.ink} />
+                  <Text style={styles.actionText}>{T("Empty this storage ({count}, {size})", { count: plural(heardCount, T("song"), T("songs")), size: sizeLine(heardBytes) })}</Text>
+                </Pressable>
+              </>
+            )}
             <View style={styles.divider} />
             <View style={styles.row}>
               <Text style={styles.rowTitle}>{T("Volume leveling")}</Text>
@@ -1150,7 +1208,7 @@ export function SettingsScreen() {
           if (!which) return;
           setAddress(which, address).then(
             () => void useConnection.getState().check(),
-            (err) => showDialog(T("That address didn't work"), err instanceof Error ? err.message : T("The server did not answer"))
+            (err) => showDialog(T("That address didn't work"), errorWords(err, T("The server did not answer")))
           );
         }}
       />

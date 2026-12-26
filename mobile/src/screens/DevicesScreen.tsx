@@ -3,7 +3,8 @@
  * a tile moves the music there; the plus lets it play along; its menu gives it
  * music of its own. What's playing stands on top as cards, with its volume per
  * device. Your other devices with Songsta share one stream: this page steers it,
- * "This phone" brings it here, and that tile's menu starts a second one. Bluetooth
+ * "This phone" brings it here, and that tile's menu starts a second one. Home
+ * Assistant's rooms play together with any of them (stores/rooms.ts). Bluetooth
  * is Android's own list: no app can connect those by itself.
  */
 import { useNavigation } from "@react-navigation/native";
@@ -18,12 +19,13 @@ import { NameDialog } from "../components/PlaylistSheets";
 import { MenuSheet, SheetFrame, SheetHead, SheetRows, type SheetRow } from "../components/Sheet";
 import { Cover, CoverGrid, SearchField } from "../components/ui";
 import { VolumeBar } from "../components/VolumeBar";
-import { canSwitchOff, inputCode, inputName, looksLikeATv, matchesQuery, PLAY_AHEAD_MAX_MS, PLAY_AHEAD_STEP_MS, plural, RECEIVER_INPUTS, type RemoteDevice, type Track } from "../shared";
+import { canSwitchOff, inputCode, inputName, looksLikeATv, matchesQuery, PLAY_AHEAD_MAX_MS, PLAY_AHEAD_STEP_MS, plural, RECEIVER_INPUTS, ROOM_AHEAD_MAX_MS, ROOM_AHEAD_STEP_MS, type RemoteDevice, type Track } from "../shared";
 import { isAround, useDevices } from "../stores/devices";
 import { likedSongIds, useLibrary } from "../stores/library";
 import { endSecondStream, startSecondStream, tellDevice, usePlayer } from "../stores/player";
 import { playlistTracks, usePlaylists } from "../stores/playlists";
 import { showDialog, toast, useOverBottomBar } from "../stores/popups";
+import { joinRoom, leaveAllRooms, leaveRoom, namesOf, pickMusicOn, playingOn, playTogether, roomName, roomsOn, startOn, type DeviceChoice } from "../stores/rooms";
 import { feel, useSettings } from "../stores/settings";
 import {
   addDeviceByAddress,
@@ -36,8 +38,6 @@ import {
   looksLikeTv,
   moveMusicHere,
   moveMusicTo,
-  moveMusicToMany,
-  pickMusicFor,
   playAlong,
   plugInto,
   plugIntoWhereItIs,
@@ -45,7 +45,6 @@ import {
   scanDevices,
   sendMusicToDevice,
   startPairing,
-  startOwnMusicOn,
   stopPlayingAlong,
   switchDeviceOff,
   THIS_PHONE,
@@ -75,6 +74,10 @@ function SmallButton({ label, onPress, color, children }: { label: string; onPre
       {children}
     </Pressable>
   );
+}
+
+function Tick({ on }: { on: boolean }) {
+  return <View style={[styles.tick, on && styles.tickOn]}>{on && <Check size={16} color={colors.onAccent} strokeWidth={3} />}</View>;
 }
 
 /** A device, as a tile: filled while it's the one playing. */
@@ -126,7 +129,7 @@ function Tile({
         <View style={[styles.tileIcon, active && styles.tileIconActive]}>{busy ? <ActivityIndicator size="small" color={ink} /> : <Icon size={20} color={ink} />}</View>
         {picked === true || picked === false ? (
           <View style={styles.tileCorner}>
-            <View style={[styles.tick, picked && styles.tickOn]}>{picked && <Check size={16} color={colors.onAccent} strokeWidth={3} />}</View>
+            <Tick on={picked} />
           </View>
         ) : (
           corner && <View style={styles.tileCorner}>{corner}</View>
@@ -268,44 +271,174 @@ function FollowedCard() {
   );
 }
 
-/** A room of Home Assistant's (mockup p-ha-b2, B1): what plays there with its buttons, or its speakers and "Choose music". */
-function RoomCard({ area, speakers, width, onMusic }: { area: string; speakers: RemoteDevice[]; width: number; onMusic: (d: RemoteDevice) => void }) {
+/** What was set on a room's volume stays until the room says it itself. */
+const VOLUME_HELD_MS = 1500;
+
+/** A room's own volume, beside the others with the same music. */
+function RoomVolume({ id, value, ink }: { id: string; value: number; ink: string }) {
+  const [held, setHeld] = useState<{ level: number } | null>(null);
+  useEffect(() => {
+    if (!held) return;
+    const timer = setTimeout(() => setHeld(null), VOLUME_HELD_MS);
+    return () => clearTimeout(timer);
+  }, [held]);
+  return (
+    <VolumeBar
+      value={held?.level ?? value}
+      ink={ink}
+      onChange={(level) => {
+        setHeld({ level });
+        tellDevice(id, { action: "volume", level });
+      }}
+    />
+  );
+}
+
+/**
+ * A room of Home Assistant's (mockup p-ha-b2, B1): what plays there with its buttons, or its speakers and "Choose
+ * music". With the music of this phone, or of the device it shows, it has its own volume and can stop playing along.
+ */
+function RoomCard({
+  area,
+  speakers,
+  width,
+  withMusic,
+  busy,
+  choosing,
+  onPick,
+  onHold,
+  onMusic,
+  onJoin,
+  onLeave,
+  onMenu,
+}: {
+  area: string;
+  speakers: RemoteDevice[];
+  width: number;
+  /** the rooms with the music this phone plays, or shows */
+  withMusic: readonly string[];
+  busy: boolean;
+  /** choosing several: the ones ticked */
+  choosing: ReadonlySet<string> | null;
+  onPick: (d: RemoteDevice) => void;
+  onHold: (d: RemoteDevice) => void;
+  onMusic: () => void;
+  onJoin: () => void;
+  onLeave: (d: RemoteDevice) => void;
+  onMenu: () => void;
+}) {
   const remote = usePlayer((s) => s.remote);
-  const followedSong = usePlayer((s) => s.queue[s.index]);
+  const shownSong = usePlayer((s) => s.queue[s.index]);
+  const playsHere = usePlayer((s) => s.playWhenReady);
   const remoteVolume = usePlayer((s) => s.remoteVolume);
   const byId = useLibrary((s) => s.byId);
   const press = (run: () => void) => () => {
     feel("tick");
     run();
   };
-  const there = speakers.find((d) => d.id === remote?.id && d.presence.track) ?? speakers.find((d) => d.presence.playing && d.presence.track);
-  if (there?.presence.track) {
-    // Shown by this phone: its own buttons steer it. Playing by itself: a word for it.
-    const followed = there.id === remote?.id;
-    const ink = colors.onAccent;
-    const wire = there.presence.track;
-    const song = followed && followedSong ? followedSong : byId.get(wire.id);
-    const playing = followed ? !!remote?.playing : there.presence.playing;
-    const { toggle, next, previous, setRemoteVolume } = usePlayer.getState();
-    const room = there.presence.room;
-    const line = [there.presence.context, room?.by === "voice" ? T("by voice") : ""].filter(Boolean).join(" · ");
-    return (
-      <View style={[styles.card, styles.cardMain, { width }]}>
-        <View style={styles.cardHead}>
-          <Text numberOfLines={1} style={[styles.roomName, { color: ink }]}>
-            {area}
-          </Text>
-          <Text numberOfLines={1} style={[styles.roomPlayer, { color: ink }]}>
-            {room?.player ?? there.presence.name}
-          </Text>
+  const along = speakers.filter((d) => withMusic.includes(d.id));
+  // Its own music has its buttons here: shown by this phone, that one's steer it; playing by itself, a word for it.
+  const there = speakers.find((d) => d.id === remote?.id && d.presence.track) ?? (along.length ? undefined : speakers.find((d) => d.presence.playing && d.presence.track));
+  const followed = !!there && there.id === remote?.id;
+  const on = !!there || along.length > 0;
+  const lit = on && !choosing;
+  const ink = lit ? colors.onAccent : colors.ink;
+  const dim = lit ? "rgba(18,11,36,0.72)" : colors.dim;
+  const others = speakers.filter((d) => d !== there && !along.includes(d));
+  const speakerName = (d: RemoteDevice): string => d.presence.room?.player || d.presence.name;
+  const missing = along.some((d) => d.presence.room?.missing);
+  const oneOfSeveral = along.length > 0 && (remote?.kind !== "room" || withMusic.length > 1);
+  // Its own song, paused, while music plays here: it's more likely wanted for that.
+  const music = remote ? remote.playing : playsHere;
+  const canJoin = !on && !!shownSong && (music || !speakers.some((d) => d.presence.track));
+
+  const head = (
+    <View style={styles.roomHead}>
+      <Text numberOfLines={1} style={[styles.roomName, { color: ink }]}>
+        {area}
+      </Text>
+      {on && (
+        <Text numberOfLines={1} style={[styles.roomPlayer, { color: ink }]}>
+          {[...new Set([...(there ? [there] : []), ...along])].map(speakerName).join(" + ")}
+        </Text>
+      )}
+      {choosing ? (
+        speakers.length === 1 && (
+          <View style={styles.roomCorner}>
+            <Tick on={choosing.has(speakers[0].id)} />
+          </View>
+        )
+      ) : (
+        <View style={styles.roomCorner}>
+          {busy ? (
+            <View style={styles.small}>
+              <ActivityIndicator size="small" color={ink} />
+            </View>
+          ) : (
+            canJoin && (
+              <SmallButton label={T("{deviceName} plays along", { deviceName: area })} onPress={press(onJoin)}>
+                <Plus size={18} color={ink} />
+              </SmallButton>
+            )
+          )}
+          <SmallButton label={T("More about {deviceName}", { deviceName: area })} onPress={press(onMenu)} color={lit ? ink : undefined}>
+            <MoreHorizontal size={18} color={ink} />
+          </SmallButton>
         </View>
+      )}
+    </View>
+  );
+
+  const chips = (list: RemoteDevice[]): ReactNode =>
+    list.length > 0 && (
+      <View style={styles.roomChips}>
+        {list.map((d) => {
+          const name = speakerName(d);
+          const off = d.presence.room?.state === "off" || d.presence.room?.state === "unavailable";
+          const ticked = !!choosing?.has(d.id);
+          const several = !!choosing && speakers.length > 1;
+          const chipInk = ticked && several ? colors.onAccent : ink;
+          return (
+            <Pressable
+              key={d.id}
+              onPress={press(() => (choosing ? onPick(d) : void sendMusicToDevice(d.id, roomName(d.id))))}
+              onLongPress={() => onHold(d)}
+              accessibilityLabel={d.presence.name}
+              accessibilityState={choosing ? { checked: ticked } : undefined}
+              style={[styles.roomChip, lit && styles.roomChipLit, ticked && several && styles.roomChipOn]}
+            >
+              {several ? (
+                ticked ? <Check size={14} color={chipInk} strokeWidth={3} /> : <Plus size={14} color={chipInk} />
+              ) : /\b(?:tv|cast|chromecast|fernseher)\b/i.test(name) ? (
+                <Tv size={14} color={chipInk} />
+              ) : (
+                <Speaker size={14} color={chipInk} />
+              )}
+              <Text numberOfLines={1} style={[styles.roomChipText, { color: chipInk }]}>
+                {off ? `${name} · ${T("Off")}` : name}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    );
+
+  let body: ReactNode;
+  if (there?.presence.track) {
+    const wire = there.presence.track;
+    const song = followed && shownSong ? shownSong : byId.get(wire.id);
+    const playing = followed ? !!remote?.playing : there.presence.playing;
+    const { toggle, next, previous } = usePlayer.getState();
+    const line = [there.presence.context, there.presence.room?.by === "voice" ? T("by voice") : ""].filter(Boolean).join(" · ");
+    body = (
+      <>
         <View style={styles.roomSong}>
           <Cover uri={song?.thumb} size={44} radius={6} />
           <View style={styles.cardText}>
             <Text numberOfLines={1} style={[styles.cardName, { color: ink }]}>
               {wire.title}
             </Text>
-            <Text numberOfLines={1} style={[styles.cardLine, { color: "rgba(18,11,36,0.72)" }]}>
+            <Text numberOfLines={1} style={[styles.cardLine, { color: dim }]}>
               {line || wire.artist}
             </Text>
           </View>
@@ -315,50 +448,78 @@ function RoomCard({ area, speakers, width, onMusic }: { area: string; speakers: 
             <SkipBack size={22} color={ink} fill={ink} />
           </Pressable>
           <Pressable onPress={press(followed ? toggle : () => tellDevice(there.id, { action: playing ? "pause" : "play" }))} accessibilityLabel={playing ? T("Pause") : T("Play")} hitSlop={8} style={[styles.cardPlay, { backgroundColor: ink }]}>
-            {playing ? <Pause size={20} color={colors.accent} fill={colors.accent} /> : <Play size={20} color={colors.accent} fill={colors.accent} />}
+            {playing ? <Pause size={20} color={lit ? colors.accent : colors.base} fill={lit ? colors.accent : colors.base} /> : <Play size={20} color={lit ? colors.accent : colors.base} fill={lit ? colors.accent : colors.base} />}
           </Pressable>
           <Pressable onPress={press(followed ? next : () => tellDevice(there.id, { action: "next" }))} accessibilityLabel={T("Next")} hitSlop={8} style={styles.cardButton}>
             <SkipForward size={22} color={ink} fill={ink} />
           </Pressable>
         </View>
-        {followed && remoteVolume !== null && (
-          <View style={styles.memberRow}>
-            <Volume2 size={16} color={ink} />
-            <VolumeBar value={remoteVolume} ink={ink} onChange={setRemoteVolume} />
-          </View>
-        )}
-      </View>
+      </>
     );
   }
-  return (
-    <View style={[styles.card, styles.roomIdle, { width }]}>
-      <Text numberOfLines={1} style={[styles.roomName, { color: colors.ink }]}>
-        {area}
-      </Text>
-      <View style={styles.roomChips}>
-        {speakers.map((d) => {
-          const name = d.presence.room?.player ?? d.presence.name;
-          const off = d.presence.room?.state === "off" || d.presence.room?.state === "unavailable";
-          return (
-            <Pressable key={d.id} onPress={press(() => void sendMusicToDevice(d.id, d.presence.name))} accessibilityLabel={d.presence.name} style={styles.roomChip}>
-              {/\b(?:tv|cast|chromecast|fernseher)\b/i.test(name) ? <Tv size={14} color={colors.ink} /> : <Speaker size={14} color={colors.ink} />}
-              <Text numberOfLines={1} style={styles.roomChipText}>
-                {off ? `${name} · ${T("Off")}` : name}
+  const card = (
+    <>
+      {head}
+      {body}
+      {missing && <Text style={[styles.cardLine, { color: dim }]}>{T("This song isn't on your server: silent here")}</Text>}
+      {along.map((d) => {
+        const own = d.id === remote?.id;
+        const volume = own ? remoteVolume : (d.presence.volume ?? null);
+        return (
+          <View key={d.id} style={styles.memberRow}>
+            <Volume2 size={16} color={ink} />
+            {speakers.length > 1 && (
+              <Text numberOfLines={1} style={[styles.memberName, { color: ink }]}>
+                {speakerName(d)}
               </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-      <Pressable onPress={press(() => onMusic(speakers[0]))} accessibilityRole="button" style={styles.roomButton}>
-        <Play size={14} color={colors.base} fill={colors.base} />
-        <Text style={styles.roomButtonText}>{T("Choose music")}</Text>
-      </Pressable>
-    </View>
+            )}
+            {volume === null ? (
+              <Text style={[styles.noVolume, { color: dim }]}>{T("Volume on the device itself")}</Text>
+            ) : own ? (
+              <VolumeBar value={volume} ink={ink} onChange={usePlayer.getState().setRemoteVolume} />
+            ) : (
+              <RoomVolume id={d.id} value={volume} ink={ink} />
+            )}
+            {/* Choosing, the tick says it. */}
+            {oneOfSeveral &&
+              (choosing ? (
+                <View style={styles.small} />
+              ) : (
+                <SmallButton label={T("{name} stops playing along", { name: roomName(d.id) })} onPress={press(() => onLeave(d))} color={ink}>
+                  <X size={18} color={ink} />
+                </SmallButton>
+              ))}
+          </View>
+        );
+      })}
+      {chips(choosing && speakers.length > 1 ? speakers : others)}
+      {!on && (
+        <Pressable onPress={press(onMusic)} accessibilityRole="button" style={[styles.roomButton, !!choosing && styles.roomButtonOff]}>
+          <Play size={14} color={colors.base} fill={colors.base} />
+          <Text style={styles.roomButtonText}>{T("Choose music")}</Text>
+        </Pressable>
+      )}
+    </>
+  );
+  const ticked = !!choosing && speakers.some((d) => choosing.has(d.id));
+  return (
+    <Pressable
+      onPress={choosing ? press(() => onPick(speakers[0])) : undefined}
+      onLongPress={() => {
+        feel("press");
+        onHold(speakers[0]);
+      }}
+      accessibilityState={choosing ? { checked: ticked } : undefined}
+      style={[styles.card, lit ? styles.cardMain : styles.roomIdle, ticked && styles.cardPicked, { width }]}
+    >
+      {/* Choosing: a tap anywhere on the card ticks it. With several speakers in the room, each has its own. */}
+      <View pointerEvents={choosing && speakers.length === 1 ? "none" : "auto"}>{card}</View>
+    </Pressable>
   );
 }
 
-/** What a device, or several, should play: without leaving this page. A room of Home Assistant's gets its list sent. */
-function MusicSheet({ devices, room, onClose, onBrowse }: { devices: FoundDevice[]; room?: RemoteDevice; onClose: () => void; onBrowse: () => void }) {
+/** What a device, or several, should play: without leaving this page. */
+function MusicSheet({ choice, onClose, onPicked, onBrowse }: { choice: DeviceChoice; onClose: () => void; onPicked: () => void; onBrowse: () => void }) {
   const insets = useSafeAreaInsets();
   const data = useLibrary((s) => s.data);
   const shownTracks = useLibrary((s) => s.tracks);
@@ -368,7 +529,6 @@ function MusicSheet({ devices, room, onClose, onBrowse }: { devices: FoundDevice
   const queue = usePlayer((s) => s.queue);
   const index = usePlayer((s) => s.index);
   const [query, setQuery] = useState("");
-  const names = useZones((s) => s.names);
   const rows = useMemo(() => {
     const wanted = (name: string): boolean => !query.trim() || name.toLowerCase().includes(query.trim().toLowerCase());
     const out: { key: string; title: string; line: string; tracks: Track[]; art: ReactNode }[] = [];
@@ -379,14 +539,13 @@ function MusicSheet({ devices, room, onClose, onBrowse }: { devices: FoundDevice
     if (liked.length && wanted(T("Liked Songs"))) out.push({ key: "liked", title: T("Liked Songs"), line: plural(liked.length, T("song"), T("songs")), tracks: liked, art: <View style={styles.sheetIcon}><Heart size={22} color={colors.accent} fill={colors.accent} /></View> });
     for (const p of playlists) {
       const tracks = playlistTracks(p).filter((t) => !t.missing);
-      if (tracks.length && wanted(p.name)) out.push({ key: p.id, title: p.name, line: T("Playlist · {count}", { count: plural(tracks.length, T("song"), T("songs")) }), tracks, art: <CoverGrid tracks={tracks} size={48} /> });
+      if (tracks.length && wanted(p.name)) out.push({ key: p.id, title: p.name, line: T("Playlist · {count}", { count: plural(tracks.length, T("song"), T("songs")) }), tracks, art: <CoverGrid tracks={tracks} size={48} cover={p.cover} /> });
     }
     for (const a of albums) if (wanted(a.title) || wanted(a.artist)) out.push({ key: a.key, title: a.title, line: T("Album · {artist}", { artist: a.artist }), tracks: a.tracks, art: <Cover uri={a.thumb} size={48} /> });
     // Songs by name, once somebody is looking for one.
     if (query.trim()) for (const t of shownTracks) if (matchesQuery(t, query)) out.push({ key: t.id, title: t.title, line: T("Song · {artist}", { artist: t.artist }), tracks: [t], art: <Cover uri={t.thumb} size={48} /> });
     return out;
   }, [query, queue, index, data, shownTracks, byId, albums, playlists]);
-  const label = room ? room.presence.name : devices.map((d) => deviceName(d, names)).join(" + ");
   return (
     <Modal visible transparent animationType="slide" statusBarTranslucent onRequestClose={onClose}>
       <View style={[styles.musicSheet, { paddingTop: insets.top + 6 }]}>
@@ -394,7 +553,7 @@ function MusicSheet({ devices, room, onClose, onBrowse }: { devices: FoundDevice
           <Pressable onPress={onClose} accessibilityLabel={T("Close")} hitSlop={8} style={styles.headerButton}>
             <X size={24} color={colors.ink} />
           </Pressable>
-          <Text numberOfLines={1} style={styles.musicTitle}>{T("Music for {label}", { label })}
+          <Text numberOfLines={2} style={styles.musicTitle}>{T("Music for {label}", { label: namesOf(choice, T("this phone")) })}
           </Text>
         </View>
         <SearchField value={query} onChange={setQuery} placeholder={T("Albums, playlists, songs")} style={styles.musicSearch} />
@@ -404,7 +563,6 @@ function MusicSheet({ devices, room, onClose, onBrowse }: { devices: FoundDevice
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
           ListHeaderComponent={
-            room ? undefined : (
             <Pressable onPress={onBrowse} style={styles.musicRow}>
               <View style={styles.sheetIcon}>
                 <Search size={22} color={colors.ink} />
@@ -414,15 +572,12 @@ function MusicSheet({ devices, room, onClose, onBrowse }: { devices: FoundDevice
                 <Text style={styles.musicRowLine}>{T("Whatever you start next plays there")}</Text>
               </View>
             </Pressable>
-            )
           }
           renderItem={({ item }) => (
             <Pressable
               onPress={() => {
-                onClose();
-                if (room) {
-                  if (!usePlayer.getState().playOn(room.id, item.tracks, 0)) toast(T("{name} can't be reached right now", { name: room.presence.name }));
-                } else void startOwnMusicOn(devices, item.tracks);
+                onPicked();
+                startOn(choice, { tracks: item.tracks, context: item.key === "queue" ? "" : item.title });
               }}
               style={styles.musicRow}
             >
@@ -498,33 +653,24 @@ function playAheadText(ms: number): string {
   return ms > 0 ? T("{ms} ms earlier", { ms }) : T("{ms} ms later", { ms: -ms });
 }
 
-/** How far ahead a device plays when several play together, set by hand: both ways, in steps. */
-function TimingSheet({ device, onClose }: { device: FoundDevice | null; onClose: () => void }) {
-  const names = useZones((s) => s.names);
-  const ms = useSettings((s) => (device ? (s.playAhead[device.id] ?? 0) : 0));
-  const name = device ? deviceName(device, names) : "";
+/** How far ahead a speaker or a room plays when several play together, set by hand: both ways, in steps. */
+function TimingSheet({ name, ms, max, step, note, onSet, onClose }: { name: string | null; ms: number; max: number; step: number; note: string; onSet: (ms: number) => void; onClose: () => void }) {
   const to = (value: number): void => {
-    if (!device) return;
     feel("tick");
-    const { playAhead, change } = useSettings.getState();
-    const next = { ...playAhead };
-    const v = Math.max(-PLAY_AHEAD_MAX_MS, Math.min(PLAY_AHEAD_MAX_MS, value));
-    if (v) next[device.id] = v;
-    else delete next[device.id];
-    change({ playAhead: next });
+    onSet(Math.max(-max, Math.min(max, value)));
   };
   return (
-    <SheetFrame visible={!!device} onClose={onClose}>
-      <SheetHead title={device ? T("Timing of {device}", { device: name }) : ""} />
-      <Text style={styles.timingText}>{T("When several devices play together and {device} sounds behind the others, play it earlier. If it's ahead, play it later.", { device: name })}</Text>
+    <SheetFrame visible={name !== null} onClose={onClose}>
+      <SheetHead title={name !== null ? T("Timing of {device}", { device: name }) : ""} />
+      <Text style={styles.timingText}>{T("When several devices play together and {device} sounds behind the others, play it earlier. If it's ahead, play it later.", { device: name ?? "" })}</Text>
       <View style={styles.timingRow}>
-        <Pressable accessibilityRole="button" accessibilityLabel={T("Later")} disabled={ms <= -PLAY_AHEAD_MAX_MS} onPress={() => to(ms - PLAY_AHEAD_STEP_MS)} style={styles.timingStep}>
+        <Pressable accessibilityRole="button" accessibilityLabel={T("Later")} disabled={ms <= -max} onPress={() => to(ms - step)} style={styles.timingStep}>
           <Minus size={24} color={colors.ink} />
         </Pressable>
         <Text style={styles.timingValue} accessibilityLiveRegion="polite">
           {playAheadText(ms)}
         </Text>
-        <Pressable accessibilityRole="button" accessibilityLabel={T("Earlier")} disabled={ms >= PLAY_AHEAD_MAX_MS} onPress={() => to(ms + PLAY_AHEAD_STEP_MS)} style={styles.timingStep}>
+        <Pressable accessibilityRole="button" accessibilityLabel={T("Earlier")} disabled={ms >= max} onPress={() => to(ms + step)} style={styles.timingStep}>
           <Plus size={24} color={colors.ink} />
         </Pressable>
       </View>
@@ -532,7 +678,7 @@ function TimingSheet({ device, onClose }: { device: FoundDevice | null; onClose:
         <Text style={styles.timingEnd}>{T("Later")}</Text>
         <Text style={styles.timingEnd}>{T("Earlier")}</Text>
       </View>
-      <Text style={styles.timingNote}>{T("Once one device is set, Songsta keeps the group closer together, with a short gap on a device now and then.")}</Text>
+      <Text style={styles.timingNote}>{note}</Text>
       {/* Always there: the sheet doesn't grow under the finger after the first step. */}
       <Pressable accessibilityRole="button" accessibilityState={{ disabled: ms === 0 }} disabled={ms === 0} onPress={() => to(0)} style={[styles.timingReset, ms === 0 && styles.timingResetOff]}>
         <Text style={styles.timingResetText}>{T("Back to on time")}</Text>
@@ -556,7 +702,13 @@ export function DevicesScreen() {
   const pairedTvs = useSettings((s) => s.pairedTvs);
   const [plugging, setPlugging] = useState<FoundDevice | null>(null);
   const [timing, setTiming] = useState<FoundDevice | null>(null);
+  /** a room's timing, as set here until the room says it itself */
+  const [roomTiming, setRoomTiming] = useState<{ id: string; ms: number } | null>(null);
   const playAhead = useSettings((s) => s.playAhead);
+  const setPlayAhead = (id: string, ms: number): void => {
+    const { [id]: _, ...rest } = useSettings.getState().playAhead;
+    useSettings.getState().change({ playAhead: ms ? { ...rest, [id]: ms } : rest });
+  };
   const timingRow = (d: FoundDevice): SheetRow => ({ label: playAhead[d.id] ? T("Timing: {value}", { value: playAheadText(playAhead[d.id]) }) : T("Fine-tune timing"), Icon: Timer, run: () => setTiming(d) });
   const others = useDevices((s) => s.others);
   const remote = usePlayer((s) => s.remote);
@@ -569,8 +721,9 @@ export function DevicesScreen() {
   const [asking, setAsking] = useState<{ title: string; message?: string; hint: string; value: string; save: string; address?: boolean; onCancel?(): void; run(value: string): void } | null>(null);
   /** choosing several at once; a tap on a tile then only marks it */
   const [choosing, setChoosing] = useState<Set<string> | null>(null);
-  const [musicFor, setMusicFor] = useState<FoundDevice[] | null>(null);
-  const [musicForRoom, setMusicForRoom] = useState<RemoteDevice | null>(null);
+  const [musicFor, setMusicFor] = useState<DeviceChoice | null>(null);
+  /** rooms told to come along or leave, until it's done */
+  const [moving, setMoving] = useState<readonly string[]>([]);
 
   useEffect(() => {
     void scanDevices();
@@ -583,7 +736,8 @@ export function DevicesScreen() {
   const tileWidth = (width - SIDE * 2 - ROOM_PAD * 2 - GAP) / 2;
   const main = zones.find((z) => z.main);
   const taken = new Set(zones.flatMap((z) => z.members.map((m) => m.id)));
-  const free = found.filter((d) => canPlay(d) && !taken.has(d.id));
+  const speakers = found.filter(canPlay);
+  const free = speakers.filter((d) => !taken.has(d.id));
   const pairOnly = found.filter((d) => !canPlay(d));
   // Home Assistant's speakers, as rooms (sync-server/ha.mjs); the other devices are the ones running Songsta.
   const rooms = others.filter((d) => isAround(d) && d.presence.kind === "room");
@@ -594,27 +748,45 @@ export function DevicesScreen() {
     roomAreas.set(area, [...(roomAreas.get(area) ?? []), d]);
   }
   const remoteRoom = !!remote && rooms.some((d) => d.id === remote.id);
+  // The rooms with the music that this phone plays, or shows.
+  const withMusic = roomsOn(others, remote?.id);
   const phoneInGroup = taken.has(THIS_PHONE.id);
   const hereActive = (!remote && !device) || phoneInGroup;
-  const chosenDevices = (): FoundDevice[] => {
-    const all = [...found, THIS_PHONE];
-    return choosing ? all.filter((d) => choosing.has(d.id)) : [];
+  /** What's ticked. The music is with this phone and speakers it plays to, or with one other Songsta device; rooms go with any of them. */
+  const kindOf = (id: string): "room" | "other" | "own" => (rooms.some((d) => d.id === id) ? "room" : around.some((d) => d.id === id) ? "other" : "own");
+  const withTick = (picked: ReadonlySet<string>, id: string): Set<string> => {
+    const kind = kindOf(id);
+    const next = new Set([...picked].filter((x) => kind === "room" || kindOf(x) === "room" || (kind === "own" && kindOf(x) === "own")));
+    return next.add(id);
   };
   const toggleChosen = (id: string): void => {
     if (!choosing) return;
+    if (!choosing.has(id)) return setChoosing(withTick(choosing, id));
     const next = new Set(choosing);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
+    next.delete(id);
     setChoosing(next);
   };
-  const startChoosing = (id: string): void => setChoosing(new Set([id]));
-  /** Back to the library with the banner on; the others of a choice go along. */
-  const browseFor = (devices: FoundDevice[]): void => {
-    const others = devices.filter((d) => d.id !== THIS_PHONE.id);
-    if (!others.length) return;
+  /** Choosing starts with where the music plays now. */
+  const startChoosing = (also?: string): void => {
+    const now = playingOn();
+    const picked = new Set([...now.devices.map((d) => d.id), ...(now.other ? [now.other] : []), ...now.rooms]);
+    setChoosing(also ? withTick(picked, also) : picked.size ? picked : new Set([THIS_PHONE.id]));
+  };
+  const chosen = (): DeviceChoice => ({
+    devices: [...speakers, THIS_PHONE].filter((d) => choosing?.has(d.id)),
+    other: around.find((d) => choosing?.has(d.id))?.id ?? null,
+    rooms: rooms.filter((d) => choosing?.has(d.id)).map((d) => d.id),
+  });
+  const only = (devices: FoundDevice[], inRooms: string[] = []): DeviceChoice => ({ devices, other: null, rooms: inRooms });
+  /** Something that takes a moment, with the rooms it's about turning meanwhile. */
+  const whileMoving = async (ids: readonly string[], what: Promise<void>): Promise<void> => {
+    setMoving((now) => [...now, ...ids]);
+    await what.finally(() => setMoving((now) => now.filter((id) => !ids.includes(id))));
+  };
+  /** Back to the library with the banner on: what's started next plays there. */
+  const browseFor = (choice: DeviceChoice): void => {
     setMusicFor(null);
-    setChoosing(null);
-    pickMusicFor(others[0], others.slice(1));
+    pickMusicOn(choice);
     nav.goBack();
   };
 
@@ -654,7 +826,7 @@ export function DevicesScreen() {
   const deviceMenu = (d: FoundDevice): void => {
     const rows: SheetRow[] = [];
     if (canPlay(d)) {
-      rows.push({ label: T("Choose music for this device"), Icon: ListMusic, run: () => setMusicFor([d]) });
+      rows.push({ label: T("Choose music for this device"), Icon: ListMusic, run: () => setMusicFor(only([d])) });
       for (const z of zones) {
         if (!z.members.some((m) => m.id === d.id)) rows.push({ label: T("Play along with {join}", { join: z.members.map((m) => m.name).join(" + ") }), Icon: Link2, run: () => void playAlong(z.id, d) });
       }
@@ -688,11 +860,33 @@ export function DevicesScreen() {
     setMenu({ title: T("This phone"), rows });
   };
 
+  const roomMenu = (area: string, list: RemoteDevice[]): void => {
+    const one = list.length === 1;
+    const rows: SheetRow[] = [];
+    for (const d of list) {
+      const name = d.presence.room?.player || d.presence.name;
+      if (!withMusic.includes(d.id)) {
+        if (track) rows.push({ label: one ? T("Play along") : T("{deviceName} plays along", { deviceName: name }), Icon: Link2, run: () => void whileMoving([d.id], joinRoom(d.id)) });
+      } else if (withMusic.length > 1 || remote?.kind !== "room") {
+        rows.push({ label: one ? T("Stop playing here") : T("{name} stops playing along", { name }), Icon: X, run: () => void whileMoving([d.id], leaveRoom(d.id)) });
+      }
+    }
+    rows.push({ label: T("Choose music for this device"), Icon: ListMusic, run: () => setMusicFor(only([], [list[0].id])) });
+    rows.push({ label: T("Choose several devices"), Icon: ListChecks, run: () => startChoosing(list[0].id) });
+    for (const d of list) {
+      const device = d.presence.room?.player || d.presence.name;
+      const ms = d.presence.room?.aheadMs ?? 0;
+      const label = one ? (ms ? T("Timing: {value}", { value: playAheadText(ms) }) : T("Fine-tune timing")) : ms ? T("Timing of {device}: {value}", { device, value: playAheadText(ms) }) : T("Timing of {device}", { device });
+      rows.push({ label, Icon: Timer, run: () => setRoomTiming({ id: d.id, ms }) });
+    }
+    setMenu({ title: area, rows });
+  };
+
   const zoneMenu = (z: ZoneView): void => {
     const first = found.find((d) => d.id === z.members[0]?.id);
     const rows: SheetRow[] = [];
     if (first) {
-      rows.push({ label: z.main ? T("Choose other music for this device") : T("Choose other music"), Icon: ListMusic, run: () => setMusicFor([first]) });
+      rows.push({ label: z.main ? T("Choose other music for this device") : T("Choose other music"), Icon: ListMusic, run: () => setMusicFor(only([first])) });
       if (canSwitchOff(first.model)) rows.push({ label: T("Switch off"), Icon: Power, run: () => void switchDeviceOff(first) });
       rows.push(renameRow(first));
     }
@@ -719,9 +913,15 @@ export function DevicesScreen() {
     );
   };
 
+  // One tap: the music is there, and nowhere else.
   const toHere = (): void => {
-    if (remote) usePlayer.getState().takeHere();
-    else if (device) moveMusicHere();
+    if (remote) return usePlayer.getState().takeHere();
+    leaveAllRooms();
+    if (device) moveMusicHere();
+  };
+  const toSpeaker = (d: FoundDevice): void => {
+    leaveAllRooms();
+    void moveMusicTo(d);
   };
 
   const otherLine = (d: RemoteDevice): string => {
@@ -752,8 +952,8 @@ export function DevicesScreen() {
               <Text numberOfLines={1} style={styles.nowTitle}>
                 {track.title}
               </Text>
-              <Text numberOfLines={1} style={styles.nowLine}>
-                {output.kind === "phone" ? T("Playing on this phone") : `${T("Playing on this phone")} · ${outputLine(output)}`}
+              <Text numberOfLines={2} style={styles.nowLine}>
+                {`${T("Playing on this phone")}${output.kind === "phone" ? "" : ` · ${outputLine(output)}`}${withMusic.map((id) => ` + ${roomName(id)}`).join("")}`}
               </Text>
             </View>
             {playing && <Volume2 size={18} color="#5EEAD4" />}
@@ -770,8 +970,22 @@ export function DevicesScreen() {
 
         {roomAreas.size > 0 && (
           <Section title={T("Rooms")}>
-            {[...roomAreas].map(([area, speakers]) => (
-              <RoomCard key={area} area={area} speakers={speakers} width={width - SIDE * 2 - ROOM_PAD * 2} onMusic={setMusicForRoom} />
+            {[...roomAreas].map(([area, list]) => (
+              <RoomCard
+                key={area}
+                area={area}
+                speakers={list}
+                width={width - SIDE * 2 - ROOM_PAD * 2}
+                withMusic={withMusic}
+                busy={list.some((d) => moving.includes(d.id))}
+                choosing={choosing}
+                onPick={(d) => toggleChosen(d.id)}
+                onHold={(d) => (choosing ? toggleChosen(d.id) : startChoosing(d.id))}
+                onMusic={() => setMusicFor(only([], [list[0].id]))}
+                onJoin={() => (list.length > 1 ? roomMenu(area, list) : void whileMoving([list[0].id], joinRoom(list[0].id)))}
+                onLeave={(d) => void whileMoving([d.id], leaveRoom(d.id))}
+                onMenu={() => roomMenu(area, list)}
+              />
             ))}
           </Section>
         )}
@@ -820,22 +1034,29 @@ export function DevicesScreen() {
                 Icon={d.presence.kind === "computer" ? Laptop : Smartphone}
                 name={d.presence.name}
                 line={otherLine(d)}
-                active={remote?.id === d.id}
+                active={remote?.id === d.id && !choosing}
+                picked={choosing ? choosing.has(d.id) : undefined}
                 onPress={() => {
-                  if (remote?.id !== d.id) void sendMusicToDevice(d.id, d.presence.name);
+                  if (choosing) toggleChosen(d.id);
+                  else if (remote?.id !== d.id) {
+                    leaveAllRooms();
+                    void sendMusicToDevice(d.id, d.presence.name);
+                  }
                 }}
+                onLongPress={() => (choosing ? toggleChosen(d.id) : startChoosing(d.id))}
               />
             ))}
           </Section>
         )}
 
         <Section title={T("Speakers, receivers and TVs")}>
-          {free.length === 0 && (
+          {free.length === 0 && !(choosing && speakers.length) && (
             <Text style={styles.empty}>
               {noWifi ? T("Connect to your Wi-Fi to see them.") : scanning ? T("Looking on your network…") : zones.length ? T("All of them are playing.") : T("Nothing found on your network.")}
             </Text>
           )}
-          {free.map((d) => (
+          {/* Choosing, the ones playing already are here too, to be left out: behind the others, so nothing moves. */}
+          {[...free, ...(choosing ? speakers.filter((d) => taken.has(d.id)) : [])].map((d) => (
             <Tile
               key={d.id}
               width={tileWidth}
@@ -844,7 +1065,7 @@ export function DevicesScreen() {
               line={plugLine(d.id) ?? (d.model || T("Ready"))}
               busy={busy === d.id}
               picked={choosing ? choosing.has(d.id) : undefined}
-              onPress={() => (choosing ? toggleChosen(d.id) : void moveMusicTo(d))}
+              onPress={() => (choosing ? toggleChosen(d.id) : toSpeaker(d))}
               onLongPress={() => (choosing ? toggleChosen(d.id) : startChoosing(d.id))}
               corner={
                 <>
@@ -908,8 +1129,8 @@ export function DevicesScreen() {
         </Pressable>
 
         {/* Several at once, in plain sight: the same choosing a long press starts, this phone already in it. */}
-        {!choosing && free.length > 0 && (
-          <Pressable onPress={() => startChoosing(THIS_PHONE.id)} style={styles.together}>
+        {!choosing && free.length + rooms.length > 0 && (
+          <Pressable onPress={() => startChoosing()} style={styles.together}>
             <ListChecks size={18} color={colors.onAccent} />
             <Text style={styles.togetherText}>{T("Play on several together")}</Text>
           </Pressable>
@@ -928,21 +1149,20 @@ export function DevicesScreen() {
             <Pressable
               disabled={!choosing.size}
               onPress={() => {
-                const devices = chosenDevices();
+                const choice = chosen();
                 setChoosing(null);
-                void moveMusicToMany(devices);
+                void whileMoving(choice.rooms.filter((id) => !withMusic.includes(id)), playTogether(choice));
               }}
               style={[styles.chooseMain, !choosing.size && styles.chooseOff]}
             >
               <Text style={styles.chooseMainText}>{T("Play here together")}</Text>
             </Pressable>
             <Pressable
-              disabled={!chosenDevices().some((d) => d.id !== THIS_PHONE.id)}
+              disabled={!choosing.size}
               onPress={() => {
-                setMusicFor(chosenDevices().filter((d) => d.id !== THIS_PHONE.id));
-                setChoosing(null);
+                setMusicFor(chosen());
               }}
-              style={[styles.chooseOther, !chosenDevices().some((d) => d.id !== THIS_PHONE.id) && styles.chooseOff]}
+              style={[styles.chooseOther, !choosing.size && styles.chooseOff]}
             >
               <Text style={styles.chooseOtherText}>{T("Other music")}</Text>
             </Pressable>
@@ -950,10 +1170,41 @@ export function DevicesScreen() {
         </View>
       )}
 
-      {!!musicFor && <MusicSheet devices={musicFor} onClose={() => setMusicFor(null)} onBrowse={() => browseFor(musicFor)} />}
-      {!!musicForRoom && <MusicSheet devices={[]} room={musicForRoom} onClose={() => setMusicForRoom(null)} onBrowse={() => setMusicForRoom(null)} />}
+      {!!musicFor && (
+        <MusicSheet
+          choice={musicFor}
+          // Closed without music, the ticks are still there.
+          onClose={() => setMusicFor(null)}
+          onPicked={() => {
+            setMusicFor(null);
+            setChoosing(null);
+          }}
+          onBrowse={() => browseFor(musicFor)}
+        />
+      )}
 
-      <TimingSheet device={timing} onClose={() => setTiming(null)} />
+      <TimingSheet
+        name={timing && deviceName(timing, names)}
+        ms={(timing && playAhead[timing.id]) ?? 0}
+        max={PLAY_AHEAD_MAX_MS}
+        step={PLAY_AHEAD_STEP_MS}
+        note={T("Once one device is set, Songsta keeps the group closer together, with a short gap on a device now and then.")}
+        onSet={(ms) => timing && setPlayAhead(timing.id, ms)}
+        onClose={() => setTiming(null)}
+      />
+      <TimingSheet
+        name={roomTiming && roomName(roomTiming.id)}
+        ms={roomTiming?.ms ?? 0}
+        max={ROOM_AHEAD_MAX_MS}
+        step={ROOM_AHEAD_STEP_MS}
+        note={T("After a change, the speaker starts the song again at the right spot.")}
+        onSet={(ms) => {
+          if (!roomTiming) return;
+          setRoomTiming({ ...roomTiming, ms });
+          tellDevice(roomTiming.id, { action: "timing", aheadMs: ms });
+        }}
+        onClose={() => setRoomTiming(null)}
+      />
       <PlugSheet device={plugging} receivers={receivers} onPair={(d) => void pair(d)} onClose={() => setPlugging(null)} />
       <MenuSheet visible={!!menu} title={menu?.title} rows={menu?.rows ?? []} onClose={() => setMenu(null)} />
 
@@ -1007,6 +1258,7 @@ const styles = StyleSheet.create({
   switchingOffKeep: { color: colors.accent, fontSize: 14, fontWeight: "700" },
   card: { borderRadius: 18, padding: 14 },
   cardMain: { backgroundColor: colors.accent },
+  cardPicked: { borderWidth: 2, borderColor: colors.accent, padding: 12 },
   cardOwn: { backgroundColor: colors.panel, borderWidth: 1.5, borderColor: colors.accent },
   cardHead: { flexDirection: "row", alignItems: "flex-start" },
   cardText: { flex: 1, minWidth: 0, marginRight: 6 },
@@ -1016,14 +1268,20 @@ const styles = StyleSheet.create({
   cardButton: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
   cardPlay: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center" },
   memberRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 8, minHeight: 34 },
-  roomName: { flex: 1, fontSize: 17, fontWeight: "800" },
-  roomPlayer: { fontSize: 12, fontWeight: "700", marginLeft: 8, marginTop: 3, maxWidth: "45%" },
+  // As high as its buttons, with or without them.
+  roomHead: { flexDirection: "row", alignItems: "center", minHeight: 28 },
+  roomName: { flexShrink: 0, maxWidth: "50%", fontSize: 17, fontWeight: "800" },
+  roomPlayer: { flex: 1, fontSize: 12, fontWeight: "700", marginLeft: 8, marginTop: 3 },
+  roomCorner: { flexDirection: "row", marginLeft: "auto", marginVertical: -4, marginRight: -6 },
   roomSong: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 8 },
   roomIdle: { backgroundColor: "#222225" },
   roomChips: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 8 },
   roomChip: { flexDirection: "row", alignItems: "center", gap: 6, height: 30, paddingHorizontal: 10, borderRadius: 15, backgroundColor: colors.chip, maxWidth: "100%" },
-  roomChipText: { color: colors.ink, fontSize: 12.5, fontWeight: "600", flexShrink: 1 },
+  roomChipLit: { backgroundColor: "rgba(18,11,36,0.14)" },
+  roomChipOn: { backgroundColor: colors.accent },
+  roomChipText: { fontSize: 12.5, fontWeight: "600", flexShrink: 1 },
   roomButton: { flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: 6, height: 34, paddingHorizontal: 14, borderRadius: 17, backgroundColor: colors.ink, marginTop: 10 },
+  roomButtonOff: { opacity: 0.35 },
   roomButtonText: { color: colors.base, fontSize: 13.5, fontWeight: "700" },
   memberName: { width: 82, fontSize: 13 },
   noVolume: { flex: 1, fontSize: 12 },
@@ -1032,7 +1290,7 @@ const styles = StyleSheet.create({
   nowCard: { flexDirection: "row", alignItems: "center", gap: 12, marginHorizontal: SIDE, marginTop: 6, padding: 12, borderRadius: 18 },
   nowText: { flex: 1, minWidth: 0 },
   nowTitle: { color: colors.ink, fontSize: 15, fontWeight: "700" },
-  nowLine: { color: "#5EEAD4", fontSize: 12.5, fontWeight: "700", marginTop: 2 },
+  nowLine: { color: "#5EEAD4", fontSize: 12.5, lineHeight: 17, fontWeight: "700", marginTop: 2 },
   together: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10, height: 48, marginHorizontal: SIDE, marginTop: 14, borderRadius: 24, backgroundColor: "#5EEAD4" },
   togetherText: { color: "#042F2E", fontSize: 15, fontWeight: "800" },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: GAP },
@@ -1048,14 +1306,14 @@ const styles = StyleSheet.create({
   chooseCount: { color: colors.ink, fontSize: 15, fontWeight: "700" },
   chooseCancel: { color: colors.soft, fontSize: 14 },
   chooseButtons: { flexDirection: "row", gap: 10 },
-  chooseMain: { flex: 1, height: 46, borderRadius: 23, backgroundColor: colors.accent, alignItems: "center", justifyContent: "center" },
+  chooseMain: { flex: 1.2, height: 46, borderRadius: 23, backgroundColor: colors.accent, alignItems: "center", justifyContent: "center" },
   chooseMainText: { color: colors.onAccent, fontSize: 14.5, fontWeight: "700" },
   chooseOther: { flex: 1, height: 46, borderRadius: 23, backgroundColor: colors.button, alignItems: "center", justifyContent: "center" },
   chooseOtherText: { color: colors.ink, fontSize: 14.5, fontWeight: "600" },
   chooseOff: { opacity: 0.45 },
   musicSheet: { flex: 1, backgroundColor: colors.base },
   musicHead: { flexDirection: "row", alignItems: "center", paddingHorizontal: 8, height: 48 },
-  musicTitle: { flex: 1, color: colors.ink, fontSize: 16, fontWeight: "700", marginLeft: 4 },
+  musicTitle: { flex: 1, color: colors.ink, fontSize: 16, lineHeight: 20, fontWeight: "700", marginLeft: 4 },
   musicSearch: { marginHorizontal: 16, marginVertical: 8 },
   musicRow: { flexDirection: "row", alignItems: "center", gap: 12, height: 64, paddingHorizontal: 16 },
   musicText: { flex: 1, minWidth: 0 },

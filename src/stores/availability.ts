@@ -74,15 +74,23 @@ export function sourceOf(t: Track): Track["source"] {
   return undefined;
 }
 
-/** One version: its folder is reachable / its server answers (unknown counts as reachable). */
+/** Server songs kept on this computer as they were heard (lib/serverSongs.ts): they play without the server. */
+let cachedSongs: ReadonlySet<string> = new Set();
+export function setCachedSongs(ids: Iterable<string>): void {
+  cachedSongs = new Set(ids);
+  const s = useAvailability.getState();
+  if (s.jellyfin === false || s.subsonic === false) availabilityChanged();
+}
+
+/** One version: its folder is reachable / its server answers (unknown counts as reachable), or it lies here. */
 export function versionAvailable(v: Track, s: Pick<AvailabilityState, "offlineFolders" | "jellyfin" | "subsonic"> = useAvailability.getState()): boolean {
   switch (sourceOf(v)) {
     case "local":
       return !v.localPath || !s.offlineFolders.some((f) => isUnderPath(v.localPath!, f));
     case "jellyfin":
-      return s.jellyfin !== false;
+      return s.jellyfin !== false || cachedSongs.has(v.id);
     case "subsonic":
-      return s.subsonic !== false;
+      return s.subsonic !== false || cachedSongs.has(v.id);
     default:
       return true;
   }

@@ -20,6 +20,7 @@ import { useAlbumEdits } from "../stores/albumEdits";
 import { versionsOf } from "../stores/catalog";
 import { useUI } from "../stores/ui";
 import { Artwork, Btn, IconBtn, SearchClear } from "./primitives";
+import { countText } from "../lib/counts";
 import { T } from "../lib/i18n";
 
 /** Which album page should open its editor (set by the library panel's "Edit album…"). */
@@ -33,7 +34,7 @@ function AlbumRow({ album, action }: { album: LibAlbum; action: React.ReactNode 
         <div className="text-[14px] font-semibold text-ink-hi truncate">{album.title}</div>
         <div className="text-[12.5px] text-ink-dim truncate">
           {album.artist} · {album.year ? `${album.year} · ` : ""}
-          {RELEASE_LABEL[album.kind]} · {album.tracks.length} {album.tracks.length === 1 ? T("song") : T("songs")}
+          {RELEASE_LABEL[album.kind]} · {countText(album.tracks.length, "song")}
         </div>
       </div>
       {action}
@@ -248,7 +249,7 @@ export function AlbumEditor({ album, onClose }: { album: LibAlbum; onClose: () =
               <div className="flex items-center gap-3 mt-2">
                 <p className="min-w-0 flex-1 text-[13px] text-ink-dim">
                   {T("{value} put on this album by hand — their tags name no album.", { value: putOn.length === album.tracks.length ? T("Its songs were") : T("{count} of its songs were", { count: putOn.length }) })}</p>
-                <Btn variant="glass" size="sm" icon={Split} onClick={takeOff}>{T("Take {value} off", { value: putOn.length === 1 ? "it" : "them" })}</Btn>
+                <Btn variant="glass" size="sm" icon={Split} onClick={takeOff}>{putOn.length === 1 ? T("Take it off") : T("Take them off")}</Btn>
               </div>
             </section>
           )}
@@ -264,7 +265,7 @@ export function AlbumEditor({ album, onClose }: { album: LibAlbum; onClose: () =
                     <div className="min-w-0 flex-1">
                       <div className="text-[14px] font-semibold text-ink-hi truncate">{p.title}</div>
                       <div className="text-[12.5px] text-ink-dim truncate">
-                        {p.artist} · {p.count} {p.count === 1 ? T("song") : T("songs")}
+                        {p.artist} · {countText(p.count, "song")}
                       </div>
                     </div>
                     <Btn

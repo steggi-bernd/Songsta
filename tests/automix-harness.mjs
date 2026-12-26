@@ -204,6 +204,7 @@ async function bundleEngine() {
       export function requireBridge() {
         return {
           localTrackUrl: async (id) => globalThis.__resolveUrl ? globalThis.__resolveUrl(id) : "fake:" + id,
+          repairTrack: async (id) => globalThis.__repairTrack ? globalThis.__repairTrack(id) : null,
         };
       }`,
     playEvents: `
@@ -236,6 +237,7 @@ async function bundleEngine() {
         export { usePlayer } from "./src/stores/player";
         export { useSettings } from "./src/stores/settings";
         export { useLibrary } from "./src/stores/library";
+        export { useAvailability } from "./src/stores/availability";
       `,
       resolveDir: fileURLToPath(new URL("..", import.meta.url)),
       sourcefile: "engine-harness.ts",

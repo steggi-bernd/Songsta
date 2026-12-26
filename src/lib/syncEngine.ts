@@ -94,6 +94,14 @@ export interface RoomPresence {
   state: string;
   /** what started what plays there: "app", "voice" */
   by?: string;
+  /** it plays along: with the room of this id, or with this computer or phone (lib/roomGroups.ts) */
+  along?: string;
+  /** the rooms that play along with it */
+  with?: string[];
+  /** along with a computer or phone playing a song the server doesn't have: silent there until the next one */
+  missing?: boolean;
+  /** its timing set by hand: this much earlier than it would play (ms) */
+  aheadMs?: number;
 }
 
 /** What a device says about itself to the others. */
@@ -122,10 +130,11 @@ export interface DevicePresence {
 /**
  * What an app from 2026-11-21 on can take, said with its presence: "lists" (a command's songs in the
  * service's list store), "kept" (commands taken with keep=1 and said done, with what came of them),
- * "edits" (its queue edited by entry: editQueue, and the ids of songs it's sent) and "handover" (a
- * hand-over with the state it was made in, from the list store).
+ * "edits" (its queue edited by entry: editQueue, and the ids of songs it's sent), "handover" (a
+ * hand-over with the state it was made in, from the list store) and, since 2.2, "branches" (shuffle
+ * mixes a branch as well, and mixBranch mixes one or puts it in its list's order).
  */
-export const DEVICE_ABILITIES = ["lists", "kept", "edits", "handover"];
+export const DEVICE_ABILITIES = ["lists", "kept", "edits", "handover", "branches"];
 
 /** Another device as this one knows it. */
 export interface RemoteDevice {
@@ -167,6 +176,11 @@ export type DeviceCommand =
   | { action: "shuffle"; on: boolean }
   | { action: "repeat"; mode: "off" | "all" | "one" }
   | { action: "volume"; level: number }
+  /** a room plays along with another room, or with a computer or phone, by its device id (lib/roomGroups.ts); and no more */
+  | { action: "join"; to: string }
+  | { action: "leave" }
+  /** a room's timing, set by hand */
+  | { action: "timing"; aheadMs: number }
   /**
    * a new list, from this song of it; `keepOrder` when it's in its final order already; `run`: the start of a run
    * through the whole library, and where it stands after these songs: that device goes on with it
@@ -174,8 +188,14 @@ export type DeviceCommand =
   | ({ action: "playList"; start: number; context?: string; shuffle?: boolean; keepOrder?: boolean; run?: LibraryRun } & WithSongs)
   /** what comes after the playing song, edited elsewhere; `line` of them were asked for by hand; `keepAfter`: up to which song */
   | ({ action: "setUpcoming"; line?: number; keepAfter?: KeepAfter } & WithSongs)
-  /** the first of these next and the rest after it, what was coming behind them; `entries`: the ids they're to have there */
-  | ({ action: "branchOff"; name: string; entries?: string[] } & WithSongs)
+  /**
+   * the first of these next and the rest after it, what was coming behind them; `entries`: the ids they're to have
+   * there. `order`: shuffled where it was asked, so they're sent as they're to come: where each of them stands in the
+   * list's own order. `ahead`: dropped at a place, its first song so many after the one playing
+   */
+  | ({ action: "branchOff"; name: string; entries?: string[]; order?: number[]; ahead?: number } & WithSongs)
+  /** one branch mixed, or in its list's own order, while the rest stays shuffled (ability "branches") */
+  | { action: "mixBranch"; name: string; on: boolean }
   /**
    * its queue edited elsewhere, by entry (lib/queueEntries.ts): applied where those entries stand by
    * then, while it's still that list (`session`); `playing`: the entry playing where it was edited
@@ -193,37 +213,7 @@ export interface KeepAfter {
   ahead: number;
 }
 
-/**
- * Where the song an edit was anchored to (KeepAfter) stands in the queue now: at its place, else the
- * nearest copy around it (songs played on since, or added in front), else -1.
- */
-export function anchorPlace<T>(queue: readonly T[], index: number, ahead: number, isIt: (t: T) => boolean, reach = ANCHOR_REACH): number {
-  const at = index + Math.max(1, ahead);
-  if (at < queue.length && isIt(queue[at])) return at;
-  for (let d = 1; d <= reach; d++) {
-    if (at - d > index && at - d < queue.length && isIt(queue[at - d])) return at - d;
-    if (at + d < queue.length && isIt(queue[at + d])) return at + d;
-  }
-  return -1;
-}
-
-/** How far around its place the song an edit was anchored to is looked for. */
-export const ANCHOR_REACH = 64;
-
-/**
- * From where a queue stays as it is after an edit anchored to a song (KeepAfter): right after that
- * song. When it isn't there any more (another device took it out meanwhile), what came after it stands
- * at its place now and stays, except songs that are among the last ones just sent (Codex's review of
- * these fixes: the song after a removed anchor went too).
- */
-export function keptFrom<T>(queue: readonly T[], index: number, keep: KeepAfter, isAnchor: (t: T) => boolean, sent: readonly T[], keyOf: (t: T) => string): number {
-  const at = anchorPlace(queue, index, keep.ahead, isAnchor);
-  if (at >= 0) return at + 1;
-  const justSent = new Set(sent.slice(-ANCHOR_REACH).map(keyOf));
-  let from = Math.min(queue.length, index + Math.max(1, keep.ahead));
-  while (from < queue.length && justSent.has(keyOf(queue[from]))) from += 1;
-  return from;
-}
+export { ANCHOR_REACH, anchorPlace, keptFrom } from "./queueSections";
 
 export interface MutedDoc {
   /** when the list last changed (ms) */
@@ -352,6 +342,8 @@ const LONG_POLL_SEC = 25;
 const LONG_POLL_TIMEOUT_MS = (LONG_POLL_SEC + 10) * 1000;
 const REQUEST_TIMEOUT_MS = 20_000;
 const FIRST_RETRY_MS = 5000;
+/** After a round that went through: a change of network or a service started anew is mostly over by then. */
+const QUICK_RETRY_MS = 500;
 const LAST_RETRY_MS = 60_000;
 const REJECTED_RETRY_MS = 5 * 60_000;
 const PLAYLISTS_AFTER_CHANGE_MS = 1500;
@@ -366,6 +358,8 @@ const LISTENS_AFTER_CHANGE_MS = 10_000;
 /** A device that says nothing for longer than this and a bit counts as gone: see DEVICE_ONLINE_MS. */
 /** No word from the service for this long: nobody counts as around, and a device being followed can't be steered anyway. */
 const NOBODY_HEARD_AFTER_MS = 30_000;
+/** And not before the next tries had their chance: a wait that dies without a word is only noticed after that long. */
+const NOBODY_HEARD_AT_LEAST_MS = 8000;
 const PRESENCE_EVERY_MS = 40_000;
 const DEVICES_LOOK_MS = 45_000;
 /** Words for this device remembered as handled, so one coming again after a lost answer isn't run twice. */
@@ -1207,7 +1201,7 @@ export function createSyncEngine(host: SyncHost) {
       toldNobody = true;
       known.devices = -1;
       host.applyDevices?.([]);
-    }, Math.max(0, lastHeardAt + NOBODY_HEARD_AFTER_MS - Date.now()));
+    }, Math.max(NOBODY_HEARD_AT_LEAST_MS, lastHeardAt + NOBODY_HEARD_AFTER_MS - Date.now()));
   }
 
   function heardAgain(): void {
@@ -1316,6 +1310,7 @@ export function createSyncEngine(host: SyncHost) {
         // Linked: the service answered. Once per start, what it says about itself.
         if (!synced) void checkService(mine);
         synced = true;
+        retry = QUICK_RETRY_MS;
         host.onListening?.();
       } catch (err) {
         if (!running || mine !== session) return;
@@ -1329,7 +1324,7 @@ export function createSyncEngine(host: SyncHost) {
           continue;
         }
         await sleep(rejected ? REJECTED_RETRY_MS : retry);
-        retry = Math.min(retry * 2, LAST_RETRY_MS);
+        retry = retry < FIRST_RETRY_MS ? FIRST_RETRY_MS : Math.min(retry * 2, LAST_RETRY_MS);
       }
     }
   }
@@ -1488,9 +1483,9 @@ export function createSyncEngine(host: SyncHost) {
     },
 
     /**
-     * An edit of another device's queue (editQueue): what came of it there, where the service and that
-     * app can say ("done", "partial", "stale"); null when that can't be told, "unsent" when it couldn't
-     * be left. Waited for after its turn, so a word after it doesn't wait as well.
+     * An edit of another device's queue (editQueue), or another word whose outcome matters: what came of it
+     * there, where the service and that app can say ("done", "partial", "stale"); null when that can't be
+     * told, "unsent" when it couldn't be left. Waited for after its turn, so a word after it doesn't wait as well.
      */
     async sendEdit(deviceId: string, command: DeviceCommand): Promise<string | null> {
       const sent = await inTurn(() => postCommand(deviceId, command), { ok: false, id: "" });

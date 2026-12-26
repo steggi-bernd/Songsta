@@ -1,29 +1,11 @@
-import React from "react";
-import ReactDOM from "react-dom/client";
-import App from "./App";
-import { PipApp } from "./pip/PipApp";
-import { ErrorBoundary } from "./components/ErrorBoundary";
-import "./lib/platform";
+import { currentLanguage } from "./lib/i18n";
+import { readTexts } from "./lib/languages";
 import "./index.css";
 
 /**
- * One bundle, two windows: the main app shell, and — when this renderer was
- * loaded with ?window=pip — the compact native miniplayer. The PiP window
- * renders no app shell and boots no audio engine; it is a pure view onto the
- * main window's playback state (see src/pip/).
+ * The language first, then the app (start.tsx): some texts are read as modules load. Without its
+ * file, the app speaks English.
  */
-const isPipWindow = new URLSearchParams(window.location.search).get("window") === "pip";
-
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  isPipWindow ? (
-    <ErrorBoundary>
-      <PipApp />
-    </ErrorBoundary>
-  ) : (
-    <React.StrictMode>
-      <ErrorBoundary>
-        <App />
-      </ErrorBoundary>
-    </React.StrictMode>
-  )
-);
+void readTexts(currentLanguage())
+  .catch(() => undefined)
+  .then(() => import("./start"));

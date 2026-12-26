@@ -299,6 +299,8 @@ export interface PillOption<K extends string> {
   label: string;
   count?: number;
   icon?: LucideIcon;
+  /** more about it, for the pointer resting on it */
+  title?: string;
 }
 
 /**
@@ -344,19 +346,17 @@ export function Pills<K extends string>({
   value,
   onChange,
   size = "md",
-  wrap = false,
 }: {
   options: PillOption<K>[];
   value: K;
   onChange: (k: K) => void;
   size?: "sm" | "md";
-  /** onto a second line when the row has no room, instead of running past its edge */
-  wrap?: boolean;
 }) {
   const sizing = size === "sm" ? "h-8 px-3 text-[13px]" : "h-8 px-3.5 text-[13px]";
   const spacing = "gap-1.5";
   return (
-    <div className={`flex items-center ${spacing} ${wrap ? "flex-wrap" : ""}`}>
+    // Onto a second line when the row has no room, instead of running past its edge.
+    <div className={`flex flex-wrap items-center ${spacing}`}>
       {options.map((opt) => {
         const active = opt.key === value;
         const Icon = opt.icon;
@@ -364,6 +364,7 @@ export function Pills<K extends string>({
           <button
             key={opt.key}
             onClick={() => onChange(opt.key)}
+            title={opt.title}
             className={`flex items-center ${spacing} ${sizing} rounded-full whitespace-nowrap font-medium transition-all duration-150 active:scale-[0.97] ${
               active
                 ? "bg-primary text-on-primary shadow-elev"

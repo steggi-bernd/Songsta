@@ -5,7 +5,7 @@
  * song's local copy counts), and a ByTune note for a song only on a server.
  */
 import type { Track } from "../types";
-import { ipcErrorText } from "./ipcError";
+import { errorWords } from "./errorWords";
 import { writeM3u } from "../../electron/m3u";
 import { matchM3u } from "./m3uMatch";
 import { useCatalog, versionsOf } from "../stores/catalog";
@@ -21,7 +21,7 @@ export async function importM3uPlaylist(): Promise<void> {
   try {
     file = await bridge.openM3u();
   } catch (err) {
-    ui.toast(ipcErrorText(err, T("Couldn't read that playlist")), "error");
+    ui.toast(errorWords(err, T("Couldn't read that playlist")), "error");
     return;
   }
   if (!file) return;
@@ -66,6 +66,6 @@ export async function exportM3uPlaylist(name: string, tracks: Track[]): Promise<
       "success"
     );
   } catch (err) {
-    ui.toast(ipcErrorText(err, T("Couldn't save the playlist")), "error");
+    ui.toast(errorWords(err, T("Couldn't save the playlist")), "error");
   }
 }

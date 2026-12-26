@@ -9,7 +9,7 @@ assert.match(target??'',/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*@[a-zA-Z0-9][a-zA-Z0-9.-]*$
 const run=Date.now()+'-'+randomBytes(4).toString('hex'),name='songsta-ha-qa-'+run,remote='/tmp/'+name;
 assert.match(remote,/^\/tmp\/songsta-ha-qa-\d+-[a-f0-9]{8}$/);
 const out=path.resolve('.test-build/qa-ha-pi',run);fs.mkdirSync(out,{recursive:true});
-const files=['sync-server/server.mjs','sync-server/ha.mjs','sync-server/ha-replay.mjs','sync-server/playback.mjs','sync-server/integrations.mjs','tests/ha-bridge.test.mjs','tests/ha-adversarial.test.mjs','tests/ha-activity.test.mjs','tests/ha-room-retirement.test.mjs','tests/integrations.test.mjs','tests/qa-ha-harness.mjs'];
+const files=['sync-server/server.mjs','sync-server/ha.mjs','sync-server/ha-replay.mjs','sync-server/playback.mjs','sync-server/queue-rules.mjs','sync-server/integrations.mjs','tests/ha-bridge.test.mjs','tests/ha-adversarial.test.mjs','tests/ha-activity.test.mjs','tests/ha-room-retirement.test.mjs','tests/integrations.test.mjs','tests/qa-ha-harness.mjs'];
 const hash=f=>createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 const report={run,target,isolated:true,productionWrites:false,sourceHashes:Object.fromEntries(files.map(f=>[f,hash(f)])),cleanup:{},startedAt:new Date().toISOString()};
 const ssh=(command,input)=>execFileSync('ssh',['-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=8',target,command],{input,encoding:'utf8',timeout:60000,windowsHide:true,maxBuffer:4*1024*1024});

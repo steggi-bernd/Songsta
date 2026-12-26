@@ -11,6 +11,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { NO_EXPLORE_GROUPS, readExploreGroups, readGroups, type ExploreGroups, type Group } from "../lib/libraryGroups";
 import { lazyJSONStorage } from "../lib/persist";
+import { savedState } from "../lib/savedState";
 
 /** The panel needs the latest few hundred played times, not every album ever. */
 const MAX_PLAYED = 400;
@@ -86,7 +87,7 @@ export const useLibraryOrder = create<LibraryOrderState>()(
       partialize: (s) => ({ played: s.played, pins: s.pins, pinOrder: s.pinOrder, homeSince: s.homeSince, groups: s.groups, exploreGroups: s.exploreGroups }),
       // Groups read with care: the test builds' albums-only groups come along (lib/libraryGroups.ts).
       merge: (saved, current) => {
-        const s = (saved ?? {}) as Partial<LibraryOrderState>;
+        const s: Partial<LibraryOrderState> = savedState(saved, current);
         return { ...current, ...s, groups: readGroups(s.groups), exploreGroups: readExploreGroups(s.exploreGroups) };
       },
     }

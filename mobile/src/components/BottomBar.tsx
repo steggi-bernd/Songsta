@@ -10,9 +10,11 @@ import { useEffect, useRef, useState } from "react";
 import { Animated, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useOverBottomBar } from "../stores/popups";
+import { useSelection } from "../stores/selection";
 import { deviceName, pickMusicFor, useZones } from "../stores/zones";
 import { colors, MINI_PLAYER_HEIGHT, TAB_BAR_HEIGHT } from "../theme";
 import { PlayerSheet } from "./PlayerSheet";
+import { SelectionBar } from "./SelectionBar";
 import { useSongMenu } from "./SongMenu";
 import { T } from "../shared";
 
@@ -42,6 +44,10 @@ export function BottomBar({ state, navigation }: BottomTabBarProps) {
   useEffect(() => {
     useSongMenu.setState({ goTo });
   });
+  // Songs are picked on one page: another one lets go of them.
+  const pages = state.routes[state.index].state;
+  const page = `${state.index}:${pages?.routes[pages.index ?? pages.routes.length - 1]?.key ?? ""}`;
+  useEffect(() => useSelection.getState().close(), [page]);
 
   return (
     <Animated.View style={[StyleSheet.absoluteFill, { opacity: shown }]} pointerEvents={story ? "none" : "box-none"}>
@@ -87,6 +93,7 @@ export function BottomBar({ state, navigation }: BottomTabBarProps) {
         setExpanded={setExpanded}
         goTo={goTo}
       />
+      <SelectionBar />
     </Animated.View>
   );
 }

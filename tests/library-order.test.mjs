@@ -91,3 +91,12 @@ test("where the shelves know artists, an artist's songs from two albums play the
   assert.equal(collectionOf(L("x2"), withArtists([])), null, "one song says nothing");
   assert.equal(collectionOf(L("x1", "y1"), shelves([])), null, "without artists, as before");
 });
+
+test("songs of one album the library doesn't hold yet say nothing about their artist", () => {
+  const names = ["n1", "n2", "n3", "n4", "n5"];
+  const queue = names.map((n) => song(n, "new"));
+  const at = (size) => ({ ...shelves([]), albumSize: () => size, artistOf: (t) => `lib:artist:${t.artist}` });
+  assert.equal(collectionOf(queue, at(0)), null, "the app has just started: the library is still coming");
+  assert.equal(collectionOf(queue, at(5)), "lib:album:new", "now it's here");
+  assert.equal(collectionOf(queue, at(12)), "lib:artist:A", "five of twelve: from the artist's page");
+});

@@ -7,6 +7,7 @@
 import { FileDown, FileUp, Heart, ListPlus, Pencil } from "lucide-react";
 import { useMemo, useState } from "react";
 import { LikedCover } from "../components/LikedCover";
+import { useCollectionPlayback } from "../components/LibraryCards";
 import { ListDownloadButton } from "../components/ListDownloadButton";
 import { PlaylistEditor } from "../components/PlaylistEditor";
 import { HERO_ICON, PlaylistHero } from "../components/PlaylistHero";
@@ -18,14 +19,15 @@ import { useHomeSync } from "../lib/homeSync";
 import { T } from "../lib/i18n";
 import { useArtworkPalette } from "../lib/palette";
 import { exportM3uPlaylist } from "../lib/playlistFiles";
+import { useLikedPicture } from "../lib/likedPicture";
 import { useListDates } from "../lib/listDates";
+import { LIKED_ROUTE } from "../lib/recentlyPlayed";
 import { LIKED_LIST } from "../lib/keptLists";
 import { withLikesElsewhere } from "../lib/songPlace";
 import { isElsewhere, useAvailabilityCheck } from "../stores/availability";
 import { songKey } from "../stores/catalog";
 import { useLibrary } from "../stores/library";
 import { usePlayer } from "../stores/player";
-import { useSettings } from "../stores/settings";
 import { useUI } from "../stores/ui";
 
 export function LikedSongsView() {
@@ -38,7 +40,7 @@ export function LikedSongsView() {
   const dates = useListDates("liked");
   // The picture chosen for the list (its edit button), else the newest like's album cover stands behind the
   // banner, as a playlist's does; the page tint reads from it too.
-  const likedCover = useSettings((s) => s.likedCover);
+  const likedCover = useLikedPicture();
   const [editing, setEditing] = useState(false);
   const newestThumb = liked[0]?.thumb ?? null;
   const picture = likedCover ?? (newestThumb ? upgradeArtwork(newestThumb) : null);
@@ -48,6 +50,7 @@ export function LikedSongsView() {
   const shown = useMemo(() => withLikesElsewhere(liked, likesOrder, songKey, (t) => isElsewhere(t)), [liked, likesOrder, available]);
   const fromElsewhere = shown.length > liked.length;
 
+  const { active, playing } = useCollectionPlayback(shown, true, LIKED_ROUTE);
   const totalSec = shown.reduce((acc, t) => acc + (t.duration || 0), 0);
   const meta = [
     shown.length ? plural(shown.length, T("song"), T("songs")) : T("No songs yet"),
@@ -98,8 +101,9 @@ export function LikedSongsView() {
         }
         title={T("Liked Songs")}
         meta={meta}
+        playing={playing}
         onShuffle={() => play(true)}
-        onPlay={() => play(false)}
+        onPlay={() => (active ? usePlayer.getState().toggle() : play(false))}
         onMore={openMenu}
         actions={
           <>

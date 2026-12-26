@@ -46,7 +46,7 @@ function ButtonRow({ buttons }: { buttons: DialogButton[] }) {
 export function DialogCard({ title, message, buttons, children }: { title: string; message?: string; buttons: DialogButton[]; children?: ReactNode }) {
   const pop = useRef(new Animated.Value(useSettings.getState().reduceMotion ? 1 : 0.93, { useNativeDriver: true })).current;
   useEffect(() => {
-    Animated.spring(pop, { toValue: 1, stiffness: 460, damping: 30, mass: 0.8, useNativeDriver: true }).start();
+    Animated.spring(pop, { toValue: 1, stiffness: 460, damping: 39, mass: 0.8, useNativeDriver: true }).start();
   }, [pop]);
   return (
     <Animated.View accessibilityViewIsModal style={[styles.card, { transform: [{ scale: pop }] }]}>

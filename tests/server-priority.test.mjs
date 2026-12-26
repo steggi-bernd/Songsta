@@ -46,9 +46,9 @@ async function fixture(t, options = {}) {
     .replace('await new Promise<void>((resolve, reject) => {','(res as any).__qaRelayStage="writing downstream"; await new Promise<void>((resolve, reject) => {');
   const api = await vmBundle('export * from "./electron/stream-proxy";export * from "./electron/server-line";export {analysisScope as jfScope} from "./electron/jellyfin";export {analysisScope as ssScope} from "./electron/subsonic";', {
     "electron/stream-proxy.ts": tracedProxy,
-    "electron/persist.ts": "export const readData=n=>globalThis.__store.get(n)??null;export const writeData=async(n,v)=>globalThis.__store.set(n,v);",
+    "electron/persist.ts": "export const readData=n=>globalThis.__store.get(n)??null; export const readKept = (n) => readData(n);export const writeData=async(n,v)=>globalThis.__store.set(n,v);",
     "electron/secrets.ts": "export const openSecret=s=>typeof s==='string'?s.replace(/^sealed:/,''):'';export const sealSecret=s=>'sealed:'+s;",
-    "electron/local-library.ts": "export const localStreamPath=()=>null;",
+    "electron/local-library.ts": "export const lookForSong=async()=>{};export const localStreamPath=()=>null;",
     "electron/transcode.ts": "export const servedPathFor=()=>null;",
   }, { __store: store, fetch, Response, AbortController, URL, URLSearchParams }, { http: proxyHttp, electron: { app: { getPath: () => os.tmpdir() } } });
   const port = await api.startStreamProxy();

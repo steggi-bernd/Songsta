@@ -177,7 +177,8 @@ test("after this service started anew, a speaker that empties its buffer gets th
   await h.report("playing", 90, { volume: 0.21 });
   h.advance(30_000);
   await h.command({ action: "volume", level: 0.5 });
-  await h.restart();
+  // Told to stop, as Docker does it: where the song stands is written first.
+  await h.restart(undefined, { told: true });
   // The integration is back first, the speaker still plays what it has.
   await hello(h, { players: [{ ...here, state: "playing" }] });
   await h.report("playing");

@@ -76,7 +76,7 @@ import { outputChanged, setPlayHook, shuffled, switchOutput, toItem, usePlayer, 
 import { dropToast, toast } from "./popups";
 import { here, useSession } from "./session";
 import { useSettings } from "./settings";
-import { T } from "../shared";
+import { errorWords, T } from "../shared";
 
 const FILE = "devices.json";
 const SCAN_WAIT_MS = 2500;
@@ -133,8 +133,6 @@ export const deviceName = (d: { id: string; name: string }, names: Record<string
 function say(text: string): void {
   toast(text);
 }
-
-const messageOf = (err: unknown, fallback: string): string => (err instanceof Error && err.message ? err.message : fallback);
 
 function saveDevices(): void {
   const { found, names } = useZones.getState();
@@ -231,7 +229,7 @@ async function look(): Promise<void> {
     useZones.setState({ found: [...answered.values(), ...stillThere], noWifi: false });
     saveDevices();
   } catch (err) {
-    say(messageOf(err, T("Couldn't look around the network")));
+    say(errorWords(err, T("Couldn't look around the network")));
   } finally {
     useZones.setState({ scanning: false });
   }
@@ -355,7 +353,7 @@ function ownCopy(track: Track): string | null {
  */
 async function whereToGet(song: ZoneSong, host: string): Promise<{ url: string; mime: string; mark: string }> {
   const track = trackOf(song.id);
-  if (!track) throw new Error(`"${song.title}" can't be played there`);
+  if (!track) throw new Error(T("\"{title}\" can't be played there", { title: song.title }));
   const session = useSession.getState().session;
   const own = track.localPath ?? (session && useConnection.getState().reach === "home" ? null : ownCopy(track));
   if (own) {
@@ -365,7 +363,7 @@ async function whereToGet(song: ZoneSong, host: string): Promise<{ url: string; 
     const url = await Player.fileShare(own, mime, ext, host);
     return { url, mime, mark: /\/song\/([0-9a-f]{32})/.exec(url)?.[1] ?? url };
   }
-  if (!session) throw new Error(`"${song.title}" can't be played there`);
+  if (!session) throw new Error(T("\"{title}\" can't be played there", { title: song.title }));
   const plan = jellyfinStreamPlan(track);
   const ext = plan !== "static" ? plan : (track.container ?? "").split(",")[0].trim().toLowerCase() || "flac";
   return { url: streamUrl({ ...session, server: session.home ?? session.server }, track, ORIGINAL), mime: mimeOf(`.${ext}`), mark: itemIdOf(track) };
@@ -416,7 +414,7 @@ function phoneMember(): ZoneMember {
   const driver: ZoneDriver = {
     async load(song, position, play) {
       const track = trackOf(song.id);
-      if (!track) throw new Error(`"${song.title}" can't be played here`);
+      if (!track) throw new Error(T("\"{title}\" can't be played here", { title: song.title }));
       endTold = false;
       await Player.setQueue([toItem(track)], 0, position * 1000, play);
     },
@@ -460,7 +458,7 @@ async function memberFor(d: FoundDevice): Promise<ZoneMember> {
     const renderer = d.renderer ?? (await describeRenderer(d.location as string));
     if (!renderer) throw new Error(T("{name} doesn't answer", { name: deviceName(d) }));
     player = upnpPlayer(renderer);
-  } else throw new Error(`${deviceName(d)} can only be reached over Bluetooth`);
+  } else throw new Error(T("{name} can only be reached over Bluetooth", { name: deviceName(d) }));
   const driver = driverFor(player, d.id, d.host);
   // Its volume stays where it is: the slider shows it, and only moving the slider changes it.
   const volume = await driver.getVolume().catch(() => null);
@@ -473,7 +471,7 @@ async function connecting<T>(d: FoundDevice, work: () => Promise<T>): Promise<T 
   try {
     return await work();
   } catch (err) {
-    say(messageOf(err, T("{name} doesn't answer", { name: deviceName(d) })));
+    say(errorWords(err, T("{name} doesn't answer", { name: deviceName(d) })));
     return null;
   } finally {
     useZones.setState({ connecting: null });
@@ -582,7 +580,8 @@ export const keepDeviceOn = (id: string): void => offs.forget(id);
 export async function switchDeviceOff(d: FoundDevice): Promise<void> {
   const asked = offs.switchOffNow(d.id);
   const main = mainZone();
-  if (main?.zone.members.length === 1 && main.zone.members[0].deviceId === d.id) moveMusicHere();
+  // The last one with the music: it's back here, paused. Nobody switches a speaker off to hear it from the phone.
+  if (main?.zone.members.length === 1 && main.zone.members[0].deviceId === d.id) leaveSpeakers();
   else await freeDevice(d.id);
   const name = deviceName(d);
   say((await asked) ? T("{name} is switching off", { name }) : T("{name} didn't take that", { name }));
@@ -893,10 +892,23 @@ export async function moveMusicToMany(devices: FoundDevice[]): Promise<void> {
     moveMusicHere();
     return;
   }
-  await moveMusicTo(others[0]);
+  // Playing on one of them already, it goes on there: the others come along, and the ones not chosen leave.
+  const on = (id: string): boolean => !!mainZone()?.zone.members.some((m) => m.deviceId === id);
+  if (!others.some((d) => on(d.id))) await moveMusicTo(others[0]);
   const main = mainZone();
   if (!main) return;
-  for (const d of [...others.slice(1), ...devices.filter(isThisPhone)]) await playAlong(main.id, d);
+  for (const d of [...others, ...devices.filter(isThisPhone)]) if (!on(d.id)) await playAlong(main.id, d);
+  for (const m of [...main.zone.members]) if (!devices.some((d) => d.id === m.deviceId)) await stopPlayingAlong(main.id, m.deviceId);
+}
+
+/** The music went on at another device: the speakers this phone played it on are free again. */
+export function leaveSpeakers(): void {
+  const main = mainZone();
+  if (!main) return;
+  running.delete(main.id);
+  switchOutput(null, false);
+  void main.zone.stop();
+  publish();
 }
 
 /** To another device with Songsta on it, which plays on from here. */
@@ -908,13 +920,7 @@ export async function sendMusicToDevice(id: string, name: string): Promise<void>
   }
   const sent = await sendTo(id);
   say(sent ? T("Playing on {name}", { name }) : T("{name} can't be reached right now", { name }));
-  const main = sent ? mainZone() : undefined;
-  if (main) {
-    running.delete(main.id);
-    switchOutput(null, false);
-    void main.zone.stop();
-    publish();
-  }
+  if (sent) leaveSpeakers();
 }
 
 /** Another device plays along in a zone: the same song, from where the others are. */
@@ -987,6 +993,9 @@ export async function startOwnMusicOn(devices: FoundDevice[], tracks: Track[], s
 }
 
 async function startOwnMusic(d: FoundDevice, tracks: Track[], start: number, shuffle: boolean): Promise<void> {
+  const main = mainZone();
+  // All of this phone's music is there: it's that music, changed, and no second one beside it.
+  if (main?.zone.members.length === 1 && main.zone.members[0].deviceId === d.id) return usePlayer.getState().playTracks(tracks, start, "", shuffle || undefined);
   const { muted } = useLibrary.getState();
   const asked = tracks[Math.max(0, Math.min(start, tracks.length - 1))];
   const open = tracks.filter((t) => t === asked || !muted.has(t.id));

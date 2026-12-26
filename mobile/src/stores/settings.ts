@@ -57,6 +57,12 @@ export interface Settings {
   eqGains: number[];
   /** loud passages held back and quiet ones brought up (SoundEqualizer.kt) */
   evenOut: boolean;
+  /** GB kept of what was heard from the server (SongCache.kt); 0: nothing */
+  heardGb: number;
+  /** the next song is fetched ahead over mobile data too */
+  aheadOnMobile: boolean;
+  /** the sleep timer's own time, as last chosen */
+  sleepMinutes: number;
   syncedLyrics: boolean;
   dimLyrics: boolean;
   lyricsLatin: boolean;
@@ -116,6 +122,9 @@ const DEFAULTS: Settings = {
   eqOn: false,
   eqGains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   evenOut: false,
+  heardGb: 2,
+  aheadOnMobile: false,
+  sleepMinutes: 40,
   syncedLyrics: true,
   dimLyrics: true,
   lyricsLatin: false,
@@ -153,6 +162,7 @@ function tellPlayer(s: Settings): void {
   void Player.setTuning(s.skipSilence, s.speed, s.fadeSeconds, s.seamlessAlbums).catch(() => undefined);
   void Player.setEqualizer(s.eqOn, EQ_BANDS, s.eqGains).catch(() => undefined);
   void Player.setEvenOut(s.evenOut).catch(() => undefined);
+  void Player.songCacheSet(s.heardGb * 1e9, s.aheadOnMobile).catch(() => undefined);
 }
 
 export const useSettings = create<SettingsState>((set, get) => ({
@@ -161,7 +171,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
     set(next);
     const { change: _change, togglePin: _togglePin, ...saved } = get();
     writeJson(FILE, saved);
-    if (["skipSilence", "speed", "fadeSeconds", "seamlessAlbums", "eqOn", "eqGains", "evenOut"].some((key) => key in next)) tellPlayer(saved);
+    if (["skipSilence", "speed", "fadeSeconds", "seamlessAlbums", "eqOn", "eqGains", "evenOut", "heardGb", "aheadOnMobile"].some((key) => key in next)) tellPlayer(saved);
   },
   togglePin(key) {
     const { pins } = get();

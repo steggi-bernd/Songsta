@@ -86,6 +86,7 @@ export const SETTINGS_KEYS = new Set([
   "accent",
   "appIcon",
   "nowPlayingLook",
+  "nowPlayingSide",
   "homeWithLibrary",
   "libraryField",
   // Liked Songs' own picture: a file kept on this computer, so it stays out of a backup (above).

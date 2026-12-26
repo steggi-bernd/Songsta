@@ -7,8 +7,8 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 const lib = fileURLToPath(new URL("../src/lib/", import.meta.url));
-const out = await build({ stdin: { contents: `export { createSwipeGate, isNotched } from "./slidePaging";`, resolveDir: lib, loader: "ts" }, bundle: true, platform: "node", format: "esm", write: false });
-const { createSwipeGate, isNotched } = await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString("base64")}`);
+const out = await build({ stdin: { contents: `export { createSwipeGate, isNotched, slideStops } from "./slidePaging";`, resolveDir: lib, loader: "ts" }, bundle: true, platform: "node", format: "esm", write: false });
+const { createSwipeGate, isNotched, slideStops } = await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString("base64")}`);
 
 /** A swipe as a touchpad sends it: building up, then gliding out, an event every 16 ms. */
 const swipe = (sign = 1, peak = 40, glide = 40) => {
@@ -70,4 +70,15 @@ test("a move made otherwise (a notch, the stop at the history's top): the rest o
   assert.deepEqual(run(gate, [20, 18, 15], 1010), ["tail", "tail", "tail"]);
   assert.equal(gate.feed(25, 1500), "wait", "a pause, then a new swipe builds up");
   assert.equal(gate.feed(25, 1516), "move");
+});
+
+test("a slide taller than the panel stops again at its foot, one much taller on the way there too", () => {
+  const ys = (tops, heights, room) => slideStops(tops, heights, room).map((s) => [s.y, s.slide]);
+  assert.deepEqual(ys([0, 500, 1000], [500, 500, 0], 500), [[0, 0], [500, 1], [1000, 2]]);
+  assert.deepEqual(ys([0, 777, 1257], [777, 480, 0], 480), [[0, 0], [297, 0], [777, 1], [1257, 2]]);
+  // a pixel or two more than the panel shows isn't worth a stop
+  assert.deepEqual(ys([0, 502], [502, 0], 500), [[0, 0], [502, 1]]);
+  assert.deepEqual(ys([0, 1100], [1100, 0], 400), [[0, 0], [340, 0], [680, 0], [700, 0], [1100, 1]]);
+  // no panel to speak of (a window being folded away) still comes to an end
+  assert.ok(slideStops([0], [900], 0).length < 30);
 });

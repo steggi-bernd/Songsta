@@ -7,6 +7,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   BarChart3,
+  Blocks,
   ChevronDown,
   Download,
   Film,
@@ -40,6 +41,7 @@ import { removeSharedListens, useHomeSync } from "../lib/homeSync";
 import { useRecents } from "../stores/recents";
 import { useSettings } from "../stores/settings";
 import { useSkips } from "../stores/skips";
+import { usePlugins } from "../stores/plugins";
 import { useCatalog } from "../stores/catalog";
 import { useLibrary } from "../stores/library";
 import { useLibraryOrder } from "../stores/libraryOrder";
@@ -193,12 +195,45 @@ function OwnGroup({ activity }: { activity: NetActivity | null }) {
       <Divider />
       <SettingsRow icon={Speaker} title={T("Devices at home")} subtitle={T("Speakers, TVs and receivers, found and played to in your home network only")} />
       <Divider />
-      <SettingsRow icon={MessageCircle} title={T("Discord status")} subtitle={T("Only the Discord app on this computer is told what plays")} value={discord ? T("On") : T("Off")} onClick={() => jumpInSettings("connections", T("Discord"))} />
+      <SettingsRow icon={MessageCircle} title={T("Discord status")} subtitle={T("Only the Discord app on this computer is told what plays")} value={discord ? T("On") : T("Off")} onClick={() => navigate({ name: "plugin", param: "discord" })} />
     </SettingsGroup>
   );
 }
 
-const nameOf = (id: string): string => (id === "other" ? T("Elsewhere") : (NET_SERVICES.find((s) => s.id === id)?.name ?? id));
+function nameOf(id: string): string {
+  if (id === "other") return T("Elsewhere");
+  const plugin = /^plugin:(.+)$/.exec(id)?.[1];
+  if (plugin) return usePlugins.getState().installed.find((p) => p.id === plugin)?.manifest?.name ?? plugin;
+  return NET_SERVICES.find((s) => s.id === id)?.name ?? id;
+}
+
+/** The plugins that talk to somebody: to whom, when last, and the way to their page. */
+function PluginsGroup({ activity }: { activity: NetActivity | null }) {
+  const plugins = usePlugins((s) => s.installed);
+  const ownOnly = useSettings((s) => s.netOwnOnly);
+  const talking = plugins.filter((p) => p.manifest && (p.rights.internet?.length || p.rights.home));
+  if (!talking.length) return null;
+  return (
+    <SettingsGroup header={T("Plugins")} footer={T("A plugin only reaches the addresses you agreed to when you installed it.")}>
+      {talking.map((p, i) => {
+        const last = activity?.services[`plugin:${p.id}`]?.last;
+        const to = [...(p.rights.internet ?? []).map((host) => host.replace(/^\*\./, "")), ...(p.rights.home ? [T("your home network")] : [])].join(", ");
+        return (
+          <div key={p.id}>
+            {i > 0 && <Divider />}
+            <SettingsRow
+              icon={Blocks}
+              title={p.manifest?.name ?? p.id}
+              subtitle={`${T("Talks to {host}", { host: to })} · ${last ? T("last asked {when}", { when: ago(last) }) : T("not asked since Songsta started")}`}
+              value={!p.on || (ownOnly && !p.rights.home) ? T("Off") : T("On")}
+              onClick={() => useUI.getState().navigate({ name: "plugin", param: p.id })}
+            />
+          </div>
+        );
+      })}
+    </SettingsGroup>
+  );
+}
 
 function LogGroup({ activity }: { activity: NetActivity | null }) {
   const [open, setOpen] = useState(false);
@@ -491,7 +526,7 @@ function SharedGroup() {
         onClick={() => s.setServerPlays(!s.serverPlays)}
       />
       <Divider />
-      <SettingsRow icon={MessageCircle} title={T("Discord status")} subtitle={T("What plays, on your Discord profile")} value={s.discordPresence ? T("On") : T("Off")} onClick={() => jumpInSettings("connections", T("Discord"))} />
+      <SettingsRow icon={MessageCircle} title={T("Discord status")} subtitle={T("What plays, on your Discord profile")} value={s.discordPresence ? T("On") : T("Off")} onClick={() => useUI.getState().navigate({ name: "plugin", param: "discord" })} />
     </SettingsGroup>
   );
 }
@@ -515,6 +550,7 @@ export function PrivacyBlock() {
       {NET_GROUPS.map((g) => (
         <ServiceGroup key={g} group={g} activity={activity} />
       ))}
+      <PluginsGroup activity={activity} />
       <OwnGroup activity={activity} />
       <LogGroup activity={activity} />
       <KeptGroup />

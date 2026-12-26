@@ -52,6 +52,22 @@ function file(): string {
   return path.join(dir, FILE);
 }
 
+/** A play that just counted, here or on another device, for whoever wants to hear of it (the plugins). */
+export interface CountedListen {
+  at: number;
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  duration: number;
+  /** the other device's name */
+  deviceName?: string;
+}
+let heard: (listen: CountedListen) => void = () => undefined;
+export function onListen(tell: (listen: CountedListen) => void): void {
+  heard = tell;
+}
+
 /** One listen that just counted as a play. */
 export function noteListen(track: Track, startedAt: number): void {
   if (!track?.id) return;
@@ -65,6 +81,7 @@ export function noteListen(track: Track, startedAt: number): void {
   };
   pending.push(JSON.stringify(entry));
   timer ??= setTimeout(() => void flushListens(), 2000);
+  heard(entry);
 }
 
 /** The file may end in the middle of a line (a write broke off): the next lines start on one of their own. */
@@ -258,6 +275,7 @@ export async function noteRemoteListens(listens: SharedListen[], devices: Record
     });
     await append(lines);
     for (const key of seen) keys.add(key);
+    for (const l of fresh) heard({ at: l.at, id: l.id, title: l.title, artist: l.artist, album: l.album ?? "", duration: Math.round(l.ms / 1000), deviceName: devices[l.device]?.name ?? "" });
     return fresh;
   });
   // The next write waits for this one, failed or not.
@@ -271,6 +289,12 @@ export async function noteRemoteListens(listens: SharedListen[], devices: Record
 /** The estimates already folded into the legacy Replay buckets, grouped by source device. */
 export function remoteListensForReplay() {
   return readAll().filter((l) => !!l.device && !l.replayExcluded).map((l) => ({ ...l, ms: l.ms ?? l.duration * 1000 }));
+}
+
+/** Every listen kept, every device's, the ones still waiting to be written too, with the song's length in ms. */
+export function listensForReplay() {
+  const waiting = pending.map(readLine).filter((l): l is Listen => !!l);
+  return [...readAll(), ...waiting].map((l) => ({ ...l, ms: l.ms ?? l.duration * 1000 }));
 }
 
 export async function journalForBackup(): Promise<Listen[]> {

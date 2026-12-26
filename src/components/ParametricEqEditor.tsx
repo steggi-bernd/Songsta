@@ -8,6 +8,7 @@ import { FileUp, Headphones, Plus, RotateCcw, X } from "lucide-react";
 import { FLAT_PEQ, PEQ_TYPE_LABEL, parseParametricEq, type ParametricEq, type PeqBand, type PeqType } from "../lib/peq";
 import { useSettings } from "../stores/settings";
 import { useUI } from "../stores/ui";
+import { errorWords } from "../lib/errorWords";
 import { T } from "../lib/i18n";
 
 interface AutoEqEntry {
@@ -19,11 +20,6 @@ interface AutoEqEntry {
 
 const INPUT =
   "h-8 px-2 rounded-md bg-ink-hi/[0.06] border border-ink-hi/10 text-[12.5px] text-ink-hi outline-none focus:border-accent/60 transition-colors tabular-nums";
-
-function errorText(err: unknown): string {
-  const msg = err instanceof Error ? err.message : String(err ?? "");
-  return msg.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "") || T("Something went wrong");
-}
 
 /** Number input that commits on blur/Enter, so "-" or "1." can be typed. */
 function NumField({ value, onCommit, step = 0.1, className = "" }: { value: number; onCommit: (n: number) => void; step?: number; className?: string }) {
@@ -128,7 +124,7 @@ export function ParametricEqEditor() {
           setResults(r);
           setError(null);
         })
-        .catch((err) => setError(errorText(err)));
+        .catch((err) => setError(errorWords(err, T("Something went wrong"))));
     }, 250);
     return () => window.clearTimeout(timer);
   }, [query]);
@@ -144,7 +140,7 @@ export function ParametricEqEditor() {
       setResults([]);
       toast(T("AutoEQ profile loaded: {name}", { name: profile.name }), "success");
     } catch (err) {
-      setError(errorText(err));
+      setError(errorWords(err, T("Something went wrong")));
     } finally {
       setBusy(false);
     }
@@ -184,7 +180,7 @@ export function ParametricEqEditor() {
                 className="w-full text-left px-3 py-2 rounded-lg hover:bg-ink-hi/[0.08] transition-colors disabled:opacity-50"
               >
                 <span className="block text-[13.5px] font-semibold text-ink-hi truncate">{r.name}</span>
-                <span className="block text-[12px] text-ink-dim truncate">{T("measured by {source}{value}", { source: r.source, value: r.rig ? ` on ${r.rig}` : "" })}
+                <span className="block text-[12px] text-ink-dim truncate">{r.rig ? T("measured by {source} on {rig}", { source: r.source, rig: r.rig }) : T("measured by {source}", { source: r.source })}
                 </span>
               </button>
             ))}

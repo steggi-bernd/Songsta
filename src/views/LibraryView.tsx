@@ -9,11 +9,12 @@ import { ChevronDown, ChevronRight, Download, Folder, ListMusic, Music2, Pin, Pl
 import { TrackList } from "../components/TrackList";
 import { Btn, EmptyState } from "../components/primitives";
 import { LikedSongsView } from "./LikedSongsView";
-import { LibraryHead, LibraryShelves } from "../components/LibraryClassic";
-import { LibraryTiles } from "../components/LibraryFront";
+import { LibraryHead, LibraryShelves, LibraryTiles } from "../components/LibraryClassic";
 import { MixGallery } from "../components/MixGallery";
 import { CreateMenu } from "../components/CreateMenu";
+import { coversOf } from "../lib/coversOf";
 import { downloadForOffline } from "../lib/downloads";
+import { useDownloadStand } from "../lib/downloadStand";
 import { useLibrary, type DownloadStatus, type LibraryFolder, type Playlist } from "../stores/library";
 
 /** The download list's order: what's coming in first, then what failed, then what's here. */
@@ -21,7 +22,8 @@ const DOWNLOAD_ORDER: Record<DownloadStatus, number> = { downloading: 0, queued:
 import { usePlayer } from "../stores/player";
 import { useUI } from "../stores/ui";
 import { dragHasPlaylist, readPlaylist, useDrag } from "../lib/dnd";
-import { playlistFolderItems, playlistHeaderItems } from "../lib/trackActions";
+import { playlistTileItems } from "../lib/collectionMenu";
+import { deleteFolder } from "../lib/undo";
 import { plural, fmtTime } from "../lib/format";
 import { upgradeArtwork } from "../lib/artwork";
 import type { Track } from "../types";
@@ -59,15 +61,7 @@ function LibraryPlaylistCard({ playlist }: { playlist: Playlist }) {
     },
     tracks: playlist.tracks,
   });
-  const covers: string[] = [];
-  const seen = new Set<string>();
-  for (const t of playlist.tracks) {
-    const album = (t.album || t.title).toLowerCase();
-    if (!t.thumb || seen.has(album)) continue;
-    seen.add(album);
-    covers.push(t.thumb);
-    if (covers.length === 4) break;
-  }
+  const covers = coversOf(playlist.tracks);
   const seconds = playlist.tracks.reduce((sum, t) => sum + (t.duration || 0), 0);
   const line = [plural(playlist.tracks.length, T("song"), T("songs")), seconds > 0 ? fmtTime(seconds) : ""].filter(Boolean).join(" · ");
 
@@ -79,7 +73,7 @@ function LibraryPlaylistCard({ playlist }: { playlist: Playlist }) {
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        openContextMenu(e.clientX, e.clientY, [...playlistHeaderItems(playlist), ...playlistFolderItems(playlist)]);
+        openContextMenu(e.clientX, e.clientY, playlistTileItems(playlist));
       }}
     >
       <button onClick={() => navigate({ name: "playlist", param: playlist.id })} aria-label={playlist.name} className="block w-full text-left">
@@ -192,7 +186,7 @@ function FolderSection({
               label: T("Delete folder"),
               icon: Trash2,
               danger: true,
-              action: () => useLibrary.getState().deleteFolder(folder.id),
+              action: () => deleteFolder(folder.id),
             },
           ]);
         }}
@@ -286,11 +280,11 @@ export function PlaylistsSection({ className = "mt-12" }: { className?: string }
 
 /** The Your Library page as it was, for Settings → Home with your library off. */
 export function ClassicLibraryPage() {
-  const downloaded = useDownloadedCount();
+  const { here } = useDownloadStand();
   return (
     <div className="pb-12">
       <LibraryHead />
-      <LibraryTiles downloaded={downloaded} classic />
+      <LibraryTiles downloaded={here} />
       {/* What joined last and the genres come first, the playlists under them (the user's wish, 2026-11-16). */}
       <LibraryShelves />
       <PlaylistsSection className="mt-10" />
@@ -300,29 +294,18 @@ export function ClassicLibraryPage() {
   );
 }
 
-/** How many songs are kept offline, for Home's Downloads box. */
-export function useDownloadedCount(): number {
-  return useLibrary((s) => Object.values(s.downloads).filter((d) => d.status === "done").length);
-}
-
 export function LibraryView() {
   const view = useUI((s) => s.view);
   const navigate = useUI((s) => s.navigate);
   const downloads = useLibrary((s) => s.downloads);
+  const stand = useDownloadStand();
 
   // The computer sends no notifications: the list says how each download stands — what's on its
   // way first, then what failed, then what's here.
   const downloadRows = Object.values(downloads).filter((d) => d.status !== "removed");
   const downloadedTracks: Track[] = downloadRows.filter((d) => d.status === "done").map((d) => d.track);
   const listedDownloads: Track[] = [...downloadRows].sort((a, b) => DOWNLOAD_ORDER[a.status] - DOWNLOAD_ORDER[b.status]).map((d) => d.track);
-  const onItsWay = downloadRows.filter((d) => d.status === "downloading" || d.status === "queued").length;
   const failedDownloads = downloadRows.filter((d) => d.status === "failed").map((d) => d.track);
-  const downloadStand = [
-    onItsWay === 1 ? T("1 song downloading") : onItsWay ? T("Downloading {count}", { count: plural(onItsWay, T("song"), T("songs")) }) : "",
-    failedDownloads.length ? T("{count} didn't download", { count: plural(failedDownloads.length, T("song"), T("songs")) }) : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
 
   const shufflePlay = (tracks: Track[]): void => {
     if (!tracks.length) return;
@@ -355,7 +338,7 @@ export function LibraryView() {
               {failedDownloads.length > 0 && (
                 <Btn variant="glass" size="md" icon={RotateCw} onClick={() => downloadForOffline(failedDownloads)}>{T("Try again")}</Btn>
               )}
-              {downloadStand && <p className="ml-2 text-[13px] text-ink-dim">{downloadStand}</p>}
+              {stand.now && <p className="ml-2 text-[13px] text-ink-dim">{stand.now}</p>}
             </div>
             <div className="mt-5">
               <TrackList tracks={listedDownloads} showAlbum emptyTitle={T("Nothing downloaded yet")} />

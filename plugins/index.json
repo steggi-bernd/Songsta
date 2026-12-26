@@ -1,0 +1,42 @@
+{
+  "v": 1,
+  "plugins": [
+    {
+      "id": "listenbrainz",
+      "name": "ListenBrainz",
+      "author": "Songsta",
+      "description": "Keeps your listening history on ListenBrainz",
+      "version": "1.0.0",
+      "color": "#fb923c",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0OCIgaGVpZ2h0PSI0OCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiNmYjkyM2MiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cGF0aCBkPSJNNCAxNHYtMmE4IDggMCAwIDEgMTYgMHYyIi8+PHJlY3QgeD0iMi41IiB5PSIxNCIgd2lkdGg9IjQiIGhlaWdodD0iNiIgcng9IjEuNiIvPjxyZWN0IHg9IjE3LjUiIHk9IjE0IiB3aWR0aD0iNCIgaGVpZ2h0PSI2IiByeD0iMS42Ii8+PHBhdGggZD0iTTEwIDE2djJNMTIgMTMuNXY3TTE0IDE1LjV2MyIvPjwvc3ZnPgo=",
+      "source": "https://github.com/steggi-bernd/Songsta/tree/HEAD/plugins/listenbrainz",
+      "sum": "0af93334ffd06aba905843f2186033e12b7dabcea5dc7bf7681bcba40aded313",
+      "texts": {
+        "de": {
+          "Keeps your listening history on ListenBrainz": "Führt deinen Hörverlauf auf ListenBrainz"
+        },
+        "es": {
+          "Keeps your listening history on ListenBrainz": "Guarda tu historial de escucha en ListenBrainz"
+        },
+        "fr": {
+          "Keeps your listening history on ListenBrainz": "Garde ton historique d'écoute sur ListenBrainz"
+        },
+        "it": {
+          "Keeps your listening history on ListenBrainz": "Tiene la tua cronologia d'ascolto su ListenBrainz"
+        },
+        "ja": {
+          "Keeps your listening history on ListenBrainz": "再生履歴を ListenBrainz に記録します"
+        },
+        "pt-BR": {
+          "Keeps your listening history on ListenBrainz": "Guarda seu histórico de reprodução no ListenBrainz"
+        },
+        "ru": {
+          "Keeps your listening history on ListenBrainz": "Ведёт твою историю прослушиваний на ListenBrainz"
+        },
+        "zh": {
+          "Keeps your listening history on ListenBrainz": "把你的收听记录保存到 ListenBrainz"
+        }
+      }
+    }
+  ]
+}

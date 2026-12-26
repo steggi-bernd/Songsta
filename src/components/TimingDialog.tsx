@@ -5,19 +5,32 @@
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { Minus, Plus, X } from "lucide-react";
-import type { CastDevice } from "../lib/cast";
 import { PLAY_AHEAD_MAX_MS, PLAY_AHEAD_STEP_MS } from "../lib/groupSync";
 import { T } from "../lib/i18n";
-import { useSettings } from "../stores/settings";
 
 export function playAheadText(ms: number): string {
   if (!ms) return T("On time");
   return ms > 0 ? T("{ms} ms earlier", { ms }) : T("{ms} ms later", { ms: -ms });
 }
 
-export function TimingDialog({ device, name, onClose }: { device: CastDevice; name: string; onClose: () => void }) {
-  const ms = useSettings((s) => s.playAhead[device.id] ?? 0);
-  const setPlayAhead = useSettings((s) => s.setPlayAhead);
+export function TimingDialog({
+  name,
+  ms,
+  onSet,
+  note,
+  max = PLAY_AHEAD_MAX_MS,
+  step = PLAY_AHEAD_STEP_MS,
+  onClose,
+}: {
+  name: string;
+  ms: number;
+  onSet: (ms: number) => void;
+  /** what comes of a change */
+  note: string;
+  max?: number;
+  step?: number;
+  onClose: () => void;
+}) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === "Escape") onClose();
@@ -25,8 +38,8 @@ export function TimingDialog({ device, name, onClose }: { device: CastDevice; na
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-  const to = (value: number): void => setPlayAhead(device.id, Math.max(-PLAY_AHEAD_MAX_MS, Math.min(PLAY_AHEAD_MAX_MS, value)));
-  const step = "grid h-11 w-11 shrink-0 place-items-center rounded-full bg-ink-hi/[0.08] text-ink-hi transition-colors hover:bg-ink-hi/[0.14] disabled:opacity-35";
+  const to = (value: number): void => onSet(Math.max(-max, Math.min(max, value)));
+  const stepButton = "grid h-11 w-11 shrink-0 place-items-center rounded-full bg-ink-hi/[0.08] text-ink-hi transition-colors hover:bg-ink-hi/[0.14] disabled:opacity-35";
 
   return createPortal(
     <div
@@ -48,13 +61,13 @@ export function TimingDialog({ device, name, onClose }: { device: CastDevice; na
         </p>
 
         <div className="mt-5 flex items-center gap-3">
-          <button className={step} onClick={() => to(ms - PLAY_AHEAD_STEP_MS)} disabled={ms <= -PLAY_AHEAD_MAX_MS} title={T("Later")} aria-label={T("Later")}>
+          <button className={stepButton} onClick={() => to(ms - step)} disabled={ms <= -max} title={T("Later")} aria-label={T("Later")}>
             <Minus className="h-5 w-5" />
           </button>
           <p className="min-w-0 flex-1 text-center text-[17px] font-bold tabular-nums text-ink-hi" aria-live="polite">
             {playAheadText(ms)}
           </p>
-          <button className={step} onClick={() => to(ms + PLAY_AHEAD_STEP_MS)} disabled={ms >= PLAY_AHEAD_MAX_MS} title={T("Earlier")} aria-label={T("Earlier")}>
+          <button className={stepButton} onClick={() => to(ms + step)} disabled={ms >= max} title={T("Earlier")} aria-label={T("Earlier")}>
             <Plus className="h-5 w-5" />
           </button>
         </div>
@@ -63,7 +76,7 @@ export function TimingDialog({ device, name, onClose }: { device: CastDevice; na
           <span>{T("Earlier")}</span>
         </div>
 
-        <p className="mt-4 text-[12px] leading-snug text-ink-dim">{T("Once one device is set, Songsta keeps the group closer together, with a short gap on a device now and then.")}</p>
+        <p className="mt-4 text-[12px] leading-snug text-ink-dim">{note}</p>
         {/* Always there, so nothing moves under the pointer after the first step. */}
         <button
           className="mt-3 h-9 w-full rounded-xl text-[13px] font-semibold text-ink-dim transition-colors enabled:hover:bg-ink-hi/[0.08] enabled:hover:text-ink-hi disabled:opacity-35"

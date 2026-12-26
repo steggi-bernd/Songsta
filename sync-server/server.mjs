@@ -147,6 +147,12 @@ const MAX_LISTENS_PER_PAGE = 2000;
 const EARLIEST_LISTEN = Date.UTC(2000, 0, 1);
 /** A device not heard of for this long is forgotten. */
 const DEVICE_KEPT_MS = 30 * 24 * 60 * 60 * 1000;
+/** What a device says is written this often while nothing but its time and place in a song changes; at once otherwise. */
+const DEVICES_WRITTEN_MS = 10 * 60_000;
+/** Told to stop, the service takes this long at most to write what's left (Docker gives it ten seconds). */
+const REST_MS = 3000;
+/** A quiet connection is kept this long: longer than whoever asks here keeps using one (Home Assistant: 15 s). */
+const IDLE_LINE_MS = 75_000;
 const MAX_DEVICE_BYTES = 64 * 1024;
 const COMMAND_KEPT_MS = 60_000;
 const MAX_COMMANDS = 20;
@@ -477,7 +483,7 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
           listens.generation = newGeneration();
           await writeListensMeta(dir, listens);
         }
-        return { dir, docs, broken, seq, devices, devicesRev, listens, inbox, protect, done: new Map(), waiters: new Set(), writing: Promise.resolve(), inboxWriting: Promise.resolve() };
+        return { dir, docs, broken, seq, devices, devicesRev, devicesStored: devicesRev, devicesStoredAt: 0, devicesNews: false, listens, inbox, protect, done: new Map(), waiters: new Set(), writing: Promise.resolve(), inboxWriting: Promise.resolve() };
       })();
       users.set(userId, user);
     }
@@ -501,6 +507,8 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
   /** One write at a time per user, so a revision check and its write can't be overtaken. */
   function write(user, name, expected, doc) {
     const run = user.writing.then(async () => {
+      // (Also for the service's own writes: a room's listening went over a Replay that couldn't be read.)
+      if (user.broken.has(name)) throw new HttpError(423, `The service can't read its ${name} file; nothing is written over it until it's restored`);
       const spec = DOCS[name];
       const current = user.docs[name];
       const rev = current?.rev ?? 0;
@@ -532,6 +540,30 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
     return run;
   }
 
+  /** What a device says, its place in the song aside: that runs on by itself. */
+  const newsIn = (doc) => JSON.stringify({ ...doc, positionMs: 0 });
+
+  /**
+   * What the devices say, on disk: at once when one says something new. That it's still there and how far its song is, each
+   * says every forty seconds, a room day and night, and again by itself after a start: that much is written now and then
+   * (an SD card lasts longer), and when the service stops.
+   */
+  async function storeDevices(user, now = Date.now()) {
+    const rev = user.devicesRev;
+    await writeAtomic(path.join(user.dir, DEVICES_FILE), { rev, seq: user.seq, devices: user.devices });
+    Object.assign(user, { devicesStored: rev, devicesStoredAt: now, devicesNews: false });
+  }
+  async function devicesChanged(user, now, news) {
+    user.devicesRev += 1;
+    user.seq += 1;
+    user.devicesNews ||= news;
+    try {
+      if (user.devicesNews || Math.abs(now - user.devicesStoredAt) >= DEVICES_WRITTEN_MS) await storeDevices(user, now);
+    } finally {
+      for (const wake of [...user.waiters]) wake();
+    }
+  }
+
   /** A device says where it stands; everybody else hears of it through the long poll. */
   function writeDevice(user, id, doc) {
     const run = user.writing.then(async () => {
@@ -539,11 +571,9 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
       for (const [other, entry] of Object.entries(user.devices)) {
         if (now - entry.updatedAt > DEVICE_KEPT_MS) delete user.devices[other];
       }
+      const before = user.devices[id];
       user.devices[id] = { updatedAt: now, doc };
-      user.devicesRev += 1;
-      user.seq += 1;
-      await writeAtomic(path.join(user.dir, DEVICES_FILE), { rev: user.devicesRev, seq: user.seq, devices: user.devices });
-      for (const wake of [...user.waiters]) wake();
+      await devicesChanged(user, now, !before || newsIn(before.doc) !== newsIn(doc));
     });
     user.writing = run.catch(() => undefined);
     return run;
@@ -557,17 +587,16 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
         if (now - entry.updatedAt > DEVICE_KEPT_MS) delete user.devices[other];
       }
       let changed = false;
+      let news = false;
       for (const [id, doc] of Object.entries(docs)) {
+        const before = user.devices[id];
+        if (!doc && !before) continue;
         if (doc) user.devices[id] = { updatedAt: now, doc };
-        else if (!user.devices[id]) continue;
         else delete user.devices[id];
         changed = true;
+        news ||= !doc || !before || newsIn(before.doc) !== newsIn(doc);
       }
-      if (!changed) return;
-      user.devicesRev += 1;
-      user.seq += 1;
-      await writeAtomic(path.join(user.dir, DEVICES_FILE), { rev: user.devicesRev, seq: user.seq, devices: user.devices });
-      for (const wake of [...user.waiters]) wake();
+      if (changed) await devicesChanged(user, now, news);
     });
     user.writing = run.catch(() => undefined);
     return run;
@@ -1038,7 +1067,7 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
     // Behind a proxy or tunnel it shares Jellyfin's name, under this path.
     const pathname = url.pathname.replace(/^\/songsta-sync(?=\/)/, "");
     if (req.method === "GET" && pathname === "/health") {
-      const features = ["listens", "listens-remove", "listens-generation", "commands-kept", "commands-started", "command-results", "lists", "profiles", "protect", ...(ha ? ["ha"] : []), ...(integrations ? ["integrations"] : [])];
+      const features = ["listens", "listens-remove", "listens-generation", "commands-kept", "commands-started", "command-results", "lists", "profiles", "protect", ...(ha ? ["ha"] : []), ...(integrations ? ["integrations"] : []), ...(ha || integrations ? ["room-groups"] : [])];
       return send(res, 200, { ok: true, service: "songsta-sync", api: 1, version: VERSION, docs: Object.keys(DOCS), features: homeOf ? features : [...features, "home-invites"] });
     }
     // Home Assistant (sync-server/ha.mjs): its integration has a key of its own, and speakers fetch songs with tickets.
@@ -1211,6 +1240,8 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
       if (req.method === "DELETE") {
         const device = url.searchParams.get("device") ?? "";
         if (!new RegExp(`^${DEVICE_ID}$`).test(device)) throw new HttpError(400, "Whose plays?");
+        // (Before anything is taken out: its Replay couldn't be marked as removed.)
+        if (user.broken.has("replay")) throw new HttpError(423, "The service can't read its replay file; nothing is written over it until it's restored");
         const removed = await removeListens(user, device);
         // A tombstone also suppresses old journal estimates and stale in-flight snapshots.
         for (;;) {
@@ -1308,7 +1339,11 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
         throw new HttpError(400, "A device says a small object about itself");
       }
       await writeDevice(user, id, body.doc);
-      return send(res, 200, { ok: true });
+      send(res, 200, { ok: true });
+      // Rooms may play along with this device ("this computer and the kitchen"): they follow what it says.
+      if (ha) void ha.deviceSaid(userId, id, body.doc);
+      if (integrations) void integrations.deviceSaid(userId, id, body.doc);
+      return;
     }
 
     const name = docMatch[1];
@@ -1359,6 +1394,16 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
     if (!USER_ID.test(id) || !doc || typeof doc !== "object") return;
     await write(await userState(id), "profile", undefined, doc);
   };
+  /** What the rooms play and the devices said is kept as of now: the service stops. */
+  handler.rest = async () => {
+    await Promise.all([ha?.rest(), integrations?.rest()]);
+    await Promise.all([...users.values()].map(async (loading) => {
+      const user = await loading;
+      const run = user.writing.then(() => (user.devicesStored === user.devicesRev ? undefined : storeDevices(user)));
+      user.writing = run.catch((err) => console.error("[sync] devices not written:", err.message));
+      await user.writing;
+    }));
+  };
   /** Its timers stopped (tests, a server closing). */
   handler.close = () => { ha?.close(); integrations?.close(); };
   return handler;
@@ -1367,6 +1412,10 @@ export function createSyncHandler({ dataDir, jellyfinUrl = "", authenticate: own
 export function createSyncServer(options) {
   const handler = createSyncHandler(options);
   const server = createServer(handler);
+  // Home Assistant sends its next word over a line that was quiet for up to 15 s, and Node hangs up after five: a word on
+  // its way just then was lost ("next" did nothing).
+  server.keepAliveTimeout = IDLE_LINE_MS;
+  server.rest = handler.rest;
   server.on("close", handler.close);
   return server;
 }
@@ -1383,7 +1432,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   });
   server.listen(port, () => console.log(`[sync] listening on ${port}`));
   for (const signal of ["SIGTERM", "SIGINT"]) {
-    process.on(signal, () => {
+    process.on(signal, async () => {
+      // Where the rooms' songs stand, so they go on from there; a disk that hangs doesn't keep it from stopping.
+      await Promise.race([server.rest().catch(() => undefined), new Promise((done) => setTimeout(done, REST_MS))]);
       server.close(() => process.exit(0));
       // Long polls would hold the door open; everything on disk is already whole.
       server.closeAllConnections();

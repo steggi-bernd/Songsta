@@ -44,8 +44,8 @@ export function writeNote(usual: string, note: PlaceNote): void {
   fs.writeFileSync(file, JSON.stringify(kept, null, 1));
 }
 
-/** Chromium's caches build themselves again; locks belong to a running app; the note stays where it is. */
-const LEFT_OUT = new Set(["Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache", "Crashpad", "lockfile", "SingletonLock", "SingletonCookie", "SingletonSocket", NOTE]);
+/** Chromium's caches build themselves again, and so do the songs kept as they were heard (many GB); locks belong to a running app; the note stays where it is. */
+const LEFT_OUT = new Set(["Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache", "Crashpad", "stream-cache", "lockfile", "SingletonLock", "SingletonCookie", "SingletonSocket", NOTE]);
 
 const same = (a: string, b: string): boolean => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 const inside = (child: string, parent: string): boolean => {
