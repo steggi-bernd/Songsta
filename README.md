@@ -303,6 +303,10 @@ You need Node.js LTS and Git. The desktop app is built with Electron, React, Typ
 
 If Songsta is what you were looking for, a star helps others find it.
 
+## Made with AI
+
+Most of what Songsta has gained since the fork was written with AI coding tools, Claude and OpenAI Codex. [steggi-bernd](https://github.com/steggi-bernd) decides what gets built and tries new versions before they're released. If you find something that's off, please [open an issue](https://github.com/steggi-bernd/Songsta/issues).
+
 ## Credits and license
 
 Songsta started as a fork of [ByTune](https://github.com/rishiteja21/ByTune) by [rishiteja21](https://github.com/rishiteja21), an open-source desktop port of the BitChord Android player, and was rebuilt for local and self-hosted music. It is licensed under the [GNU GPL v3](LICENSE) and is not affiliated with Spotify, Discord, Jellyfin, Navidrome or Home Assistant.
