@@ -309,8 +309,10 @@ function createWindow(): void {
     width: place?.width ?? 1280,
     height: place?.height ?? 820,
     ...(place ? { x: place.x, y: place.y } : {}),
-    minWidth: 1000,
-    minHeight: 640,
+    // The page rearranges itself down to here (src/lib/windowStage.ts). A tiling desktop (Hyprland, issue 2)
+    // gives a window less than it asks for and cuts off what doesn't fit, so this stays small.
+    minWidth: 400,
+    minHeight: 400,
     backgroundColor: "#0a0a0a",
     title: "Songsta",
     show: false,

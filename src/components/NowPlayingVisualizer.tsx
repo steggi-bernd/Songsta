@@ -265,7 +265,7 @@ export function VisualizerControls() {
         onClick={() => usePlayer.getState().toggle()}
         title={playing ? T("Pause") : T("Play")}
         aria-label={playing ? T("Pause") : T("Play")}
-        className="w-12 h-12 grid place-items-center rounded-full bg-white text-black hover:scale-[1.05] active:scale-95 transition-transform"
+        className="w-12 h-12 shrink-0 grid place-items-center rounded-full bg-white text-black hover:scale-[1.05] active:scale-95 transition-transform"
       >
         {playing ? <Pause className="w-5 h-5 fill-current" /> : <Play className="w-5 h-5 fill-current" />}
       </button>

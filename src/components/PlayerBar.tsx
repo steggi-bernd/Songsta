@@ -51,6 +51,7 @@ import { useLibrary } from "../stores/library";
 import { usePlayer } from "../stores/player";
 import { useSettings } from "../stores/settings";
 import { useUI, type MenuItem } from "../stores/ui";
+import { useWindowStage } from "../lib/windowStage";
 import { sourceOf } from "../stores/availability";
 import { useCatalog } from "../stores/catalog";
 import { upgradeArtwork } from "../lib/artwork";
@@ -232,11 +233,13 @@ function TransportButton({
   onClick,
   active,
   title,
+  className: extra = "",
   children,
 }: {
   onClick: () => void;
   active?: boolean;
   title: string;
+  className?: string;
   children: React.ReactNode;
 }) {
   return (
@@ -244,7 +247,7 @@ function TransportButton({
       onClick={onClick}
       title={title}
       aria-label={title}
-      className={`relative grid h-8 w-8 place-items-center rounded-full transition-colors ${
+      className={`relative grid h-8 w-8 place-items-center rounded-full transition-colors ${extra} ${
         active ? "text-accent" : "text-[#b3b3b3] hover:text-white"
       }`}
     >
@@ -313,14 +316,15 @@ function usePlayingOn(): string | undefined {
 /** Opens the devices: where the music plays, here or anywhere else. */
 function DevicesButton() {
   const connecting = useCast((s) => s.connecting);
-  const open = useUI((s) => s.rightPanel === "devices");
+  const stage = useWindowStage();
+  const open = useUI((s) => s.rightPanel === "devices" && (stage === "small" ? s.pane === "panel" : stage === "wide" || s.pane !== "library"));
   const elsewhere = usePlayingOn();
   return (
     <button
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => {
         e.stopPropagation();
-        useUI.setState({ rightPanel: open ? "details" : "devices" });
+        useUI.getState().togglePanel("devices");
       }}
       title={elsewhere ? T("Playing on {elsewhere}", { elsewhere }) : T("Devices")}
       aria-label={elsewhere ? T("Playing on {elsewhere}", { elsewhere }) : T("Devices")}
@@ -435,7 +439,10 @@ export function PlayerBar() {
   };
 
   const lyricsCenter = useUI((s) => s.lyricsCenter);
-  const rightPanel = useUI((s) => s.rightPanel);
+  const stage = useWindowStage();
+  const small = stage === "small";
+  // Lit only while it is on screen: in a medium window the unfolded library stands in its place.
+  const queueOpen = useUI((s) => s.rightPanel === "queue" && (stage === "wide" || s.pane !== "library"));
   const nowPlayingOpen = useUI((s) => s.nowPlayingOpen);
   const toggleLyrics = useUI((s) => s.toggleLyrics);
   const toggleQueue = useUI((s) => s.toggleQueue);
@@ -474,10 +481,16 @@ export function PlayerBar() {
         </div>
       )}
       <div
-        className="h-[88px] grid grid-cols-[3fr_4fr_3fr] items-center"
+        className={`relative grid items-center ${small ? "h-[66px] grid-cols-[minmax(0,1fr)_auto_auto] gap-x-3" : "h-[88px] grid-cols-[3fr_4fr_3fr] max-[999px]:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)_auto] max-[999px]:gap-x-3"}`}
         role="contentinfo"
         aria-label={T("Now playing bar")}
       >
+        {/* A small window: the seek line is the bar's upper edge, the times are in the Now Playing view. */}
+        {small && (
+          <div className="absolute inset-x-2 -top-[5px] z-10">
+            <SeekBar thin bare />
+          </div>
+        )}
         {/* Track info — click opens the Now Playing view. */}
         <div className="flex items-center min-w-0 pl-2">
           <button
@@ -485,7 +498,7 @@ export function PlayerBar() {
             {...(track ? coverDrag.props : {})}
             title={T("Now playing view — drag to a playlist to add this song")}
             aria-label={T("Now playing view")}
-            className={`h-14 w-14 shrink-0 overflow-hidden rounded-[4px] bg-[#282828] focus:outline-none ${
+            className={`${small ? "h-12 w-12" : "h-14 w-14"} shrink-0 overflow-hidden rounded-[4px] bg-[#282828] focus:outline-none ${
               track && coverDrag.dragging ? "opacity-50" : ""
             }`}
           >
@@ -521,7 +534,7 @@ export function PlayerBar() {
               title={T("Add to playlist")}
               aria-label={T("Add to playlist")}
               aria-haspopup="menu"
-              className="ml-4 flex h-8 w-4 shrink-0 items-center justify-center text-[#b3b3b3] transition-all hover:scale-105 hover:text-white active:scale-95"
+              className={`${small ? "ml-3 max-[459px]:hidden" : "ml-4"} flex h-8 w-4 shrink-0 items-center justify-center text-[#b3b3b3] transition-all hover:scale-105 hover:text-white active:scale-95`}
             >
               {/* Spotify's model: the glyph reflects Liked state, the click
                   always opens the add-to-playlist picker. */}
@@ -532,9 +545,9 @@ export function PlayerBar() {
 
         {/* Centre — [shuffle prev] play [next repeat], disc dead centre. */}
         <div className="flex h-14 flex-col justify-center gap-2">
-          <div className="flex w-full items-center gap-4">
+          <div className={`flex w-full items-center ${small ? "gap-2" : "gap-4"}`}>
             <div className="flex flex-1 items-center justify-end gap-2">
-              <TransportButton onClick={toggleShuffle} active={shuffle} title={shuffle ? T("Disable Shuffle") : T("Enable Shuffle")}>
+              <TransportButton className={small ? "max-[559px]:hidden" : ""} onClick={toggleShuffle} active={shuffle} title={shuffle ? T("Disable Shuffle") : T("Enable Shuffle")}>
                 <SpShuffle />
               </TransportButton>
               <TransportButton onClick={() => prev()} title={T("Previous")}>
@@ -560,6 +573,7 @@ export function PlayerBar() {
                 <SpNext />
               </TransportButton>
               <TransportButton
+                className={small ? "max-[559px]:hidden" : ""}
                 onClick={cycleRepeat}
                 active={repeat !== "off"}
                 title={repeat === "off" ? T("Enable repeat") : repeat === "all" ? T("Disable repeat") : T("Enable repeat one")}
@@ -568,31 +582,37 @@ export function PlayerBar() {
               </TransportButton>
             </div>
           </div>
-          <SeekBar thin />
+          {!small && <SeekBar thin />}
         </div>
 
         {/* Right — lyrics, queue, volume, miniplayer, fullscreen. */}
         <div className="flex items-center justify-end">
-          <BarButton onClick={() => useUI.getState().navigate({ name: "soundslike", param: track?.id })} title={T("Sounds like")}>
-            <AudioLines size={16} />
-          </BarButton>
+          {!small && (
+            <BarButton className="max-[859px]:hidden" onClick={() => useUI.getState().navigate({ name: "soundslike", param: track?.id })} title={T("Sounds like")}>
+              <AudioLines size={16} />
+            </BarButton>
+          )}
           <BarButton onClick={toggleLyrics} title={T("Lyrics")} active={lyricsCenter}>
             <SpLyrics />
           </BarButton>
-          <BarButton onClick={toggleQueue} title={T("Queue")} active={rightPanel === "queue"}>
-            <SpQueue />
-          </BarButton>
+          {/* A tab of its own in a small window, as the song's details with Sounds like are. */}
+          {!small && (
+            <BarButton onClick={toggleQueue} title={T("Queue")} active={queueOpen}>
+              <SpQueue />
+            </BarButton>
+          )}
           <DevicesButton />
-          {!hideVolumeBar && <VolumeControl VolIcon={VolIcon} />}
+          {!hideVolumeBar && <VolumeControl VolIcon={VolIcon} compact={small} />}
           <BarButton
             onClick={toggleMiniPlayer}
             active={pipOpen}
             title={pipOpen ? T("Close Miniplayer") : T("Open Miniplayer")}
-            className="ml-2"
+            className={small ? "max-[499px]:hidden" : "ml-2"}
           >
             <SpMiniplayer />
           </BarButton>
           <BarButton
+            className={small ? "max-[559px]:hidden" : ""}
             onClick={toggleNowPlaying}
             title={nowPlayingOpen ? T("Exit Full screen") : T("Enter Full screen")}
           >

@@ -12,11 +12,13 @@ interface SeekBarProps {
   showRemaining?: boolean;
   /** the player-bar variant (kept for callers; every seek bar is the slim line now) */
   thin?: boolean;
+  /** the line alone, without the times at its ends (a small window's player bar) */
+  bare?: boolean;
   /** stretches of the song marked on the line, in seconds (Song DNA's shared passages) */
   marks?: { from: number; length: number; color: string }[];
 }
 
-export function SeekBar({ large = false, showRemaining = false, marks }: SeekBarProps) {
+export function SeekBar({ large = false, showRemaining = false, bare = false, marks }: SeekBarProps) {
   const position = usePlayer((s) => s.position);
   const duration = usePlayer((s) => s.duration);
   const buffered = usePlayer((s) => s.buffered);
@@ -34,7 +36,7 @@ export function SeekBar({ large = false, showRemaining = false, marks }: SeekBar
 
   return (
     <div className={`flex items-center ${large ? "gap-3 w-full" : "gap-2 w-full"}`}>
-      <span className={`shrink-0 text-right tabular-nums ${label}`}>{fmtTime(shown)}</span>
+      {!bare && <span className={`shrink-0 text-right tabular-nums ${label}`}>{fmtTime(shown)}</span>}
       <Slider
         className="flex-1"
         label={T("Seek")}
@@ -50,20 +52,35 @@ export function SeekBar({ large = false, showRemaining = false, marks }: SeekBar
         disabled={max <= 0}
         marks={max > 0 ? marks?.map((m) => ({ at: m.from / max, len: m.length / max, color: m.color })) : undefined}
       />
-      <span className={`shrink-0 tabular-nums ${label}`}>
-        {showRemaining ? `-${fmtTime(Math.max(0, duration - shown))}` : fmtTime(duration)}
-      </span>
+      {!bare && (
+        <span className={`shrink-0 tabular-nums ${label}`}>
+          {showRemaining ? `-${fmtTime(Math.max(0, duration - shown))}` : fmtTime(duration)}
+        </span>
+      )}
     </div>
   );
 }
 
-export function VolumeControl({ VolIcon }: { VolIcon: (p: { className?: string }) => React.ReactElement }) {
+/** `compact`: the speaker alone, its slider over it while the pointer or the keyboard is there (a small window's player bar). */
+export function VolumeControl({ VolIcon, compact = false }: { VolIcon: (p: { className?: string }) => React.ReactElement; compact?: boolean }) {
   // While a network player has the music, its volume (lib/cast.ts).
   const { value: volume, muted, fixed, setVolume, toggleMute } = useVolumeTarget();
   const shown = muted ? 0 : volume;
 
+  const slider = (
+    <Slider
+      className={compact ? "w-[112px]" : "w-[93px] max-[859px]:w-[56px]"}
+      label={T("Volume")}
+      value={shown}
+      onChange={setVolume}
+      step={0.05}
+      valueText={T("{n}%", { n: Math.round(shown * 100) })}
+      disabled={fixed}
+    />
+  );
+
   return (
-    <div className="flex items-center" title={fixed ? T("This player's volume is set on the player") : undefined}>
+    <div className="group/volume relative flex items-center" title={fixed ? T("This player's volume is set on the player") : undefined}>
       <button
         onClick={toggleMute}
         disabled={fixed}
@@ -75,15 +92,13 @@ export function VolumeControl({ VolIcon }: { VolIcon: (p: { className?: string }
           <VolIcon className="w-4 h-4" />
         </span>
       </button>
-      <Slider
-        className="w-[93px]"
-        label={T("Volume")}
-        value={shown}
-        onChange={setVolume}
-        step={0.05}
-        valueText={T("{n}%", { n: Math.round(shown * 100) })}
-        disabled={fixed}
-      />
+      {compact ? (
+        <div className="invisible absolute bottom-full right-0 z-10 pb-1.5 opacity-0 transition-opacity duration-150 group-focus-within/volume:visible group-focus-within/volume:opacity-100 group-hover/volume:visible group-hover/volume:opacity-100">
+          <div className="flex h-9 items-center rounded-full bg-[#282828] px-4 shadow-float">{slider}</div>
+        </div>
+      ) : (
+        slider
+      )}
     </div>
   );
 }

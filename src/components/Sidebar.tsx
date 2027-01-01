@@ -28,6 +28,8 @@ import { useLibraryOrder } from "../stores/libraryOrder";
 import { movePinned, orderRows } from "../lib/libraryOrder";
 import { useSmartPlaylists } from "../stores/smartPlaylists";
 import { useUI, type MenuItem } from "../stores/ui";
+import { usePanelPresence } from "../lib/usePanelPresence";
+import { useWindowStage, windowStage } from "../lib/windowStage";
 import { EqBars } from "./primitives";
 import { LikedListCover } from "./LikedCover";
 import { upgradeArtwork } from "../lib/artwork";
@@ -116,8 +118,7 @@ interface LibRow {
  * its artwork/icon (title as tooltip), clicks, drops and context menus work as
  * before, and the header button folds it back out.
  */
-function LibraryPill({ collapsed }: { collapsed: boolean }) {
-  const setCollapsed = useSettings((s) => s.setSidebarCollapsed);
+function LibraryPill({ collapsed, fold }: { collapsed: boolean; fold?: () => void }) {
   const liked = useLibrary((s) => s.liked);
   const playlists = useLibrary((s) => s.playlists);
   const folders = useLibrary((s) => s.folders);
@@ -944,8 +945,9 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
           Nothing here may wrap: while the panel widens from the rail, a wrapped "Your Library" grew the
           header and pushed every row down. */}
       <div className="flex items-center pl-[15px] pr-3 pt-3.5 pb-2 whitespace-nowrap">
+        {fold && (
         <button
-          onClick={() => setCollapsed(!collapsed)}
+          onClick={fold}
           title={collapsed ? T("Expand Your Library") : T("Collapse Your Library")}
           aria-label={collapsed ? T("Expand Your Library") : T("Collapse Your Library")}
           aria-expanded={!collapsed}
@@ -953,6 +955,8 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
         >
           {collapsed ? <PanelLeftOpen className="w-5 h-5" /> : <PanelLeftClose className="w-5 h-5" />}
         </button>
+        )}
+        {!fold && <h1 className="min-w-0 truncate py-1.5 text-[22px] font-extrabold tracking-[-0.4px] text-ink-hi">{T("Your Library")}</h1>}
         {!collapsed && (
           <>
             <div className="ml-auto flex items-center gap-1">
@@ -1216,13 +1220,37 @@ function LibraryPill({ collapsed }: { collapsed: boolean }) {
 
 /* ============================================================ root */
 
+/**
+ * Folds the library panel or folds it out (its header button, Ctrl/Cmd+B). In a wide window that is the
+ * listener's setting. Narrower, the panel folds by itself: unfolding it there is for the moment (it takes
+ * the song panel's place, or the page's in a small window) and leaves the setting as it is.
+ */
+export function toggleLibraryPanel(): void {
+  const ui = useUI.getState();
+  if (windowStage() === "wide") {
+    const s = useSettings.getState();
+    s.setSidebarCollapsed(!s.sidebarCollapsed);
+  } else ui.showPane(ui.pane === "library" ? null : "library");
+}
+
 export function Sidebar() {
-  const collapsed = useSettings((s) => s.sidebarCollapsed);
+  const stage = useWindowStage();
+  const folded = useSettings((s) => s.sidebarCollapsed);
+  const unfolded = useUI((s) => s.pane === "library");
+  const collapsed = stage === "wide" ? folded : stage === "small" || !unfolded;
+  // A small window has the library behind a tab (LibraryPage).
+  const { there, open } = usePanelPresence(stage !== "small");
+  if (!there) return null;
   return (
     <aside
-      className={`${collapsed ? "w-[72px]" : "w-[328px]"} shrink-0 flex flex-col min-h-0 transition-[width] duration-200 ease-out`}
+      className={`${!open ? "w-0 -mr-2 opacity-0 pointer-events-none" : collapsed ? "w-[72px]" : "w-[328px]"} shrink-0 flex flex-col min-h-0 transition-[width,margin,opacity] duration-200 ease-out`}
     >
-      <LibraryPill collapsed={collapsed} />
+      <LibraryPill collapsed={collapsed} fold={toggleLibraryPanel} />
     </aside>
   );
+}
+
+/** The library as a page of its own, for a small window: unfolded, and nothing to fold it with. */
+export function LibraryPage() {
+  return <LibraryPill collapsed={false} />;
 }

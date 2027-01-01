@@ -16,6 +16,8 @@ import { AudioLines, ChevronDown, ChevronRight, ListPlus, Music2, Smartphone, Sp
 import { useCatalog } from "../stores/catalog";
 import { usePlayer } from "../stores/player";
 import { useUI } from "../stores/ui";
+import { usePanelPresence } from "../lib/usePanelPresence";
+import { useWindowStage } from "../lib/windowStage";
 import { isElsewhere, useAvailabilityCheck } from "../stores/availability";
 import { ownPhone } from "../lib/homeSync";
 import { elsewhereLine } from "../lib/songPlace";
@@ -732,7 +734,7 @@ function DetailsBody() {
         <>
           <PlayingFrom track={track} />
           {/* Full-width square artwork, Spotify-panel style — everything scrolls. */}
-          <div {...detailsDrag.props} className={detailsDrag.dragging ? "opacity-40" : ""}>
+          <div {...detailsDrag.props} className={`song-head ${detailsDrag.dragging ? "opacity-40" : ""}`}>
             <Artwork key={track.id} src={track.thumb} className="w-full aspect-square rounded-xl shadow-elev animate-art-in" iconClassName="w-10 h-10" alt="" />
             {names}
           </div>
@@ -1076,9 +1078,18 @@ const RAIL_DEFAULT = 328;
 const RAIL_MAX_SHARE = 0.45;
 const railClamp = (px: number): number => Math.round(Math.min(Math.max(px, RAIL_MIN), Math.max(RAIL_MIN, window.innerWidth * RAIL_MAX_SHARE)));
 
+/** What the panel holds: the song's details, the queue or the devices. In a small window it is a page of its own. */
+export function SongPanel() {
+  const mode = useUI((s) => s.rightPanel);
+  const close = useUI((s) => s.closePanel);
+  return mode === "queue" ? <QueuePanel onClose={close} /> : mode === "devices" ? <DevicesPanel onClose={close} /> : <DetailsBody />;
+}
+
 export function RightRail() {
   const mode = useUI((s) => s.rightPanel);
-  const closeQueue = () => useUI.setState({ rightPanel: "details" });
+  const stage = useWindowStage();
+  const libraryUnfolded = useUI((s) => s.pane === "library");
+  const { there, open, moving } = usePanelPresence(stage === "wide" || (stage === "medium" && !libraryUnfolded));
   const saved = useSettings((s) => s.rightRailWidth);
   const setSaved = useSettings((s) => s.setRightRailWidth);
   // While dragging, the width follows the pointer here and is saved once, on release.
@@ -1138,15 +1149,16 @@ export function RightRail() {
     handle.addEventListener("pointercancel", end);
   };
 
+  if (!there) return null;
   return (
     <aside
-      style={{ width }}
+      style={{ width: open ? width : 0, marginLeft: open ? 0 : -8, opacity: open ? 1 : 0 }}
       onDragOver={springToQueue}
       onDragLeave={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node)) stopSpring();
       }}
       onDrop={stopSpring}
-      className="relative shrink-0 flex flex-col glass-pill rounded-2xl"
+      className={`relative shrink-0 flex flex-col glass-pill rounded-2xl ${moving ? "overflow-hidden transition-[width,margin,opacity] duration-200 ease-out" : ""}`}
       aria-label={T("Now playing panel")}
     >
       {/* The resize grip lives in the gap to the page; a double click goes back to the standard width. */}
@@ -1174,8 +1186,9 @@ export function RightRail() {
           }`}
         />
       </div>
-      <div className="flex-1 min-h-0 flex flex-col overflow-hidden rounded-[inherit]">
-        {mode === "queue" ? <QueuePanel onClose={closeQueue} /> : mode === "devices" ? <DevicesPanel onClose={closeQueue} /> : <DetailsBody />}
+      {/* While the panel opens or closes its content keeps its width, so nothing in it wraps on the way. */}
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden rounded-[inherit]" style={moving ? { width } : undefined}>
+        <SongPanel />
       </div>
     </aside>
   );

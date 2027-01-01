@@ -482,6 +482,21 @@ main .page-scrollbar__thumb:active {
   border-width: 1px;
 }
 
+/* The song panel as a page of its own (a small window, App.tsx): the names stand beside the cover, which
+   would fill the whole page at this width. cqw: of the panel's own width (DetailsBody). */
+.song-page .song-head {
+  display: flex;
+  align-items: flex-end;
+  gap: 20px;
+}
+.song-page .song-head > :first-child {
+  width: min(250px, 42cqw);
+  flex: none;
+}
+.song-page .song-head > :last-child {
+  min-width: 0;
+}
+
 /* hide scrollbar but keep scrolling (pills rows) */
 .no-scrollbar::-webkit-scrollbar {
   display: none;

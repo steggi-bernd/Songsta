@@ -6,8 +6,9 @@ import { prefetchLyrics, LyricsCenter } from "./components/LyricsCenter";
 import { NowPlaying } from "./components/NowPlaying";
 import { PageScrollbar } from "./components/PageScrollbar";
 import { PlayerBar } from "./components/PlayerBar";
-import { RightRail } from "./components/RightRail";
-import { Sidebar } from "./components/Sidebar";
+import { RightRail, SongPanel } from "./components/RightRail";
+import { LibraryPage, Sidebar, toggleLibraryPanel } from "./components/Sidebar";
+import { TabBar } from "./components/TabBar";
 import { Toasts } from "./components/Toasts";
 import { TopBar } from "./components/TopBar";
 import { engineBoot } from "./lib/audio";
@@ -31,6 +32,7 @@ import { listenForDownloadProgress } from "./lib/downloads";
 import { watchLibraryEnrichment } from "./lib/libraryEnrichment";
 import { watchMenuCommands } from "./lib/menuCommands";
 import { usePanelDrop } from "./lib/panelDrop";
+import { useWindowStage } from "./lib/windowStage";
 import { useArtworkPalette } from "./lib/palette";
 import { startPipSync } from "./pip/pipSync";
 import { usePlayer } from "./stores/player";
@@ -150,8 +152,7 @@ function useKeyboardShortcuts(): void {
         } else if (e.key.toLowerCase() === "b" && !e.shiftKey && !e.altKey) {
           // Ctrl/Cmd+B folds the library panel, like an editor's side bar.
           e.preventDefault();
-          const s = useSettings.getState();
-          s.setSidebarCollapsed(!s.sidebarCollapsed);
+          toggleLibraryPanel();
         }
         return;
       }
@@ -175,7 +176,7 @@ function useKeyboardShortcuts(): void {
       const ui = useUI.getState();
       if (e.key === "Escape") {
         if (ui.nowPlayingOpen) ui.toggleNowPlaying();
-        else if (ui.rightPanel === "queue" || ui.lyricsCenter) ui.closePanels();
+        else if (ui.rightPanel === "queue" || ui.lyricsCenter || ui.pane) ui.closePanels();
         return;
       }
 
@@ -370,6 +371,11 @@ export default function App() {
   const viewReloadNonce = useUI((s) => s.viewReloadNonce);
   const pendingScroll = useUI((s) => s.pendingScroll);
   const lyricsCenter = useUI((s) => s.lyricsCenter);
+  const stage = useWindowStage();
+  const pane = useUI((s) => s.pane);
+  const covered = stage === "small" && pane !== null;
+  // Another arrangement starts with the page: what was unfolded for the moment belonged to the last one.
+  useEffect(() => useUI.setState({ pane: null }), [stage]);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const panelDrop = usePanelDrop();
 
@@ -543,10 +549,11 @@ export default function App() {
       <TopBar />
       {/* Three-pane shell: sidebar · content · right rail, over a black canvas.
           8px gaps and side padding; 4px strip above the play bar (Spotify). */}
-      <div className="flex flex-1 min-h-0 gap-2 px-2 pb-1">
+      <div className="relative flex flex-1 min-h-0 gap-2 px-2 pb-1">
         <Sidebar />
+        {/* Covered, the page keeps its size and its place: it is where it was when the cover goes. */}
         <main
-          className="flex-1 min-w-0 flex flex-col bg-surface rounded-2xl overflow-hidden relative"
+          className={`flex-1 min-w-0 flex flex-col bg-surface rounded-2xl overflow-hidden relative ${covered ? "invisible" : ""}`}
           {...panelDrop.props}
         >
           {/* Full-panel drop highlight — same design as the sidebar rows'
@@ -592,8 +599,21 @@ export default function App() {
           )}
         </main>
         <RightRail />
+        {/* A small window has no room beside the page: the library and the song panel lie over it. */}
+        {covered && (
+          <div key={pane} className="absolute inset-x-2 top-0 bottom-1 flex flex-col animate-fade-in">
+            {pane === "library" ? (
+              <LibraryPage />
+            ) : (
+              <div className="song-page flex-1 min-h-0 flex flex-col overflow-hidden glass-pill rounded-2xl">
+                <SongPanel />
+              </div>
+            )}
+          </div>
+        )}
       </div>
       <PlayerBar />
+      {stage === "small" && <TabBar />}
       <NowPlaying />
       <SetupPages />
       <Dialog />

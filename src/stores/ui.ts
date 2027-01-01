@@ -1,6 +1,7 @@
 /** Transient UI state: navigation, panels, toasts, context menu, dialogs. */
 import type { LucideIcon } from "lucide-react";
 import { create } from "zustand";
+import { windowStage } from "../lib/windowStage";
 
 export type ViewName =
   | "home"
@@ -113,6 +114,9 @@ export interface UIState {
   searchQuery: string;
   /** Right panel mode: song details (default), the Queue sheet or the devices. */
   rightPanel: "details" | "queue" | "devices";
+  /** What a narrow window shows beside or over the page (lib/windowStage.ts): the library unfolded, or the
+      song panel as a page of its own. A wide window has room for everything and doesn't look at this. */
+  pane: "library" | "panel" | null;
   /** Synced lyrics rendered in the centre pane over the current view. */
   lyricsCenter: boolean;
   nowPlayingOpen: boolean;
@@ -135,6 +139,11 @@ export interface UIState {
   goForward(): void;
   setSearchQuery(q: string): void;
   toggleQueue(): void;
+  /** The queue or the devices in the song panel; asked for again, the song's details come back. */
+  togglePanel(mode: "queue" | "devices"): void;
+  /** The song panel in this mode, or nothing but the page (null); for the tabs of a small window. */
+  showPane(pane: "library" | "details" | "queue" | null): void;
+  closePanel(): void;
   toggleLyrics(): void;
   toggleNowPlaying(): void;
   setOsFullscreen(fs: boolean): void;
@@ -211,6 +220,7 @@ export const useUI = create<UIState>((set, get) => ({
   pendingScroll: null,
   searchQuery: "",
   rightPanel: "details" as "details" | "queue" | "devices",
+  pane: null,
   lyricsCenter: false,
   nowPlayingOpen: false,
   osFullscreen: false,
@@ -222,6 +232,8 @@ export const useUI = create<UIState>((set, get) => ({
 
   navigate(view) {
     const { view: current, navPast, lyricsCenter } = get();
+    // In a small window the page has to come out from under the library or the song panel first.
+    if (windowStage() === "small" && get().pane) set({ pane: null });
     if (sameView(current, view)) {
       // Same destination — but a lyrics overlay may still be hiding it. Klingt wie, asked for again from
       // further down its long page, shows its song and the line again.
@@ -247,6 +259,11 @@ export const useUI = create<UIState>((set, get) => ({
   },
 
   goBack() {
+    // In a small window the library or the song panel lies over the page: back is the page under it.
+    if (windowStage() === "small" && get().pane) {
+      set({ pane: null });
+      return;
+    }
     const { navPast, navFuture, view } = get();
     const prev = navPast[navPast.length - 1];
     if (!prev) return;
@@ -264,6 +281,7 @@ export const useUI = create<UIState>((set, get) => ({
     const next = navFuture[0];
     if (!next) return;
     set({
+      ...(windowStage() === "small" ? { pane: null } : {}),
       view: next.view,
       navPast: [...navPast, { view, scroll: readViewScroll() }],
       navFuture: navFuture.slice(1),
@@ -277,11 +295,32 @@ export const useUI = create<UIState>((set, get) => ({
   },
 
   toggleQueue() {
-    set({ rightPanel: get().rightPanel === "queue" ? "details" : "queue" });
+    get().togglePanel("queue");
+  },
+
+  togglePanel(mode) {
+    const { rightPanel, pane } = get();
+    const stage = windowStage();
+    // On screen only when the panel itself is: a small window shows it as a page, and in a medium one the
+    // unfolded library stands in its place.
+    const shown = rightPanel === mode && (stage === "small" ? pane === "panel" : stage === "wide" || pane !== "library");
+    set({ rightPanel: shown ? "details" : mode, pane: stage === "small" && !shown ? "panel" : null });
+  },
+
+  showPane(pane) {
+    if (pane === null || pane === "library") set({ pane });
+    else set({ pane: "panel", rightPanel: pane });
+  },
+
+  closePanel() {
+    set({ rightPanel: "details", pane: null });
   },
 
   toggleLyrics() {
-    set({ lyricsCenter: !get().lyricsCenter });
+    const { lyricsCenter, pane } = get();
+    // The lyrics stand in the page: under the library or the song panel of a small window they are to be shown, not closed.
+    const covered = windowStage() === "small" && pane !== null;
+    set({ lyricsCenter: covered || !lyricsCenter, ...(covered ? { pane: null } : {}) });
   },
 
   toggleNowPlaying() {
@@ -293,7 +332,7 @@ export const useUI = create<UIState>((set, get) => ({
   },
 
   closePanels() {
-    set({ rightPanel: "details", lyricsCenter: false, nowPlayingOpen: false });
+    set({ rightPanel: "details", pane: null, lyricsCenter: false, nowPlayingOpen: false });
   },
 
   toast(message, kind = "info", duration = 4600, action, options) {
